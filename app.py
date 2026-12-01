@@ -4252,24 +4252,84 @@ elif step == 4:
                     st.error(f"Step 1 upload paused: {lu_err}")
 
         # ======================================================================
-        # PUBLISH STEP 2 OF 2 — HOOK SHORT (9:16 · 10–20s) LINKING TO FULL VIDEO
+        # PUBLISH STEP 2 OF 2 — VIRAL SHORTS (9:16) LINKING TO FULL VIDEO
         # ======================================================================
         with st.container(border=True):
-            short_dur_str = f"{a3.shorts_duration_sec:.1f}s"
+            # Discover all available 9:16 Shorts: Default Hook Short + OpenShorts + Custom Upload
+            short_candidates: List[Dict[str, Any]] = []
+            default_short_p = Path(a3.video_9x16_shorts_path) if a3.video_9x16_shorts_path else None
+            if default_short_p and default_short_p.exists() and default_short_p.stat().st_size > 16384:
+                short_candidates.append(
+                    {
+                        "label": f"🎯 Default Hook Short ({a3.shorts_duration_sec:.1f}s)",
+                        "path": default_short_p,
+                        "default_title": f"{a1.selected_title[:84]} #Shorts",
+                        "dur_label": f"{a3.shorts_duration_sec:.1f}s",
+                    }
+                )
+
+            openshorts_dir_s4 = Path(a3.project_dir) / "renders" / "openshorts"
+            os_manifest_by_name: Dict[str, Dict[str, Any]] = {}
+            os_manifest_p = openshorts_dir_s4 / "openshorts_manifest.json"
+            if os_manifest_p.exists():
+                try:
+                    raw_os_list = json.loads(os_manifest_p.read_text(encoding="utf-8"))
+                    if isinstance(raw_os_list, list):
+                        for item in raw_os_list:
+                            if isinstance(item, dict) and item.get("path"):
+                                os_manifest_by_name[Path(str(item["path"])).name] = item
+                except Exception:
+                    pass
+            for item in st.session_state.get(f"openshorts_res_{pid}") or []:
+                if isinstance(item, dict) and item.get("path"):
+                    os_manifest_by_name.setdefault(Path(str(item["path"])).name, item)
+
+            if openshorts_dir_s4.exists():
+                for idx_os_f, os_mp4 in enumerate(sorted(openshorts_dir_s4.glob("openshort_*.mp4")), start=1):
+                    if os_mp4.stat().st_size <= 16384:
+                        continue
+                    meta = os_manifest_by_name.get(os_mp4.name, {})
+                    raw_lbl = str(meta.get("title") or f"Viral Short #{idx_os_f:02d}").strip()
+                    os_dur = float(meta.get("duration_sec") or 0.0)
+                    dur_tag = f"{os_dur:.0f}s" if os_dur > 0 else "9:16"
+                    clean_topic = raw_lbl.split("—", 1)[1].strip() if "—" in raw_lbl else raw_lbl
+                    clean_topic = clean_topic or a1.selected_title
+                    short_candidates.append(
+                        {
+                            "label": f"✂️ {raw_lbl} ({dur_tag})",
+                            "path": os_mp4,
+                            "default_title": f"{clean_topic[:84]} #Shorts",
+                            "dur_label": dur_tag,
+                        }
+                    )
+
+            custom_up_short_p = Path(a3.project_dir) / "custom_assets" / "custom_publish_short_9x16.mp4"
+            has_custom_up_short = custom_up_short_p.exists() and custom_up_short_p.stat().st_size > 16384
+            short_candidates.append(
+                {
+                    "label": "📁 Upload Custom 9:16 Short (.mp4 / .mov)" + (" — ✅ Ready" if has_custom_up_short else ""),
+                    "path": custom_up_short_p if has_custom_up_short else None,
+                    "default_title": f"{a1.selected_title[:84]} #Shorts",
+                    "dur_label": "Custom",
+                    "is_custom_upload": True,
+                }
+            )
+
+            short_dur_str = short_candidates[0]["dur_label"] if short_candidates else f"{a3.shorts_duration_sec:.1f}s"
             resolved_short_thumb_p = (
                 Path(a3.thumbnail_9x16_path)
                 if (getattr(a3, "thumbnail_9x16_path", "") and Path(a3.thumbnail_9x16_path).exists())
                 else Path(a3.thumbnail_16x9_path)
             )
             if resolved_short_url:
-                st.markdown(f"#### ✅ Step 2 of 2: Hook Short (9:16 · {short_dur_str}) — Published")
+                st.markdown(f"#### ✅ Step 2 of 2: Viral Shorts (9:16) — Last Short Published")
                 st.success(
-                    f"📱 **Hook Short Live:** [{resolved_short_url}]({resolved_short_url})  ·  "
-                    f"[Open in Studio]({resolved_short_studio})"
+                    f"📱 **Published Short Live:** [{resolved_short_url}]({resolved_short_url})  ·  "
+                    f"[Open in Studio]({resolved_short_studio}) · Pick another Short below to publish more!"
                 )
                 if resolved_short_vid and resolved_short_thumb_p.exists() and creds is not None:
                     if st.button(
-                        "🖼️ Attach / Update 9:16 Thumbnail on Published Short",
+                        "🖼️ Attach / Update 9:16 Thumbnail on Last Published Short",
                         use_container_width=True,
                         disabled=any_uploading,
                         key=f"btn_attach_short_thumb_{pid}_{resolved_short_vid}",
@@ -4288,13 +4348,47 @@ elif step == 4:
                         else:
                             st.warning(f"⚠️ Could not attach Short thumbnail: {msg_sth}")
             else:
-                st.markdown(f"#### 📱 Step 2 of 2: Publish Hook Short (9:16 · {short_dur_str}) Linking to Full Video")
+                st.markdown(f"#### 📱 Step 2 of 2: Publish Viral / Hook Short (9:16) Linking to Full Video")
+
+            picked_short_lbl = st.selectbox(
+                "🎬 Choose Which 9:16 Short to Publish:",
+                options=[c["label"] for c in short_candidates],
+                index=0,
+                key=f"pub_short_pick_{pid}",
+            )
+            picked_short_obj = next(c for c in short_candidates if c["label"] == picked_short_lbl)
+            if picked_short_obj.get("is_custom_upload"):
+                up_pub_short = st.file_uploader(
+                    "📁 Upload 9:16 Short (.mp4 / .mov):",
+                    type=["mp4", "mov", "mkv", "webm"],
+                    key=f"pub_short_custom_up_{pid}",
+                )
+                if up_pub_short is not None:
+                    custom_up_short_p.parent.mkdir(parents=True, exist_ok=True)
+                    custom_up_short_p.write_bytes(up_pub_short.getvalue())
+                    picked_short_obj["path"] = custom_up_short_p
+                    st.success(f"✅ Custom Short uploaded ({custom_up_short_p.stat().st_size / (1024 * 1024):.1f} MB)!")
+
+            chosen_short_path: Optional[Path] = picked_short_obj.get("path")
+            short_dur_str = str(picked_short_obj.get("dur_label") or short_dur_str)
+
+            if chosen_short_path and chosen_short_path.exists() and chosen_short_path.stat().st_size > 16384:
+                with st.expander(f"👁️ Preview Selected Short ({picked_short_lbl})", expanded=False):
+                    _, pv_mid, _ = st.columns([1.0, 1.1, 1.0])
+                    with pv_mid:
+                        st.video(str(chosen_short_path))
 
             # Auto-sync the Full Video URL into the Short's URL input & Description whenever Step 1 completes!
             url_sync_key = f"pub_short_synced_url_{pid}"
             short_url_widget_key = f"pub_short_long_url_{pid}"
             short_desc_widget_key = f"pub_short_desc_{pid}"
+            short_title_widget_key = f"pub_short_title_{pid}"
+            short_last_pick_key = f"pub_short_last_pick_{pid}"
             effective_hook_txt = (a3.short_hook_script or a1.short_hook_script or "").strip()
+
+            if st.session_state.get(short_last_pick_key) != picked_short_lbl:
+                st.session_state[short_last_pick_key] = picked_short_lbl
+                st.session_state[short_title_widget_key] = picked_short_obj["default_title"][:100]
 
             if resolved_long_url and st.session_state.get(url_sync_key) != resolved_long_url:
                 st.session_state[url_sync_key] = resolved_long_url
@@ -4335,13 +4429,12 @@ elif step == 4:
                 )
 
             short_title = st.text_input(
-                "Hook Short Title (includes #Shorts):",
-                value=f"{a1.selected_title[:84]} #Shorts",
+                "Short Title (includes #Shorts):",
                 max_chars=100,
-                key=f"pub_short_title_{pid}",
+                key=short_title_widget_key,
             )
             short_desc = st.text_area(
-                "Hook Short Description (Full Video URL Embedded at Top):",
+                "Short Description (Full Video URL Embedded at Top):",
                 height=135,
                 key=short_desc_widget_key,
             )
@@ -4363,14 +4456,14 @@ elif step == 4:
                 sel_short_pl_id = pl_map[sel_short_pl_lbl]
 
             submit_short_pub = st.button(
-                f"🚀 Step 2: Publish Hook Short ({short_dur_str}) with Full Video Link",
+                f"🚀 Step 2: Publish Selected Short ({short_dur_str}) with Full Video Link",
                 type="primary" if resolved_long_url else "secondary",
                 use_container_width=True,
-                disabled=(any_uploading or creds is None),
+                disabled=(any_uploading or creds is None or chosen_short_path is None or not chosen_short_path.exists()),
                 key=f"btn_pub_short_{pid}",
             )
 
-            if submit_short_pub:
+            if submit_short_pub and chosen_short_path is not None:
                 st.session_state["publish_balloons_shown"] = False
                 sched_iso_short: Optional[str] = None
                 if short_use_sched:
@@ -4381,11 +4474,11 @@ elif step == 4:
                     task_key=short_pub_task_key,
                     project_id=pid,
                     job_type="youtube_upload_short",
-                    label=f"Uploading Hook Short to {target_ch_display}",
+                    label=f"Uploading Short ({short_dur_str}) to {target_ch_display}",
                     fn=run_agent4_youtube_publish,
                     kwargs={
                         "project_id": pid,
-                        "video_path": Path(a3.video_9x16_shorts_path),
+                        "video_path": chosen_short_path,
                         "thumbnail_path": resolved_short_thumb_p,
                         "title": short_title,
                         "description": short_desc,

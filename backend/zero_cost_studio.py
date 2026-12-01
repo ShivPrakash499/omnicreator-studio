@@ -13,6 +13,7 @@ Zero-cloud-cost, CPU-friendly pipeline utilities:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
@@ -761,5 +762,13 @@ def extract_viral_shorts_from_long_video(
                 "duration_sec": dur_s,
             }
         )
+
+    try:
+        (output_dir / "openshorts_manifest.json").write_text(
+            json.dumps(results, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception as m_exc:
+        logger.debug("Could not write OpenShorts manifest: %s", m_exc)
 
     return results

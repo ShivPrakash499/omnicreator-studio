@@ -440,6 +440,10 @@ class ZeroCostStudioTests(unittest.TestCase):
             burn_captions=False,
         )
         self.assertEqual(len(res_crop), 2)
+        manifest_p = out_crop / "openshorts_manifest.json"
+        self.assertTrue(manifest_p.exists())
+        manifest_data = json.loads(manifest_p.read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest_data), 2)
         for item in res_crop:
             p = Path(item["path"])
             self.assertTrue(p.exists())
