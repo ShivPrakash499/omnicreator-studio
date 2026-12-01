@@ -86,6 +86,7 @@ from backend.config import (
     build_flow_agent_copy_blocks,
     format_flow_prompts_export_txt,
     format_timestamp,
+    get_free_stock_api_keys,
     sanitize_slug,
     sync_streamlit_secrets_to_env,
 )
@@ -94,6 +95,11 @@ from backend.flow_mcp_bridge import (
     FlowMCPClient,
     probe_flow_mcp,
     run_flow_mcp_pipeline,
+    run_flow_zero_credit_images_pipeline,
+)
+from backend.zero_cost_studio import (
+    extract_viral_shorts_from_long_video,
+    run_zero_cost_stock_batch,
 )
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output, Agent4Output, SceneClipSpec
 from render_engine.thumbnail_studio import generate_high_ctr_thumbnail
@@ -1210,6 +1216,218 @@ for idx, (s_num, s_label) in enumerate(steps_meta):
 st.markdown("")
 
 
+def _render_zero_cost_visual_builder(
+    pid: str,
+    a1: Agent1Output,
+    a2: Agent2Output,
+    custom_dir: Path,
+    cinema_preset: str,
+    *,
+    key_prefix: str,
+) -> int:
+    """Shared 3-tab-compatible $0 visual builder (Flow 0-credit Nano Banana 2.1 + Free HD Stock)."""
+    zc_task_key = f"zero_cost_vis_{pid}"
+    is_zc_running = worker.is_running(zc_task_key)
+    attached_cnt = sum(
+        1
+        for s in a2.scenes
+        if s.asset_mode == "custom_upload"
+        and bool((s.custom_asset_path or "").strip())
+        and Path(str(s.custom_asset_path)).exists()
+        and Path(str(s.custom_asset_path)).stat().st_size > 16384
+    )
+    missing_cnt = max(0, len(a2.scenes) - attached_cnt)
+
+    st.info(
+        f"🆓 **$0 Visual Readiness:** **{attached_cnt}/{len(a2.scenes)}** scenes have real visuals attached "
+        f"({'all scenes ready!' if missing_cnt == 0 else f'{missing_cnt} scene(s) need visuals'}). "
+        "Zero cloud image/video fees, zero Python placeholder plates."
+    )
+
+    mcp_url_zc = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+    mcp_probe_key = f"flow_mcp_probe_{pid}"
+    if mcp_probe_key not in st.session_state:
+        st.session_state[mcp_probe_key] = probe_flow_mcp(mcp_url_zc, fetch_status=False)
+    mcp_info = st.session_state.get(mcp_probe_key) or {}
+
+    zc_col1, zc_col2 = st.columns(2)
+
+    with zc_col1:
+        with st.container(border=True):
+            st.markdown("#### 🍌 Flow Nano Banana 2.1 Images (0 Flow Credits)")
+            st.caption("Uses local `flow-mcp` to generate unlimited 16:9 cinema stills (0 Flow credits) + smooth Ken-Burns motion in Step 3.")
+            if not mcp_info.get("reachable"):
+                st.warning(f"Local `flow-mcp` offline at `{mcp_url_zc}`. Start `cd ~/flow-mcp && npm run studio` or use Free HD Stock on the right.")
+                if st.button("🔄 Re-check Local Flow MCP", use_container_width=True, key=f"{key_prefix}zc_chk_mcp_{pid}"):
+                    st.session_state[mcp_probe_key] = probe_flow_mcp(mcp_url_zc, fetch_status=True)
+                    st.rerun()
+            else:
+                st.success("🟢 Local `flow-mcp` connected · **0 Flow credits / image**")
+
+            img_mode = st.selectbox(
+                "Image Batch Engine:",
+                options=["agent_bulk_images", "composer_parallel_images"],
+                index=0,
+                format_func=lambda m: (
+                    "⚡ Flow Agent Bulk Images (Fastest · 0 cr)"
+                    if m == "agent_bulk_images"
+                    else "🎨 Composer Parallel Images (0 cr + Reference Prev)"
+                ),
+                key=f"{key_prefix}zc_flow_mode_{pid}",
+            )
+            r_c1, r_c2 = st.columns(2)
+            with r_c1:
+                zc_start = st.number_input(
+                    "Start Scene #:",
+                    min_value=1,
+                    max_value=len(a2.scenes),
+                    value=1,
+                    step=1,
+                    key=f"{key_prefix}zc_start_{pid}",
+                )
+            with r_c2:
+                zc_end = st.number_input(
+                    "End Scene #:",
+                    min_value=int(zc_start),
+                    max_value=len(a2.scenes),
+                    value=len(a2.scenes),
+                    step=1,
+                    key=f"{key_prefix}zc_end_{pid}",
+                )
+            o_c1, o_c2 = st.columns(2)
+            with o_c1:
+                zc_sync_chars = st.checkbox("🎭 Sync Characters (0 cr)", value=bool((a1.character_bible or "").strip()), key=f"{key_prefix}zc_chars_{pid}")
+                zc_skip_att = st.checkbox("⏭️ Skip attached scenes", value=True, key=f"{key_prefix}zc_skip_{pid}")
+            with o_c2:
+                zc_thumbs = st.checkbox("🖼️ Also make 0-cr Thumbnails", value=True, key=f"{key_prefix}zc_thumbs_{pid}")
+                zc_ref_prev = st.checkbox(
+                    "🔗 Reference previous image",
+                    value=False,
+                    disabled=(img_mode != "composer_parallel_images"),
+                    key=f"{key_prefix}zc_refprev_{pid}",
+                )
+
+            if st.button(
+                "🍌 Generate 0-Credit Images via Flow",
+                type="primary",
+                use_container_width=True,
+                disabled=is_zc_running or not bool(mcp_info.get("reachable")),
+                key=f"{key_prefix}btn_flow_0cr_imgs_{pid}",
+            ):
+                launched = worker.submit_task(
+                    task_key=zc_task_key,
+                    project_id=pid,
+                    job_type="zero_cost_visuals",
+                    label=f"Flow 0-Cr Images: {a2.topic[:24]}",
+                    fn=run_flow_zero_credit_images_pipeline,
+                    kwargs={
+                        "project_id": pid,
+                        "task_key": zc_task_key,
+                        "agent1": a1,
+                        "agent2": a2,
+                        "custom_dir": custom_dir,
+                        "cinema_preset": cinema_preset,
+                        "db": db,
+                        "client": FlowMCPClient(base_url=mcp_url_zc),
+                        "sync_characters": bool(zc_sync_chars),
+                        "skip_attached_scenes": bool(zc_skip_att),
+                        "scene_start": int(zc_start),
+                        "scene_end": int(zc_end),
+                        "image_generation_mode": img_mode,
+                        "reference_previous": bool(zc_ref_prev),
+                        "generate_thumbnails": bool(zc_thumbs),
+                    },
+                    estimated_cost_usd=0.0,
+                )
+                if launched:
+                    st.toast("Started 0-credit Nano Banana 2.1 image generation!", icon="🍌")
+                    st.rerun()
+
+    with zc_col2:
+        with st.container(border=True):
+            st.markdown("#### 🎬 Free HD Stock (Pexels / Pixabay / Wikimedia)")
+            st.caption("MoneyPrinterTurbo-style CPU fetcher: fetches genuine royalty-free HD stock videos or photos ($0, works even offline from Flow).")
+            px_key, pb_key = get_free_stock_api_keys(db=db, config=cfg)
+            src_badges = [
+                f"Pexels: {'✅' if px_key else 'Optional key'}",
+                f"Pixabay: {'✅' if pb_key else 'Optional key'}",
+                "Wikimedia & Openverse: ✅ Zero-key",
+            ]
+            st.caption(" · ".join(src_badges))
+
+            with st.expander("🔑 Optional Free Pexels / Pixabay API Keys", expanded=False):
+                st.caption("Free developer keys at `pexels.com/api` and `pixabay.com/api/docs` unlock 1080p HD MP4 stock videos (without keys, Wikimedia + Openverse photos still work at $0!).")
+                in_px = st.text_input("Pexels API Key:", value=px_key, type="password", key=f"{key_prefix}in_pexels_{pid}")
+                in_pb = st.text_input("Pixabay API Key:", value=pb_key, type="password", key=f"{key_prefix}in_pixabay_{pid}")
+                if st.button("💾 Save Stock Keys", use_container_width=True, key=f"{key_prefix}btn_save_stock_keys_{pid}"):
+                    db.set_setting("pexels_api_key", in_px.strip())
+                    db.set_setting("pixabay_api_key", in_pb.strip())
+                    st.success("✅ Saved free stock API keys locally!")
+                    st.rerun()
+
+            stock_pref = st.selectbox(
+                "Media Type:",
+                options=["video_and_photo", "photo_only"],
+                index=0,
+                format_func=lambda v: "🎥 HD Stock Videos + Photos (Recommended)" if v == "video_and_photo" else "🖼️ HD Photos + Ken Burns Motion",
+                key=f"{key_prefix}zc_stock_media_{pid}",
+            )
+            stock_skip = st.checkbox("⏭️ Skip scenes that already have visuals", value=True, key=f"{key_prefix}zc_stock_skip_{pid}")
+
+            if st.button(
+                f"🎬 Fetch Free Visuals ({missing_cnt} Missing Scenes · $0)",
+                type="secondary" if mcp_info.get("reachable") else "primary",
+                use_container_width=True,
+                disabled=is_zc_running,
+                key=f"{key_prefix}btn_stock_0cr_{pid}",
+            ):
+                launched_st = worker.submit_task(
+                    task_key=zc_task_key,
+                    project_id=pid,
+                    job_type="zero_cost_visuals",
+                    label=f"$0 Stock: {a2.topic[:28]}",
+                    fn=run_zero_cost_stock_batch,
+                    kwargs={
+                        "project_id": pid,
+                        "task_key": zc_task_key,
+                        "agent1": a1,
+                        "agent2": a2,
+                        "custom_dir": custom_dir,
+                        "db": db,
+                        "prefer_video": (stock_pref == "video_and_photo"),
+                        "skip_attached_scenes": bool(stock_skip),
+                        "pexels_api_key": px_key,
+                        "pixabay_api_key": pb_key,
+                    },
+                    estimated_cost_usd=0.0,
+                )
+                if launched_st:
+                    st.toast("Fetching $0 free HD stock visuals!", icon="🎬")
+                    st.rerun()
+
+    zc_jobs = db.get_project_jobs(pid, job_type="zero_cost_visuals")
+    if is_zc_running or zc_jobs:
+        latest_zc = zc_jobs[-1] if zc_jobs else {"status": "running", "progress_pct": 5, "message": "Preparing $0 visuals..."}
+        if is_zc_running:
+            st.progress(max(0.02, min(1.0, float(latest_zc.get("progress_pct", 5)) / 100.0)))
+            st.caption(f"🆓 {latest_zc.get('message', 'Building $0 visuals...')}")
+            time.sleep(2.5)
+            fresh_proj = db.get_project(pid)
+            if fresh_proj and fresh_proj.get("agent2_data"):
+                st.session_state["agent2_output"] = fresh_proj["agent2_data"]
+            st.rerun()
+        elif latest_zc.get("status") == "failed":
+            zc_err = worker.get_task_error(zc_task_key) or latest_zc.get("message", "$0 visual fetch failed.")
+            st.error(f"$0 Visual Builder paused: {zc_err}")
+        elif latest_zc.get("status") == "completed":
+            fresh_proj = db.get_project(pid)
+            if fresh_proj and fresh_proj.get("agent2_data"):
+                st.session_state["agent2_output"] = fresh_proj["agent2_data"]
+            st.success(f"✅ {latest_zc.get('message', '$0 visuals ready!')}")
+
+    return attached_cnt
+
+
 # ==============================================================================
 # PRE-STEP (STEP 0) — CHANNEL & PLAYLIST SELECTOR
 # ==============================================================================
@@ -1827,26 +2045,36 @@ elif step == 2:
                     rg_st.update(label="✅ Scenes regenerated!", state="complete", expanded=False)
                 st.rerun()
 
-        # Google AI Ultra / Google Flow Zero-Cloud-Video-Cost Bridge (Export clean prompts + Bulk upload clips!)
+        # 3-Section Visual Acquisition Panel: $0 Free | Google Flow (Local) | Google Cloud
+        cur_a1_for_flow = Agent1Output.model_validate(a1_data)
         attached_flow_cnt = sum(
             1 for s in a2.scenes if s.asset_mode == "custom_upload" and bool((s.custom_asset_path or "").strip())
         )
-        flow_exp_lbl = (
-            f"🎬 Use Google AI Ultra / Flow Credits (₹0 Cloud Video Cost — {attached_flow_cnt}/{len(a2.scenes)} Clips Attached)"
-            if attached_flow_cnt > 0
-            else "🎬 Use Google AI Ultra / Flow Credits (₹0 Cloud Video Cost)"
-        )
-        with st.expander(flow_exp_lbl, expanded=False):
+        s2_vis_tabs = st.tabs([
+            f"🆓 $0 Free Visuals ({attached_flow_cnt}/{len(a2.scenes)})",
+            "⚡ Google Flow (Local)",
+            "☁️ Google Cloud (Vertex AI)",
+        ])
+
+        with s2_vis_tabs[0]:
+            _render_zero_cost_visual_builder(
+                pid,
+                cur_a1_for_flow,
+                a2,
+                custom_dir,
+                sel_preset_s2,
+                key_prefix="s2_",
+            )
+
+        with s2_vis_tabs[1]:
             st.markdown(
-                "Have a **Google AI Ultra** subscription? Run the complete **4-Phase Google Flow Workflow** side-by-side (**₹0 Cloud video & thumbnail cost**, "
+                "Have a **Google AI Ultra** subscription? Run the **4-Phase Google Flow Workflow** (**₹0 Cloud video & thumbnail cost**, "
                 f"🛡️ PG-13 policy-safe prompts `{FLOW_SANITIZER_VERSION}`): "
-                "**(1)** paste Memory + Phase 1 Characters + Phase 2 Batches (`Omni 1.2 Flash` / `Veo 3.1`), "
-                "**(2)** run **Phase 3 (Sew Video)** & **Phase 4 (16:9 + 9:16 Thumbnails)** inside Flow, then "
-                "**(3)** upload all **3 downloaded files** in **Step 3 (`🎞️ Studio`)** so OMNI STUDIO enriches your video with locked voiceover, continuous BGM, captions & 10–20s Hook Short (~₹15)!"
+                "**(1)** Auto-Run via local `flow-mcp` or paste Memory + Phase 1 Characters + Batches, "
+                "**(2)** Sew 16:9 & optional 9:16 Shorts + Thumbnails, then enrich in **Step 3 (`⚡ Google Flow (Local)` tab)**."
             )
             fl_c1, fl_c2 = st.columns([1.15, 1.25])
             with fl_c1:
-                cur_a1_for_flow = Agent1Output.model_validate(a1_data)
                 flow_txt = format_flow_prompts_export_txt(
                     topic=a2.topic,
                     niche=a2.niche,
@@ -2042,17 +2270,22 @@ elif step == 2:
                     mc1, mc2, mc3, mc4 = st.columns(4)
                     with mc1:
                         mcp_video_model = st.selectbox(
-                            "Video Model:",
-                            options=["Veo 3.1 - Lite", "Omni 1.2 Flash"],
+                            "Flow Model:",
+                            options=["Veo 3.1 - Lite", "Omni 1.2 Flash", "Nano Banana 2.1 (0 cr Images)"],
                             index=0,
                             format_func=lambda m: (
                                 "Veo 3.1 - Lite (Lowest · 5 cr/clip)"
                                 if m == "Veo 3.1 - Lite"
-                                else "Omni 1.2 Flash (360p: 8 cr · 720p: 24 cr)"
+                                else (
+                                    "Omni 1.2 Flash (360p: 8 cr · 720p: 24 cr)"
+                                    if m == "Omni 1.2 Flash"
+                                    else "🍌 Nano Banana 2.1 (0 cr Images)"
+                                )
                             ),
-                            help="Veo 3.1 - Lite uses the fewest Flow credits (5 cr/clip). Omni 1.2 Flash at 360p uses 8 cr/clip (1080p upscale download is free on Ultra).",
+                            help="Veo 3.1 - Lite uses 5 cr/clip. Nano Banana 2.1 generates full-scene 16:9 cinema stills for 0 credits!",
                             key=f"mcp_vid_model_{pid}",
                         )
+                    is_nb_zero_cr = (mcp_video_model == "Nano Banana 2.1 (0 cr Images)")
                     with mc2:
                         mcp_dur = st.number_input(
                             "Clip Sec:",
@@ -2060,7 +2293,7 @@ elif step == 2:
                             max_value=15,
                             value=8,
                             step=1,
-                            disabled=("veo" in mcp_video_model.lower()),
+                            disabled=("veo" in mcp_video_model.lower() or is_nb_zero_cr),
                             key=f"mcp_dur_{pid}",
                         )
                     with mc3:
@@ -2068,7 +2301,7 @@ elif step == 2:
                             "Resolution:",
                             options=["360p", "720p"],
                             index=0,
-                            disabled=("veo" in mcp_video_model.lower() or mcp_gen_mode == "agent_bulk_6"),
+                            disabled=("veo" in mcp_video_model.lower() or mcp_gen_mode == "agent_bulk_6" or is_nb_zero_cr),
                             help="360p uses 8 credits/clip vs 24 credits/clip at 720p (Ultra includes free 1080p upscaled download).",
                             key=f"mcp_res_{pid}",
                         )
@@ -2077,9 +2310,9 @@ elif step == 2:
                             "Max Credits/Clip:",
                             min_value=0,
                             max_value=100,
-                            value=10,
+                            value=0 if is_nb_zero_cr else 10,
                             step=5,
-                            disabled=(mcp_gen_mode == "agent_bulk_6"),
+                            disabled=(mcp_gen_mode == "agent_bulk_6" or is_nb_zero_cr),
                             key=f"mcp_max_cr_{pid}",
                         )
 
@@ -2164,11 +2397,13 @@ elif step == 2:
                         mcp_auto_sew = st.checkbox(
                             "🧵 Phase 3A: Auto-Sew 16:9 Clips → Step 3 Master",
                             value=True,
+                            disabled=is_nb_zero_cr,
                             key=f"mcp_auto_sew_{pid}",
                         )
                         mcp_gen_short = st.checkbox(
                             "📱 Phase 3B: Generate 2 Native 9:16 Hook Shorts",
                             value=False,
+                            disabled=is_nb_zero_cr,
                             key=f"mcp_gen_short_{pid}",
                         )
                         mcp_gen_thumbs = st.checkbox(
@@ -2179,13 +2414,18 @@ elif step == 2:
                         mcp_rm_wm = st.checkbox(
                             "✨ Remove corner sparkle watermark on sew",
                             value=False,
+                            disabled=is_nb_zero_cr,
                             key=f"mcp_rm_wm_{pid}",
                         )
 
                     act_c1, act_c2 = st.columns([1.6, 1.0])
                     with act_c1:
                         launch_mcp_btn = st.button(
-                            f"🚀 Auto-Generate & Sew via Flow MCP (Scenes {int(mcp_start_sc):02d}–{int(mcp_end_sc):02d})",
+                            (
+                                f"🍌 Auto-Generate 0-Cr Images (Scenes {int(mcp_start_sc):02d}–{int(mcp_end_sc):02d})"
+                                if is_nb_zero_cr
+                                else f"🚀 Auto-Generate & Sew via Flow MCP (Scenes {int(mcp_start_sc):02d}–{int(mcp_end_sc):02d})"
+                            ),
                             type="primary",
                             use_container_width=True,
                             disabled=is_flow_mcp_running,
@@ -2201,45 +2441,74 @@ elif step == 2:
 
                     if launch_mcp_btn or sew_only_btn:
                         sew_only = bool(sew_only_btn and not launch_mcp_btn)
-                        launched_fm = worker.submit_task(
-                            task_key=flow_mcp_task_key,
-                            project_id=pid,
-                            job_type="flow_mcp_batch",
-                            label=f"Flow MCP: {a2.topic[:28]}",
-                            fn=run_flow_mcp_pipeline,
-                            kwargs={
-                                "project_id": pid,
-                                "task_key": flow_mcp_task_key,
-                                "agent1": cur_a1_for_flow,
-                                "agent2": a2,
-                                "custom_dir": custom_dir,
-                                "cinema_preset": sel_preset_s2,
-                                "db": db,
-                                "client": FlowMCPClient(base_url=mcp_url_in),
-                                "create_new_flow_project": False if sew_only else bool(mcp_new_proj),
-                                "sync_characters": False if sew_only else bool(mcp_sync_chars),
-                                "generate_scenes": False if sew_only else bool(mcp_gen_scenes),
-                                "skip_attached_scenes": bool(mcp_skip_attached),
-                                "scene_start": int(mcp_start_sc),
-                                "scene_end": int(mcp_end_sc),
-                                "auto_sew_16x9": True if sew_only else bool(mcp_auto_sew),
-                                "generate_short_9x16": False if sew_only else bool(mcp_gen_short),
-                                "generate_thumbnails": False if sew_only else bool(mcp_gen_thumbs),
-                                "video_model": mcp_video_model,
-                                "duration_sec": int(mcp_dur),
-                                "resolution": mcp_res,
-                                "download_quality": mcp_dl_qual,
-                                "max_credits_per_clip": int(mcp_max_cr),
-                                "concurrency": int(mcp_concurrency),
-                                "generation_mode": mcp_gen_mode,
-                                "batch_size": int(mcp_batch_sz),
-                                "sync_memory": False if sew_only else bool(mcp_sync_mem),
-                                "audio_lock_mode": mcp_audio_lock,
-                                "custom_audio_lock": mcp_custom_sfx_lock.strip(),
-                                "remove_watermark": bool(mcp_rm_wm),
-                            },
-                            estimated_cost_usd=0.0,
-                        )
+                        if is_nb_zero_cr and not sew_only:
+                            launched_fm = worker.submit_task(
+                                task_key=flow_mcp_task_key,
+                                project_id=pid,
+                                job_type="flow_mcp_batch",
+                                label=f"Flow 0-Cr Images: {a2.topic[:24]}",
+                                fn=run_flow_zero_credit_images_pipeline,
+                                kwargs={
+                                    "project_id": pid,
+                                    "task_key": flow_mcp_task_key,
+                                    "agent1": cur_a1_for_flow,
+                                    "agent2": a2,
+                                    "custom_dir": custom_dir,
+                                    "cinema_preset": sel_preset_s2,
+                                    "db": db,
+                                    "client": FlowMCPClient(base_url=mcp_url_in),
+                                    "create_new_flow_project": bool(mcp_new_proj),
+                                    "sync_characters": bool(mcp_sync_chars),
+                                    "skip_attached_scenes": bool(mcp_skip_attached),
+                                    "scene_start": int(mcp_start_sc),
+                                    "scene_end": int(mcp_end_sc),
+                                    "image_generation_mode": "agent_bulk_images" if mcp_gen_mode == "agent_bulk_6" else "composer_parallel_images",
+                                    "concurrency": int(mcp_concurrency),
+                                    "download_quality": mcp_dl_qual,
+                                    "generate_thumbnails": bool(mcp_gen_thumbs),
+                                },
+                                estimated_cost_usd=0.0,
+                            )
+                        else:
+                            launched_fm = worker.submit_task(
+                                task_key=flow_mcp_task_key,
+                                project_id=pid,
+                                job_type="flow_mcp_batch",
+                                label=f"Flow MCP: {a2.topic[:28]}",
+                                fn=run_flow_mcp_pipeline,
+                                kwargs={
+                                    "project_id": pid,
+                                    "task_key": flow_mcp_task_key,
+                                    "agent1": cur_a1_for_flow,
+                                    "agent2": a2,
+                                    "custom_dir": custom_dir,
+                                    "cinema_preset": sel_preset_s2,
+                                    "db": db,
+                                    "client": FlowMCPClient(base_url=mcp_url_in),
+                                    "create_new_flow_project": False if sew_only else bool(mcp_new_proj),
+                                    "sync_characters": False if sew_only else bool(mcp_sync_chars),
+                                    "generate_scenes": False if sew_only else bool(mcp_gen_scenes),
+                                    "skip_attached_scenes": bool(mcp_skip_attached),
+                                    "scene_start": int(mcp_start_sc),
+                                    "scene_end": int(mcp_end_sc),
+                                    "auto_sew_16x9": True if sew_only else bool(mcp_auto_sew),
+                                    "generate_short_9x16": False if sew_only else bool(mcp_gen_short),
+                                    "generate_thumbnails": False if sew_only else bool(mcp_gen_thumbs),
+                                    "video_model": mcp_video_model,
+                                    "duration_sec": int(mcp_dur),
+                                    "resolution": mcp_res,
+                                    "download_quality": mcp_dl_qual,
+                                    "max_credits_per_clip": int(mcp_max_cr),
+                                    "concurrency": int(mcp_concurrency),
+                                    "generation_mode": mcp_gen_mode,
+                                    "batch_size": int(mcp_batch_sz),
+                                    "sync_memory": False if sew_only else bool(mcp_sync_mem),
+                                    "audio_lock_mode": mcp_audio_lock,
+                                    "custom_audio_lock": mcp_custom_sfx_lock.strip(),
+                                    "remove_watermark": bool(mcp_rm_wm),
+                                },
+                                estimated_cost_usd=0.0,
+                            )
                         if launched_fm:
                             st.toast("Started local Google Flow MCP automation!", icon="⚡")
                             st.rerun()
@@ -2252,7 +2521,6 @@ elif step == 2:
                             st.progress(max(0.02, min(1.0, float(latest_fm.get("progress_pct", 5)) / 100.0)))
                             st.caption(f"⚡ {latest_fm.get('message', 'Running flow-mcp...')} (Keep your Mac/PC awake while Chrome drives Google Flow)")
                             time.sleep(4.0)
-                            # Reload incrementally attached scenes from DB so clip counts stay live
                             fresh_proj = db.get_project(pid)
                             if fresh_proj and fresh_proj.get("agent2_data"):
                                 st.session_state["agent2_output"] = fresh_proj["agent2_data"]
@@ -2312,13 +2580,25 @@ elif step == 2:
             t_idx += 1
 
             with top_tabs[t_idx]:
-                st.caption("Paste into Google Flow to generate BOTH high-CTR thumbnails (**16:9 Long Video** + **9:16 YouTube Shorts**) using `Nano Banana Pro` + your locked Characters:")
+                st.caption("Paste into Google Flow to generate BOTH high-CTR thumbnails (**16:9 Long Video** + **9:16 YouTube Shorts**) using `Nano Banana 2.1` / `Nano Banana Pro` + your locked Characters:")
                 st.code(flow_blocks["phase4_thumbnails_prompt"], language="text", wrap_lines=True)
             t_idx += 1
 
             with top_tabs[t_idx]:
                 st.caption("Optional: If you upload the downloaded 4-Phase Master `.txt` file using `+` in Flow, paste this short kickoff prompt:")
                 st.code(flow_blocks["kickoff"], language="text", wrap_lines=True)
+
+        with s2_vis_tabs[2]:
+            rem_cloud = max(0, len(a2.scenes) - attached_flow_cnt)
+            st.markdown(
+                f"☁️ **Google Cloud Vertex AI Generation:** **{rem_cloud}** of **{len(a2.scenes)}** scenes are slated for cloud AI generation "
+                "(2D keyframe preview gate ~₹4/frame + optional Veo/Omni I2V hero animation)."
+            )
+            st.caption("Active Cloud Auth: `" + cfg.active_auth_summary + "` · Continue to **Step 3 → `☁️ Google Cloud (Vertex AI)`** tab to preview frames, set your Daily Budget Cap, and render.")
+            if st.button("☁️ Open Step 3: Google Cloud Studio ➡️", type="primary", use_container_width=True, key=f"s2_jump_cloud_{pid}"):
+                st.session_state["omni_step"] = 3
+                db.update_project_stage(pid, current_step=3, agent2_data=a2.model_dump())
+                st.rerun()
 
         start_idx = (int(current_page) - 1) * per_page
         end_idx = min(len(a2.scenes), start_idx + per_page)
@@ -2459,7 +2739,7 @@ elif step == 3:
     st.markdown(
         '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>VOICEOVER, BGM &amp; CAPTIONS · STEP 03</div>'
         '<h2 class="omni-section-h2">Video Production Studio<span class="accent-dot">.</span></h2>'
-        '<div class="omni-section-sub">Enrich your sewn 16:9 Flow master and 9:16 Hook Short with locked Indian voiceover, seamless ducked BGM, and active captions.</div>',
+        '<div class="omni-section-sub">Choose your engine below: <b>🆓 $0 Creation</b> (Free Stock / 0-Cr Flow Images + Local TTS), <b>⚡ Google Flow (Local)</b>, or <b>☁️ Google Cloud (Vertex AI)</b>.</div>',
         unsafe_allow_html=True,
     )
     a1_data = st.session_state.get("agent1_output")
@@ -2472,32 +2752,19 @@ elif step == 3:
         a1 = Agent1Output.model_validate(a1_data)
         a2 = Agent2Output.model_validate(a2_data)
         render_task_key = f"render_{pid}"
+        zc_task_key_s3 = f"zero_cost_vis_{pid}"
 
         fresh_proj = db.get_project(pid)
         if fresh_proj and fresh_proj.get("agent3_data"):
             st.session_state["agent3_output"] = fresh_proj["agent3_data"]
 
-        with st.expander("⚙️ Video Quality, Music & Presenter Settings", expanded=True):
-            rc1, rc2 = st.columns([1.35, 1.0])
+        cur_bgm_pre = st.session_state.get("omni_bgm_preset", DEFAULT_BGM_PRESET)
+        with st.expander(
+            "🎼 Shared Visual Style, Music & Presenter Settings",
+            expanded=(BGM_SCORE_PRESETS.get(cur_bgm_pre) == "__CUSTOM_UPLOAD__"),
+        ):
+            rc1, rc2 = st.columns([1.25, 1.0])
             with rc1:
-                quality_label = st.selectbox(
-                    "🎞️ Video Quality:",
-                    options=[
-                        "⚡ Hybrid Cinema (Recommended — ~70% Lower Cost)",
-                        "🖼️ Fast AI Visuals (Ultra Budget — ~90% Lower Cost)",
-                        "🎬 Full Motion Cinema (All AI Video — Premium)",
-                        "📝 Quick Draft Preview (Free Offline Test)",
-                    ],
-                    index=0,
-                    key="render_quality_sel",
-                )
-                quality_map = {
-                    "⚡ Hybrid Cinema (Recommended — ~70% Lower Cost)": "hybrid_cinema",
-                    "🖼️ Fast AI Visuals (Ultra Budget — ~90% Lower Cost)": "ai_keyframes_kenburns",
-                    "🎬 Full Motion Cinema (All AI Video — Premium)": "full_omni_video",
-                    "📝 Quick Draft Preview (Free Offline Test)": "fast_studio_preview",
-                }
-                render_quality = quality_map[quality_label]
                 cinema_presets_s3 = list(CINEMA_STYLE_PRESETS.keys())
                 cur_p_s3 = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
                 cinema_preset_s3 = st.selectbox(
@@ -2538,23 +2805,13 @@ elif step == 3:
                     value=True,
                     key="opt_enable_foley_sfx",
                 )
-                force_ai_cinema = st.checkbox(
-                    "🎬 Full Cinema Visuals on All Scenes",
-                    value=True,
-                    key="opt_force_ai_cinema",
-                )
-                fast_tts = st.checkbox(
-                    "⚡ Quick Voice Mode (Faster Draft)",
-                    value=False,
-                    key="render_fast_tts",
-                )
 
             custom_bgm_file_path: Optional[str] = None
             if BGM_SCORE_PRESETS.get(selected_bgm_preset_s3) == "__CUSTOM_UPLOAD__":
                 bgm_dir = cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "audio"
                 bgm_dir.mkdir(parents=True, exist_ok=True)
                 up_bgm = st.file_uploader(
-                    "🎵 Upload Custom Music Track (.mp3, .wav, .m4a):",
+                    "🎵 Upload Custom / ACE-Step Music Track (.mp3, .wav, .m4a):",
                     type=["mp3", "wav", "m4a"],
                     key="upload_custom_bgm_s3",
                 )
@@ -2625,68 +2882,11 @@ elif step == 3:
         is_rendering = worker.is_running(render_task_key)
         frames_task_key = f"frames_{pid}"
         is_previewing_frames = worker.is_running(frames_task_key)
-        any_busy = is_rendering or is_previewing_frames
+        is_zc_running_s3 = worker.is_running(zc_task_key_s3)
+        any_busy = is_rendering or is_previewing_frames or is_zc_running_s3
 
         proj_dir_s3 = cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}"
         proj_clips_dir = proj_dir_s3 / "clips_16x9"
-        cached_vis_count = (
-            len([fp for fp in proj_clips_dir.glob("scene_*_vis.mp4") if fp.stat().st_size > 16384])
-            if proj_clips_dir.exists()
-            else 0
-        )
-        approved_kf_indices: set = set()
-        placeholder_kf_indices: set = set()
-        if proj_clips_dir.exists():
-            for sc_chk in a2.scenes:
-                if sc_chk.asset_mode == "custom_upload" and bool((sc_chk.custom_asset_path or "").strip()):
-                    continue
-                kfp = proj_clips_dir / f"scene_{sc_chk.scene_index:03d}_keyframe.png"
-                if kfp.exists() and kfp.stat().st_size > 16384:
-                    if is_python_fallback_plate(kfp):
-                        placeholder_kf_indices.add(sc_chk.scene_index)
-                    else:
-                        approved_kf_indices.add(sc_chk.scene_index)
-
-        # ------------------------------------------------------------------
-        # 🛡️ HARD DAILY BUDGET THROTTLE BAR (Prevents Surprise Cloud Bills!)
-        # ------------------------------------------------------------------
-        cur_limit_usd = worker.get_daily_cost_limit_usd()
-        budget_stat = worker.get_daily_budget_status()
-        with st.container(border=True):
-            bg_c1, bg_c2 = st.columns([2.1, 0.9])
-            with bg_c1:
-                spent_inr = int(round(budget_stat["spent_usd"] * 85.5))
-                limit_inr = int(round(budget_stat["limit_usd"] * 85.5))
-                if budget_stat["is_exceeded"]:
-                    st.error(
-                        f"🛑 **Daily Budget Limit Reached:** `${budget_stat['spent_usd']:.2f}` / `${budget_stat['limit_usd']:.2f}` "
-                        f"(≈ ₹{spent_inr:,} / ₹{limit_inr:,}) — paid generation is paused automatically."
-                    )
-                else:
-                    st.markdown(
-                        f"🛡️ **Daily Budget Guard:** `${budget_stat['spent_usd']:.2f}` / `${budget_stat['limit_usd']:.2f}` used today "
-                        f"(≈ ₹{spent_inr:,} / ₹{limit_inr:,}) · Auto-pauses if daily cap is crossed"
-                    )
-                st.progress(min(1.0, budget_stat["pct_used"] / 100.0))
-            with bg_c2:
-                new_daily_limit = st.number_input(
-                    "Daily Cap ($ USD):",
-                    min_value=1.0,
-                    max_value=200.0,
-                    value=float(cur_limit_usd),
-                    step=1.0,
-                    help="Hard daily spend cap enforced before every paid AI image or video API call.",
-                    key="daily_budget_limit_in",
-                )
-                if abs(float(new_daily_limit) - float(cur_limit_usd)) > 0.01:
-                    worker.set_daily_cost_limit_usd(float(new_daily_limit))
-                    st.rerun()
-
-        active_daily_limit = float(new_daily_limit)
-
-        # ------------------------------------------------------------------
-        # 🎬 GOOGLE FLOW 3-FILE UPLOAD & ENRICHMENT BRIDGE (Sewn Video + 16:9 & 9:16 Thumbnails!)
-        # ------------------------------------------------------------------
         flow_custom_dir = proj_dir_s3 / "custom_assets"
         flow_custom_dir.mkdir(parents=True, exist_ok=True)
         sewn_saved_p = flow_custom_dir / "flow_sewn_master_16x9.mp4"
@@ -2700,563 +2900,894 @@ elif step == 3:
         has_t16_ready = t16_saved_p.exists() and t16_saved_p.stat().st_size > 2048
         has_t9_ready = t9_saved_p.exists() and t9_saved_p.stat().st_size > 2048
 
-        with st.expander(
-            "🎬 Upload Sewn Google Flow Video, Optional 9:16 Short & Thumbnails → Enrich with Audio, BGM & Captions (~₹15)"
-            + (" — ✅ Video Ready!" if has_sewn_ready else ""),
-            expanded=has_sewn_ready,
-        ):
+        active_daily_limit = float(worker.get_daily_cost_limit_usd())
+        studio_tabs = st.tabs([
+            "🆓 $0 Creation (Free)",
+            "⚡ Google Flow (Local)",
+            "☁️ Google Cloud (Vertex AI)",
+        ])
+
+        # ==============================================================
+        # SECTION 1: 🆓 $0 CREATION (Free Stock / Flow 0-Cr Images + Local TTS + OpenShorts)
+        # ==============================================================
+        with studio_tabs[0]:
             st.markdown(
-                "Generated & sewed your scenes inside **Google Flow**? Upload your downloads below — "
-                "OMNI STUDIO keeps **₹0 Cloud video & thumbnail cost**, aligns your stitched `16:9` video across all "
-                f"**{len(a2.scenes)} scenes**, and enriches BOTH your Full Video and 10–20s Hook Short with **locked Indian voiceover, "
-                "continuous devotional/cinematic BGM, preserved Foley SFX & active captions**, ready to publish in Step 4!"
+                """
+                <div class="omni-cost-card">
+                    <div>
+                        <div class="omni-cost-main">🆓 $0 Creation Studio — ₹0 Cloud Credits · 0 Flow Video Credits</div>
+                        <div class="omni-cost-sub">Runs 100% free on your Mac/PC (or with Flow 0-credit Nano Banana 2.1 stills) for full 16:9 long videos &amp; multiple 9:16 viral Shorts.</div>
+                    </div>
+                    <span class="omni-cost-save">FREE FOREVER · $0.00</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
-            fv_r1c1, fv_r1c2 = st.columns(2)
-            with fv_r1c1:
-                sewn_up_ver_key = f"sewn_up_ver_{pid}"
-                sewn_up_ver = int(st.session_state.get(sewn_up_ver_key, 0))
-                up_sewn_vid = st.file_uploader(
-                    "🎥 1. Sewn 16:9 Flow Master Video (.mp4/.mov · up to 1 GB):",
-                    type=["mp4", "mov", "mkv", "webm"],
-                    key=f"up_flow_sewn_{pid}_v{sewn_up_ver}",
-                )
-                if up_sewn_vid is not None:
-                    import gc as _gc_up
-                    import shutil as _shutil_up
 
-                    with st.spinner("Saving video cleanly to disk..."):
-                        up_sewn_vid.seek(0)
-                        with open(sewn_saved_p, "wb") as _dst_f:
-                            _shutil_up.copyfileobj(up_sewn_vid, _dst_f, length=2 * 1024 * 1024)
-                    st.session_state[sewn_up_ver_key] = sewn_up_ver + 1
-                    _gc_up.collect()
-                    st.rerun()
-                if has_sewn_ready:
-                    mb_sz = sewn_saved_p.stat().st_size / (1024 * 1024)
-                    st.success(f"✅ Sewn 16:9 video saved ({mb_sz:.1f} MB)")
-                with st.expander("🔗 Or import via Google Drive / Direct URL (>400 MB)", expanded=False):
-                    gdrive_vid_url = st.text_input(
-                        "Public Google Drive share link or direct .mp4 URL:",
-                        placeholder="https://drive.google.com/file/d/.../view",
-                        key=f"gdrive_sewn_url_{pid}",
+            _render_zero_cost_visual_builder(
+                pid,
+                a1,
+                a2,
+                flow_custom_dir,
+                cinema_preset_s3,
+                key_prefix="s3_",
+            )
+
+            with st.container(border=True):
+                st.markdown("#### 🎙️ $0 Voiceover, Music & Final Assembly")
+                zc_o1, zc_o2 = st.columns([1.3, 1.0])
+                with zc_o1:
+                    zc_tts_choice = st.selectbox(
+                        "🗣️ Voiceover Engine ($0):",
+                        options=["edge_tts", "kokoro_local"],
+                        index=0,
+                        format_func=lambda v: (
+                            "🗣️ Edge-TTS Neural (Hindi / Hinglish / English — $0, CPU)"
+                            if v == "edge_tts"
+                            else "🎙️ Kokoro-82M Local CPU (English via flow-mcp — $0)"
+                        ),
+                        key=f"s3_zc_tts_{pid}",
                     )
-                    if gdrive_vid_url.strip() and st.button(
-                        "⬇️ Stream Video from Link",
-                        use_container_width=True,
-                        key=f"btn_fetch_sewn_url_{pid}",
-                    ):
-                        import re as _re_gd
-                        import requests as _req_gd
+                with zc_o2:
+                    st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+                    zc_auto_fill = st.checkbox(
+                        "🎬 Auto-fetch free stock for any still-missing scenes ($0)",
+                        value=True,
+                        key=f"s3_zc_autofill_{pid}",
+                    )
 
-                        raw_u = gdrive_vid_url.strip()
-                        m_gd = _re_gd.search(r"/file/d/([a-zA-Z0-9_-]+)|[?&]id=([a-zA-Z0-9_-]+)", raw_u)
-                        dl_u = (
-                            f"https://drive.usercontent.google.com/download?id={m_gd.group(1) or m_gd.group(2)}&export=download&confirm=t"
-                            if ("drive.google.com" in raw_u and m_gd)
-                            else raw_u
-                        )
-                        try:
-                            with st.spinner("Streaming video cleanly to studio disk..."):
-                                with _req_gd.get(dl_u, stream=True, timeout=180) as _r_gd:
-                                    _r_gd.raise_for_status()
-                                    ctype = (_r_gd.headers.get("Content-Type") or "").lower()
-                                    if "text/html" in ctype:
-                                        raise RuntimeError("Link returned an HTML page — set Google Drive sharing to 'Anyone with the link'.")
-                                    with open(sewn_saved_p, "wb") as _out_gd:
-                                        for _chunk in _r_gd.iter_content(chunk_size=1024 * 1024):
-                                            if _chunk:
-                                                _out_gd.write(_chunk)
-                            st.success(f"✅ Imported ({sewn_saved_p.stat().st_size / (1024 * 1024):.1f} MB)!")
-                            st.rerun()
-                        except Exception as _gd_exc:
-                            st.error(f"Could not import link: {_gd_exc}")
-            with fv_r1c2:
-                short_up_ver_key = f"short9_up_ver_{pid}"
-                short_up_ver = int(st.session_state.get(short_up_ver_key, 0))
-                up_short_9_vids = st.file_uploader(
-                    "📱 2. Optional: Native 9:16 Flow Short Clip(s) (1–2 clips from Tab 5):",
-                    type=["mp4", "mov", "mkv", "webm"],
-                    accept_multiple_files=True,
-                    help="Optional! Upload 1 stitched 9:16 Short or 2 raw 8s 9:16 Flow clips (short_01 + short_02) for zero side-cropping. Leave blank to auto-cut from 16:9.",
-                    key=f"up_flow_short9_{pid}_v{short_up_ver}",
-                )
-                if up_short_9_vids:
-                    import gc as _gc_s9
-                    import shutil as _shutil_s9
-
-                    for old_s9 in flow_custom_dir.glob("flow_short_9x16_*.mp4"):
-                        old_s9.unlink(missing_ok=True)
-                    for idx_s9, uf_s9 in enumerate(sorted(up_short_9_vids, key=lambda f: f.name.lower())[:3], start=1):
-                        dst_s9 = flow_custom_dir / f"flow_short_9x16_{idx_s9:02d}.mp4"
-                        uf_s9.seek(0)
-                        with open(dst_s9, "wb") as _sf:
-                            _shutil_s9.copyfileobj(uf_s9, _sf, length=2 * 1024 * 1024)
-                    st.session_state[short_up_ver_key] = short_up_ver + 1
-                    _gc_s9.collect()
-                    st.rerun()
-                if saved_custom_shorts:
-                    tot_s9_mb = sum(p.stat().st_size for p in saved_custom_shorts) / (1024 * 1024)
-                    st.success(f"✅ {len(saved_custom_shorts)} native 9:16 Short clip(s) saved ({tot_s9_mb:.1f} MB)")
-                else:
-                    st.caption("Leave blank to auto-build the 10–20s vertical Hook Short from your 16:9 video.")
-
-            fv_r2c1, fv_r2c2 = st.columns(2)
-            with fv_r2c1:
-                up_flow_t16 = st.file_uploader(
-                    "🖼️ 3. Flow 16:9 Long Thumbnail (.png/.jpg):",
-                    type=["png", "jpg", "jpeg", "webp"],
-                    key=f"up_flow_t16_{pid}",
-                )
-                if up_flow_t16 is not None:
-                    t16_saved_p.write_bytes(up_flow_t16.getvalue())
-                    has_t16_ready = True
-                if has_t16_ready:
-                    st.image(str(t16_saved_p), caption="16:9 Long Thumbnail", use_container_width=True)
-            with fv_r2c2:
-                up_flow_t9 = st.file_uploader(
-                    "🖼️ 4. Flow 9:16 Shorts Thumbnail (.png/.jpg):",
-                    type=["png", "jpg", "jpeg", "webp"],
-                    key=f"up_flow_t9_{pid}",
-                )
-                if up_flow_t9 is not None:
-                    t9_saved_p.write_bytes(up_flow_t9.getvalue())
-                    has_t9_ready = True
-                if has_t9_ready:
-                    st.image(str(t9_saved_p), caption="9:16 Shorts Thumbnail", use_container_width=True)
-
-            if has_sewn_ready:
-                enrich_est_inr = 15 if (has_t16_ready) else 19
-                enrich_btn = st.button(
-                    f"✨ Enrich Sewn Flow Video with Voiceover, BGM, Captions & Hook Short (~₹{enrich_est_inr})",
+                px_k_s3, pb_k_s3 = get_free_stock_api_keys(db=db, config=cfg)
+                zc_render_btn = st.button(
+                    "🆓 Render Full HD (16:9) & Hook Short (9:16) — $0.00",
                     type="primary",
                     use_container_width=True,
                     disabled=any_busy,
-                    key=f"btn_enrich_sewn_{pid}",
+                    key=f"s3_btn_render_zero_{pid}",
                 )
-                if enrich_btn:
+                if zc_render_btn:
                     st.session_state["agent3_output"] = None
-                    try:
-                        launched = worker.submit_task(
-                            task_key=render_task_key,
-                            project_id=pid,
-                            job_type="master_render",
-                            label=f"Enrich Flow Video: {a1.topic[:32]}",
-                            fn=run_agent3_media_pipeline,
-                            kwargs={
-                                "project_id": pid,
-                                "agent1": a1,
-                                "agent2": a2,
-                                "render_quality": "hybrid_cinema",
-                                "force_ai_cinema": True,
-                                "cinema_preset": cinema_preset_s3,
-                                "bgm_preset": selected_bgm_preset_s3,
-                                "custom_bgm_path": custom_bgm_file_path,
-                                "bgm_duck_db": selected_bgm_duck_db,
-                                "enable_foley_sfx": enable_foley_sfx,
-                                "reuse_existing_clips": False,
-                                "include_avatar_in_thumbnail": include_avatar_thumb,
-                                "avatar_thumbnail_mode": avatar_thumb_mode,
-                                "include_avatar_in_video": include_avatar_video,
-                                "creator_side": creator_side,
-                                "prefer_fast_local_tts": fast_tts,
-                                "use_ai_thumbnail": not has_t16_ready,
-                                "cost_limit_usd": active_daily_limit,
-                                "sewn_master_video_path": str(sewn_saved_p),
-                                "custom_short_video_paths": [str(p) for p in saved_custom_shorts] if saved_custom_shorts else None,
-                                "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
-                                "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
-                                "config": cfg,
-                                "db": db,
-                            },
-                            estimated_cost_usd=0.18 if has_t16_ready else 0.22,
-                            cost_limit_usd=active_daily_limit,
+                    launched_zc = worker.submit_task(
+                        task_key=render_task_key,
+                        project_id=pid,
+                        job_type="master_render",
+                        label=f"$0 Creation: {a1.topic[:28]}",
+                        fn=run_agent3_media_pipeline,
+                        kwargs={
+                            "project_id": pid,
+                            "agent1": a1,
+                            "agent2": a2,
+                            "render_quality": "zero_cost_studio",
+                            "force_ai_cinema": True,
+                            "cinema_preset": cinema_preset_s3,
+                            "bgm_preset": selected_bgm_preset_s3,
+                            "custom_bgm_path": custom_bgm_file_path,
+                            "bgm_duck_db": selected_bgm_duck_db,
+                            "enable_foley_sfx": enable_foley_sfx,
+                            "reuse_existing_clips": False,
+                            "include_avatar_in_thumbnail": include_avatar_thumb,
+                            "avatar_thumbnail_mode": avatar_thumb_mode,
+                            "include_avatar_in_video": include_avatar_video,
+                            "creator_side": creator_side,
+                            "prefer_fast_local_tts": True,
+                            "use_ai_thumbnail": False,
+                            "tts_engine_preference": zc_tts_choice,
+                            "use_lyria_bgm": False,
+                            "zero_cost_auto_stock_missing": bool(zc_auto_fill),
+                            "pexels_api_key": px_k_s3,
+                            "pixabay_api_key": pb_k_s3,
+                            "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                            "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
+                            "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
+                            "config": cfg,
+                            "db": db,
+                        },
+                        estimated_cost_usd=0.0,
+                    )
+                    if launched_zc:
+                        st.session_state["render_task_key"] = render_task_key
+                        st.toast("Started $0 Creation video render!", icon="🆓")
+                        st.rerun()
+
+            with st.expander("✂️ OpenShorts Auto-Clipper (Long Video → Multiple Viral 9:16 Shorts · $0 Local FFmpeg)", expanded=False):
+                st.caption("Split any 16:9 long video into 1–5 ready-to-upload vertical `1080x1920` YouTube Shorts at $0 cost using local FFmpeg.")
+                a3_cur_os = st.session_state.get("agent3_output") or {}
+                rendered_16_p = Path(a3_cur_os.get("video_16x9_path", "")) if a3_cur_os.get("video_16x9_path") else None
+                os_sources: Dict[str, Optional[Path]] = {}
+                if rendered_16_p and rendered_16_p.exists() and rendered_16_p.stat().st_size > 16384:
+                    os_sources["🎞️ Current Rendered 16:9 Video"] = rendered_16_p
+                if has_sewn_ready:
+                    os_sources["⚡ Uploaded / Sewn Google Flow 16:9 Video"] = sewn_saved_p
+                os_sources["📁 Upload Any Long Video (.mp4 / .mov)"] = None
+
+                os_src_choice = st.selectbox(
+                    "Source 16:9 Video:",
+                    options=list(os_sources.keys()),
+                    index=0,
+                    key=f"os_src_sel_{pid}",
+                )
+                chosen_long_path = os_sources[os_src_choice]
+                if chosen_long_path is None:
+                    up_os_vid = st.file_uploader(
+                        "Upload 16:9 Video for Auto-Clipping:",
+                        type=["mp4", "mov", "mkv", "webm"],
+                        key=f"os_up_long_{pid}",
+                    )
+                    if up_os_vid is not None:
+                        tmp_os_in = flow_custom_dir / "openshorts_source_16x9.mp4"
+                        tmp_os_in.write_bytes(up_os_vid.getvalue())
+                        chosen_long_path = tmp_os_in
+                    elif (flow_custom_dir / "openshorts_source_16x9.mp4").exists():
+                        chosen_long_path = flow_custom_dir / "openshorts_source_16x9.mp4"
+
+                os_c1, os_c2, os_c3 = st.columns(3)
+                with os_c1:
+                    os_num = st.number_input("# of Shorts:", min_value=1, max_value=5, value=3, step=1, key=f"os_num_{pid}")
+                with os_c2:
+                    os_dur = st.number_input("Clip Sec:", min_value=12, max_value=55, value=25, step=5, key=f"os_dur_{pid}")
+                with os_c3:
+                    os_frame = st.selectbox(
+                        "9:16 Framing:",
+                        options=["center_crop", "blur_pillar"],
+                        index=0,
+                        format_func=lambda f: "📱 Smart Center Crop" if f == "center_crop" else "🎬 Blurred Cinema Pillar",
+                        key=f"os_frame_{pid}",
+                    )
+                os_burn_cap = st.checkbox("💬 Burn highlight captions (when script matches)", value=True, key=f"os_cap_{pid}")
+
+                if st.button(
+                    "✂️ Extract Viral 9:16 Shorts ($0)",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=any_busy or chosen_long_path is None,
+                    key=f"btn_run_openshorts_{pid}",
+                ):
+                    with st.spinner("Cutting viral 9:16 Shorts locally with FFmpeg ($0)..."):
+                        try:
+                            os_out_dir = proj_dir_s3 / "renders" / "openshorts"
+                            clips_meta = extract_viral_shorts_from_long_video(
+                                Path(chosen_long_path),
+                                os_out_dir,
+                                agent2=a2 if chosen_long_path == rendered_16_p else None,
+                                num_shorts=int(os_num),
+                                clip_duration_sec=float(os_dur),
+                                framing_mode=os_frame,
+                                burn_captions=bool(os_burn_cap),
+                                fps=cfg.fps,
+                            )
+                            st.session_state[f"openshorts_res_{pid}"] = clips_meta
+                            st.success(f"✅ Extracted {len(clips_meta)} viral 9:16 Short(s) for $0!")
+                        except Exception as os_exc:
+                            st.error(f"OpenShorts clipper error: {os_exc}")
+
+                os_saved = st.session_state.get(f"openshorts_res_{pid}") or []
+                if os_saved:
+                    os_cols = st.columns(min(3, len(os_saved)))
+                    for i_os, item_os in enumerate(os_saved):
+                        p_os = Path(item_os["path"])
+                        if not p_os.exists():
+                            continue
+                        with os_cols[i_os % len(os_cols)]:
+                            st.markdown(f"**{item_os['title']}** ({item_os['duration_sec']:.0f}s)")
+                            st.video(str(p_os))
+                            st.download_button(
+                                f"⬇️ Download Short #{i_os + 1}",
+                                data=lambda fp=str(p_os): Path(fp).read_bytes(),
+                                file_name=p_os.name,
+                                mime="video/mp4",
+                                use_container_width=True,
+                                key=f"dl_openshort_{pid}_{i_os}",
+                            )
+
+        # ==============================================================
+        # SECTION 2: ⚡ GOOGLE FLOW (LOCAL)
+        # ==============================================================
+        with studio_tabs[1]:
+            mcp_url_s3 = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+            mcp_probe_s3_key = f"flow_mcp_probe_{pid}"
+            if mcp_probe_s3_key not in st.session_state:
+                st.session_state[mcp_probe_s3_key] = probe_flow_mcp(mcp_url_s3, fetch_status=False)
+            mcp_info_s3 = st.session_state.get(mcp_probe_s3_key) or {}
+
+            with st.container(border=True):
+                sf_c1, sf_c2, sf_c3 = st.columns([1.8, 1.0, 1.0])
+                with sf_c1:
+                    if mcp_info_s3.get("reachable"):
+                        cr_txt = f" · Credits: **{mcp_info_s3['credits']}**" if mcp_info_s3.get("credits") is not None else ""
+                        st.success(f"🟢 Local `flow-mcp` Connected (`{mcp_url_s3}`){cr_txt}")
+                    else:
+                        st.info(f"⚡ Local `flow-mcp` not running at `{mcp_url_s3}` — upload your Flow exports below or start `flow-mcp`.")
+                with sf_c2:
+                    if st.button("🔄 Check Flow Credits", use_container_width=True, key=f"s3_flow_chk_{pid}"):
+                        st.session_state[mcp_probe_s3_key] = probe_flow_mcp(mcp_url_s3, fetch_status=True)
+                        st.rerun()
+                with sf_c3:
+                    if st.button("🎬 Go to Step 2 Flow Runner", use_container_width=True, key=f"s3_flow_goto_s2_{pid}"):
+                        st.session_state["omni_step"] = 2
+                        db.update_project_stage(pid, current_step=2)
+                        st.rerun()
+
+            with st.container(border=True):
+                st.markdown("#### 🎬 Upload Sewn Google Flow Video, Optional 9:16 Short & Thumbnails")
+                st.markdown(
+                    "Generated & sewed your scenes inside **Google Flow**? Upload or auto-load your downloads below — "
+                    "OMNI STUDIO aligns your stitched `16:9` video across all "
+                    f"**{len(a2.scenes)} scenes**, and enriches BOTH your Full Video and 10–20s Hook Short with **locked Indian voiceover, "
+                    "continuous BGM, Foley SFX & active captions**!"
+                )
+                fv_r1c1, fv_r1c2 = st.columns(2)
+                with fv_r1c1:
+                    sewn_up_ver_key = f"sewn_up_ver_{pid}"
+                    sewn_up_ver = int(st.session_state.get(sewn_up_ver_key, 0))
+                    up_sewn_vid = st.file_uploader(
+                        "🎥 1. Sewn 16:9 Flow Master Video (.mp4/.mov · up to 1 GB):",
+                        type=["mp4", "mov", "mkv", "webm"],
+                        key=f"up_flow_sewn_{pid}_v{sewn_up_ver}",
+                    )
+                    if up_sewn_vid is not None:
+                        import gc as _gc_up
+                        import shutil as _shutil_up
+
+                        with st.spinner("Saving video cleanly to disk..."):
+                            up_sewn_vid.seek(0)
+                            with open(sewn_saved_p, "wb") as _dst_f:
+                                _shutil_up.copyfileobj(up_sewn_vid, _dst_f, length=2 * 1024 * 1024)
+                        st.session_state[sewn_up_ver_key] = sewn_up_ver + 1
+                        _gc_up.collect()
+                        st.rerun()
+                    if has_sewn_ready:
+                        mb_sz = sewn_saved_p.stat().st_size / (1024 * 1024)
+                        st.success(f"✅ Sewn 16:9 video saved ({mb_sz:.1f} MB)")
+                    with st.expander("🔗 Or import via Google Drive / Direct URL (>400 MB)", expanded=False):
+                        gdrive_vid_url = st.text_input(
+                            "Public Google Drive share link or direct .mp4 URL:",
+                            placeholder="https://drive.google.com/file/d/.../view",
+                            key=f"gdrive_sewn_url_{pid}",
                         )
-                        if launched:
-                            st.session_state["render_task_key"] = render_task_key
-                            st.toast("Enriching your Google Flow master video!", icon="✨")
+                        if gdrive_vid_url.strip() and st.button(
+                            "⬇️ Stream Video from Link",
+                            use_container_width=True,
+                            key=f"btn_fetch_sewn_url_{pid}",
+                        ):
+                            import re as _re_gd
+                            import requests as _req_gd
+
+                            raw_u = gdrive_vid_url.strip()
+                            m_gd = _re_gd.search(r"/file/d/([a-zA-Z0-9_-]+)|[?&]id=([a-zA-Z0-9_-]+)", raw_u)
+                            dl_u = (
+                                f"https://drive.usercontent.google.com/download?id={m_gd.group(1) or m_gd.group(2)}&export=download&confirm=t"
+                                if ("drive.google.com" in raw_u and m_gd)
+                                else raw_u
+                            )
+                            try:
+                                with st.spinner("Streaming video cleanly to studio disk..."):
+                                    with _req_gd.get(dl_u, stream=True, timeout=180) as _r_gd:
+                                        _r_gd.raise_for_status()
+                                        ctype = (_r_gd.headers.get("Content-Type") or "").lower()
+                                        if "text/html" in ctype:
+                                            raise RuntimeError("Link returned an HTML page — set Google Drive sharing to 'Anyone with the link'.")
+                                        with open(sewn_saved_p, "wb") as _out_gd:
+                                            for _chunk in _r_gd.iter_content(chunk_size=1024 * 1024):
+                                                if _chunk:
+                                                    _out_gd.write(_chunk)
+                                st.success(f"✅ Imported ({sewn_saved_p.stat().st_size / (1024 * 1024):.1f} MB)!")
+                                st.rerun()
+                            except Exception as _gd_exc:
+                                st.error(f"Could not import link: {_gd_exc}")
+                with fv_r1c2:
+                    short_up_ver_key = f"short9_up_ver_{pid}"
+                    short_up_ver = int(st.session_state.get(short_up_ver_key, 0))
+                    up_short_9_vids = st.file_uploader(
+                        "📱 2. Optional: Native 9:16 Flow Short Clip(s) (1–2 clips):",
+                        type=["mp4", "mov", "mkv", "webm"],
+                        accept_multiple_files=True,
+                        help="Optional! Upload 1 stitched 9:16 Short or 2 raw 8s 9:16 Flow clips for zero side-cropping. Leave blank to auto-cut from 16:9.",
+                        key=f"up_flow_short9_{pid}_v{short_up_ver}",
+                    )
+                    if up_short_9_vids:
+                        import gc as _gc_s9
+                        import shutil as _shutil_s9
+
+                        for old_s9 in flow_custom_dir.glob("flow_short_9x16_*.mp4"):
+                            old_s9.unlink(missing_ok=True)
+                        for idx_s9, uf_s9 in enumerate(sorted(up_short_9_vids, key=lambda f: f.name.lower())[:3], start=1):
+                            dst_s9 = flow_custom_dir / f"flow_short_9x16_{idx_s9:02d}.mp4"
+                            uf_s9.seek(0)
+                            with open(dst_s9, "wb") as _sf:
+                                _shutil_s9.copyfileobj(uf_s9, _sf, length=2 * 1024 * 1024)
+                        st.session_state[short_up_ver_key] = short_up_ver + 1
+                        _gc_s9.collect()
+                        st.rerun()
+                    if saved_custom_shorts:
+                        tot_s9_mb = sum(p.stat().st_size for p in saved_custom_shorts) / (1024 * 1024)
+                        st.success(f"✅ {len(saved_custom_shorts)} native 9:16 Short clip(s) saved ({tot_s9_mb:.1f} MB)")
+                    else:
+                        st.caption("Leave blank to auto-build the 10–20s vertical Hook Short from your 16:9 video.")
+
+                fv_r2c1, fv_r2c2 = st.columns(2)
+                with fv_r2c1:
+                    up_flow_t16 = st.file_uploader(
+                        "🖼️ 3. Flow 16:9 Long Thumbnail (.png/.jpg):",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"up_flow_t16_{pid}",
+                    )
+                    if up_flow_t16 is not None:
+                        t16_saved_p.write_bytes(up_flow_t16.getvalue())
+                        has_t16_ready = True
+                    if has_t16_ready:
+                        st.image(str(t16_saved_p), caption="16:9 Long Thumbnail", use_container_width=True)
+                with fv_r2c2:
+                    up_flow_t9 = st.file_uploader(
+                        "🖼️ 4. Flow 9:16 Shorts Thumbnail (.png/.jpg):",
+                        type=["png", "jpg", "jpeg", "webp"],
+                        key=f"up_flow_t9_{pid}",
+                    )
+                    if up_flow_t9 is not None:
+                        t9_saved_p.write_bytes(up_flow_t9.getvalue())
+                        has_t9_ready = True
+                    if has_t9_ready:
+                        st.image(str(t9_saved_p), caption="9:16 Shorts Thumbnail", use_container_width=True)
+
+                flow_enrich_mode = st.radio(
+                    "🔊 Audio & Thumbnail Enrichment Cost Mode:",
+                    options=["zero_cost", "vertex"],
+                    index=0,
+                    format_func=lambda m: (
+                        "🆓 $0 Cloud Enrichment (Edge-TTS + Built-in/Custom BGM — ₹0)"
+                        if m == "zero_cost"
+                        else "✨ Vertex Expressive Voice + Lyria Score (~₹15)"
+                    ),
+                    horizontal=True,
+                    key=f"s3_flow_enrich_mode_{pid}",
+                )
+
+                if has_sewn_ready:
+                    is_flow_zc = (flow_enrich_mode == "zero_cost")
+                    enrich_est_inr = 0 if is_flow_zc else (15 if has_t16_ready else 19)
+                    enrich_lbl = (
+                        "🆓 Enrich Sewn Flow Video with Voiceover, BGM, Captions & Hook Short (₹0 Cloud Cost)"
+                        if is_flow_zc
+                        else f"✨ Enrich Sewn Flow Video with Voiceover, BGM, Captions & Hook Short (~₹{enrich_est_inr})"
+                    )
+                    enrich_btn = st.button(
+                        enrich_lbl,
+                        type="primary",
+                        use_container_width=True,
+                        disabled=any_busy,
+                        key=f"btn_enrich_sewn_{pid}",
+                    )
+                    if enrich_btn:
+                        st.session_state["agent3_output"] = None
+                        try:
+                            launched = worker.submit_task(
+                                task_key=render_task_key,
+                                project_id=pid,
+                                job_type="master_render",
+                                label=f"Enrich Flow Video: {a1.topic[:32]}",
+                                fn=run_agent3_media_pipeline,
+                                kwargs={
+                                    "project_id": pid,
+                                    "agent1": a1,
+                                    "agent2": a2,
+                                    "render_quality": "zero_cost_studio" if is_flow_zc else "hybrid_cinema",
+                                    "force_ai_cinema": True,
+                                    "cinema_preset": cinema_preset_s3,
+                                    "bgm_preset": selected_bgm_preset_s3,
+                                    "custom_bgm_path": custom_bgm_file_path,
+                                    "bgm_duck_db": selected_bgm_duck_db,
+                                    "enable_foley_sfx": enable_foley_sfx,
+                                    "reuse_existing_clips": False,
+                                    "include_avatar_in_thumbnail": include_avatar_thumb,
+                                    "avatar_thumbnail_mode": avatar_thumb_mode,
+                                    "include_avatar_in_video": include_avatar_video,
+                                    "creator_side": creator_side,
+                                    "prefer_fast_local_tts": is_flow_zc,
+                                    "use_lyria_bgm": not is_flow_zc,
+                                    "use_ai_thumbnail": (False if (has_t16_ready or is_flow_zc) else True),
+                                    "cost_limit_usd": active_daily_limit,
+                                    "sewn_master_video_path": str(sewn_saved_p),
+                                    "custom_short_video_paths": [str(p) for p in saved_custom_shorts] if saved_custom_shorts else None,
+                                    "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
+                                    "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
+                                    "config": cfg,
+                                    "db": db,
+                                },
+                                estimated_cost_usd=0.0 if is_flow_zc else (0.18 if has_t16_ready else 0.22),
+                                cost_limit_usd=active_daily_limit,
+                            )
+                            if launched:
+                                st.session_state["render_task_key"] = render_task_key
+                                st.toast("Enriching your Google Flow master video!", icon="✨")
+                                st.rerun()
+                        except BudgetLimitExceededError as b_err:
+                            st.error(f"🛑 {b_err}")
+
+        # ==============================================================
+        # SECTION 3: ☁️ GOOGLE CLOUD (VERTEX AI)
+        # ==============================================================
+        with studio_tabs[2]:
+            cached_vis_count = (
+                len([fp for fp in proj_clips_dir.glob("scene_*_vis.mp4") if fp.stat().st_size > 16384])
+                if proj_clips_dir.exists()
+                else 0
+            )
+            approved_kf_indices: set = set()
+            placeholder_kf_indices: set = set()
+            if proj_clips_dir.exists():
+                for sc_chk in a2.scenes:
+                    if sc_chk.asset_mode == "custom_upload" and bool((sc_chk.custom_asset_path or "").strip()):
+                        continue
+                    kfp = proj_clips_dir / f"scene_{sc_chk.scene_index:03d}_keyframe.png"
+                    if kfp.exists() and kfp.stat().st_size > 16384:
+                        if is_python_fallback_plate(kfp):
+                            placeholder_kf_indices.add(sc_chk.scene_index)
+                        else:
+                            approved_kf_indices.add(sc_chk.scene_index)
+
+            # 🛡️ HARD DAILY BUDGET THROTTLE BAR (Prevents Surprise Cloud Bills!)
+            cur_limit_usd = worker.get_daily_cost_limit_usd()
+            budget_stat = worker.get_daily_budget_status()
+            with st.container(border=True):
+                bg_c1, bg_c2 = st.columns([2.1, 0.9])
+                with bg_c1:
+                    spent_inr = int(round(budget_stat["spent_usd"] * 85.5))
+                    limit_inr = int(round(budget_stat["limit_usd"] * 85.5))
+                    if budget_stat["is_exceeded"]:
+                        st.error(
+                            f"🛑 **Daily Budget Limit Reached:** `${budget_stat['spent_usd']:.2f}` / `${budget_stat['limit_usd']:.2f}` "
+                            f"(≈ ₹{spent_inr:,} / ₹{limit_inr:,}) — paid generation is paused automatically."
+                        )
+                    else:
+                        st.markdown(
+                            f"🛡️ **Daily Budget Guard:** `${budget_stat['spent_usd']:.2f}` / `${budget_stat['limit_usd']:.2f}` used today "
+                            f"(≈ ₹{spent_inr:,} / ₹{limit_inr:,}) · Auto-pauses if daily cap is crossed"
+                        )
+                    st.progress(min(1.0, budget_stat["pct_used"] / 100.0))
+                with bg_c2:
+                    new_daily_limit = st.number_input(
+                        "Daily Cap ($ USD):",
+                        min_value=1.0,
+                        max_value=200.0,
+                        value=float(cur_limit_usd),
+                        step=1.0,
+                        help="Hard daily spend cap enforced before every paid AI image or video API call.",
+                        key="daily_budget_limit_in",
+                    )
+                    if abs(float(new_daily_limit) - float(cur_limit_usd)) > 0.01:
+                        worker.set_daily_cost_limit_usd(float(new_daily_limit))
+                        st.rerun()
+
+            active_daily_limit = float(new_daily_limit)
+
+            with st.container(border=True):
+                st.markdown("#### ☁️ Vertex AI Engine Settings")
+                vc_1, vc_2 = st.columns([1.4, 1.0])
+                with vc_1:
+                    quality_label = st.selectbox(
+                        "🎞️ Video Quality:",
+                        options=[
+                            "⚡ Hybrid Cinema (Recommended — ~70% Lower Cost)",
+                            "🖼️ Fast AI Visuals (Ultra Budget — ~90% Lower Cost)",
+                            "🎬 Full Motion Cinema (All AI Video — Premium)",
+                            "📝 Quick Draft Preview (Free Offline Test)",
+                        ],
+                        index=0,
+                        key="render_quality_sel",
+                    )
+                    quality_map = {
+                        "⚡ Hybrid Cinema (Recommended — ~70% Lower Cost)": "hybrid_cinema",
+                        "🖼️ Fast AI Visuals (Ultra Budget — ~90% Lower Cost)": "ai_keyframes_kenburns",
+                        "🎬 Full Motion Cinema (All AI Video — Premium)": "full_omni_video",
+                        "📝 Quick Draft Preview (Free Offline Test)": "fast_studio_preview",
+                    }
+                    render_quality = quality_map[quality_label]
+                with vc_2:
+                    st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+                    force_ai_cinema = st.checkbox(
+                        "🎬 Full Cinema Visuals on All Scenes",
+                        value=True,
+                        key="opt_force_ai_cinema",
+                    )
+                    fast_tts = st.checkbox(
+                        "⚡ Quick Voice Mode (Faster Draft)",
+                        value=False,
+                        key="render_fast_tts",
+                    )
+
+            # Resolve per-scene I2V animation selection
+            ai_scenes_s3 = [
+                s for s in a2.scenes
+                if not (s.asset_mode == "custom_upload" and bool((s.custom_asset_path or "").strip()))
+            ]
+            default_hero_ids = select_hybrid_hero_scene_indices(a2.scenes)
+            anim_state_key = f"i2v_anim_mode_{pid}"
+            if st.session_state.get(anim_state_key) != render_quality:
+                st.session_state[anim_state_key] = render_quality
+                for sc_i in a2.scenes:
+                    if render_quality == "hybrid_cinema":
+                        st.session_state[f"i2v_chk_{pid}_{sc_i.scene_index}"] = (sc_i.scene_index in default_hero_ids)
+                    elif render_quality == "full_omni_video":
+                        st.session_state[f"i2v_chk_{pid}_{sc_i.scene_index}"] = True
+                    else:
+                        st.session_state[f"i2v_chk_{pid}_{sc_i.scene_index}"] = False
+
+            selected_i2v_ids: set = {
+                s.scene_index
+                for s in ai_scenes_s3
+                if st.session_state.get(f"i2v_chk_{pid}_{s.scene_index}", s.scene_index in default_hero_ids)
+            }
+
+            # STAGE A: HUMAN-IN-THE-LOOP 2D FRAME PREVIEW & APPROVAL GATE (I2V)
+            needs_ai_gate = (len(ai_scenes_s3) > 0 and render_quality != "fast_studio_preview")
+            frames_approved = not needs_ai_gate
+            if needs_ai_gate:
+                preview_est = estimate_render_cost_usd(
+                    a2.scenes,
+                    render_quality,
+                    cached_scene_count=0,
+                    use_fast_tts=fast_tts,
+                    approved_keyframe_indices=approved_kf_indices,
+                    animate_scene_indices=selected_i2v_ids,
+                )
+                prev_usd = preview_est["preview_frames_usd"]
+                prev_inr = int(round(prev_usd * 85.5))
+                missing_preview_cnt = sum(1 for s in ai_scenes_s3 if s.scene_index not in approved_kf_indices)
+                with st.container(border=True):
+                    st.markdown("#### 🖼️ Step 1: Preview & Approve 2D Scene Frames First (Image-to-Video Gate)")
+                    st.caption(
+                        "Verify every scene's face, anatomy, and zero-camera accuracy as cheap 2D frames (~₹4/frame) "
+                        "BEFORE animating video clips — fix any single scene for ₹4 instead of wasting ₹560 on retries!"
+                    )
+                    fp_c1, fp_c2 = st.columns([1.8, 1.0])
+                    with fp_c1:
+                        gen_frames_lbl = (
+                            f"🖼️ Generate {missing_preview_cnt} Missing Preview Frames (~${prev_usd:.2f} / ≈ ₹{prev_inr:,})"
+                            if missing_preview_cnt > 0
+                            else f"✅ All {len(approved_kf_indices)}/{len(ai_scenes_s3)} Scene Frames Ready for Review"
+                        )
+                        run_frame_preview = st.button(
+                            gen_frames_lbl,
+                            type="primary" if missing_preview_cnt > 0 else "secondary",
+                            use_container_width=True,
+                            disabled=any_busy or (missing_preview_cnt == 0),
+                            key=f"btn_gen_preview_frames_{pid}",
+                        )
+                    with fp_c2:
+                        regen_all_frames = st.button(
+                            "🔄 Regenerate All Frames",
+                            use_container_width=True,
+                            disabled=any_busy or (len(approved_kf_indices) == 0),
+                            key=f"btn_regen_all_frames_{pid}",
+                        )
+
+                    if run_frame_preview or regen_all_frames:
+                        try:
+                            launched_fp = worker.submit_task(
+                                task_key=frames_task_key,
+                                project_id=pid,
+                                job_type="frame_preview",
+                                label=f"Preview Frames: {a1.topic[:28]}",
+                                fn=run_agent3_keyframe_preview_batch,
+                                kwargs={
+                                    "project_id": pid,
+                                    "agent1": a1,
+                                    "agent2": a2,
+                                    "cinema_preset": cinema_preset_s3,
+                                    "regenerate_existing": bool(regen_all_frames),
+                                    "cost_limit_usd": active_daily_limit,
+                                    "config": cfg,
+                                    "db": db,
+                                },
+                                estimated_cost_usd=max(0.05, prev_usd),
+                                cost_limit_usd=active_daily_limit,
+                            )
+                            if launched_fp:
+                                st.toast("Generating 2D preview frames...", icon="🖼️")
+                                st.rerun()
+                        except BudgetLimitExceededError as b_err:
+                            st.error(f"🛑 {b_err}")
+
+                    fp_jobs = db.get_project_jobs(pid, job_type="frame_preview")
+                    if is_previewing_frames or (fp_jobs and fp_jobs[-1].get("status") == "failed"):
+                        latest_fp = fp_jobs[-1] if fp_jobs else {"progress_pct": 5, "message": "Preparing preview frames..."}
+                        st.progress(latest_fp["progress_pct"] / 100.0)
+                        st.caption(f"🖼️ {latest_fp.get('message', '')}")
+                        fp_err = worker.get_task_error(frames_task_key)
+                        if fp_err:
+                            st.error(f"Frame preview paused: {fp_err}")
+                        if is_previewing_frames:
+                            time.sleep(2.0)
                             st.rerun()
-                    except BudgetLimitExceededError as b_err:
-                        st.error(f"🛑 {b_err}")
 
-        # Resolve per-scene I2V animation selection (defaults cleanly to Hybrid Hero / All / None)
-        ai_scenes_s3 = [
-            s for s in a2.scenes
-            if not (s.asset_mode == "custom_upload" and bool((s.custom_asset_path or "").strip()))
-        ]
-        default_hero_ids = select_hybrid_hero_scene_indices(a2.scenes)
-        anim_state_key = f"i2v_anim_mode_{pid}"
-        if st.session_state.get(anim_state_key) != render_quality:
-            st.session_state[anim_state_key] = render_quality
-            for sc_i in a2.scenes:
-                if render_quality == "hybrid_cinema":
-                    st.session_state[f"i2v_chk_{pid}_{sc_i.scene_index}"] = (sc_i.scene_index in default_hero_ids)
-                elif render_quality == "full_omni_video":
-                    st.session_state[f"i2v_chk_{pid}_{sc_i.scene_index}"] = True
-                else:
-                    st.session_state[f"i2v_chk_{pid}_{sc_i.scene_index}"] = False
+                    if placeholder_kf_indices:
+                        bad_str = ", ".join(f"S{i:02d}" for i in sorted(placeholder_kf_indices))
+                        st.error(
+                            f"⚠️ **Placeholder/code-plate frames detected on {len(placeholder_kf_indices)} scene(s): `{bad_str}`.** "
+                            "Click **Generate Missing Preview Frames** above to replace them with real AI visuals before rendering!"
+                        )
 
-        selected_i2v_ids: set = {
-            s.scene_index
-            for s in ai_scenes_s3
-            if st.session_state.get(f"i2v_chk_{pid}_{s.scene_index}", s.scene_index in default_hero_ids)
-        }
+                    if approved_kf_indices or placeholder_kf_indices:
+                        st.markdown(f"**🔍 Visual Inspection Gallery ({len(approved_kf_indices)}/{len(ai_scenes_s3)} real AI frames ready):**")
+                        per_gallery_page = 9
+                        g_pages = max(1, (len(ai_scenes_s3) + per_gallery_page - 1) // per_gallery_page)
+                        gal_page = (
+                            st.number_input(
+                                f"Gallery Page (9 frames/page, {g_pages} pages):",
+                                min_value=1,
+                                max_value=g_pages,
+                                value=1,
+                                step=1,
+                                key=f"gal_page_{pid}",
+                            )
+                            if g_pages > 1
+                            else 1
+                        )
+                        g_start = (int(gal_page) - 1) * per_gallery_page
+                        g_slice = ai_scenes_s3[g_start : g_start + per_gallery_page]
+                        for row_i in range(0, len(g_slice), 3):
+                            cols_g = st.columns(3)
+                            for col_j, sc_g in enumerate(g_slice[row_i : row_i + 3]):
+                                with cols_g[col_j]:
+                                    kfp_g = proj_clips_dir / f"scene_{sc_g.scene_index:03d}_keyframe.png"
+                                    with st.container(border=True):
+                                        st.markdown(f"**Scene {sc_g.scene_index:02d}** · {sc_g.chapter_label[:26]}")
+                                        if sc_g.scene_index in placeholder_kf_indices:
+                                            st.error("⚠️ Placeholder plate — needs AI retry")
+                                        elif kfp_g.exists() and kfp_g.stat().st_size > 16384:
+                                            st.image(str(kfp_g), use_container_width=True)
+                                        else:
+                                            st.info("Not generated yet")
+                                        st.checkbox(
+                                            "🎬 Animate with I2V (~₹39)",
+                                            key=f"i2v_chk_{pid}_{sc_g.scene_index}",
+                                            disabled=any_busy,
+                                        )
+                                        with st.expander("✏️ Edit / Regenerate (~₹4)", expanded=False):
+                                            ed_p = st.text_area(
+                                                "Scene Prompt:",
+                                                value=sc_g.visual_prompt_veo_omni,
+                                                height=76,
+                                                key=f"i2v_edit_p_{pid}_{sc_g.scene_index}",
+                                            )
+                                            if st.button(
+                                                "🔄 Regenerate This Frame (~₹4)",
+                                                use_container_width=True,
+                                                disabled=any_busy,
+                                                key=f"btn_regen_one_{pid}_{sc_g.scene_index}",
+                                            ):
+                                                try:
+                                                    if ed_p.strip() and ed_p.strip() != sc_g.visual_prompt_veo_omni:
+                                                        a2_mod = a2.model_dump()
+                                                        for sd in a2_mod["scenes"]:
+                                                            if sd["scene_index"] == sc_g.scene_index:
+                                                                sd["visual_prompt_veo_omni"] = ed_p.strip()
+                                                        st.session_state["agent2_output"] = a2_mod
+                                                        db.update_project_stage(pid, agent2_data=a2_mod)
+                                                        a2 = Agent2Output.model_validate(a2_mod)
+                                                    with st.spinner(f"Regenerating Scene {sc_g.scene_index:02d} frame..."):
+                                                        regenerate_single_scene_frame(
+                                                            pid,
+                                                            a1,
+                                                            a2,
+                                                            sc_g.scene_index,
+                                                            cinema_preset=cinema_preset_s3,
+                                                            cost_limit_usd=active_daily_limit,
+                                                            config=cfg,
+                                                            db=db,
+                                                        )
+                                                    st.toast(f"Scene {sc_g.scene_index:02d} frame updated!", icon="✅")
+                                                    st.rerun()
+                                                except BudgetLimitExceededError as b_err:
+                                                    st.error(f"🛑 {b_err}")
 
-        # ------------------------------------------------------------------
-        # STAGE A: 🖼️ HUMAN-IN-THE-LOOP 2D FRAME PREVIEW & APPROVAL GATE (I2V)
-        # ------------------------------------------------------------------
-        needs_ai_gate = (len(ai_scenes_s3) > 0 and render_quality != "fast_studio_preview")
-        frames_approved = not needs_ai_gate
-        if needs_ai_gate:
-            preview_est = estimate_render_cost_usd(
+                        selected_i2v_ids = {
+                            s.scene_index
+                            for s in ai_scenes_s3
+                            if st.session_state.get(f"i2v_chk_{pid}_{s.scene_index}", False)
+                        }
+                        if missing_preview_cnt > 0:
+                            st.warning(
+                                f"🛡️ **{missing_preview_cnt} scene(s) still need genuine AI visuals** before Step 2 can unlock "
+                                "(no Python placeholder plates allowed in real renders)."
+                            )
+                            frames_approved = False
+                        else:
+                            frames_approved = st.checkbox(
+                                f"✅ I visually inspected all {len(ai_scenes_s3)} real AI frames above — approve & unlock Step 2 ({len(selected_i2v_ids)} I2V animated + {max(0, len(ai_scenes_s3) - len(selected_i2v_ids))} verified motion visuals)",
+                                value=st.session_state.get(f"i2v_approved_{pid}", False),
+                                key=f"i2v_approved_{pid}",
+                            )
+                    else:
+                        frames_approved = False
+
+            fresh_est = estimate_render_cost_usd(
                 a2.scenes,
                 render_quality,
                 cached_scene_count=0,
                 use_fast_tts=fast_tts,
                 approved_keyframe_indices=approved_kf_indices,
-                animate_scene_indices=selected_i2v_ids,
+                animate_scene_indices=selected_i2v_ids if (needs_ai_gate and approved_kf_indices) else None,
             )
-            prev_usd = preview_est["preview_frames_usd"]
-            prev_inr = int(round(prev_usd * 85.5))
-            missing_preview_cnt = sum(1 for s in ai_scenes_s3 if s.scene_index not in approved_kf_indices)
-            with st.container(border=True):
-                st.markdown("#### 🖼️ Step 1: Preview & Approve 2D Scene Frames First (Image-to-Video Gate)")
-                st.caption(
-                    "Verify every scene's face, anatomy, and zero-camera accuracy as cheap 2D frames (~₹4/frame) "
-                    "BEFORE animating video clips — fix any single scene for ₹4 instead of wasting ₹560 on retries!"
+            est_usd = fresh_est["total_usd"]
+            est_inr = int(round(est_usd * 85.5))
+            full_usd = fresh_est["full_motion_usd"]
+            savings_usd = max(0.0, round(full_usd - est_usd, 2))
+            custom_cnt = int(fresh_est.get("custom_scenes", 0))
+            reused_kf_cnt = int(fresh_est.get("reused_keyframes", 0))
+            custom_prefix = f"{custom_cnt} Flow/uploaded clips (₹0 AI video cost) + " if custom_cnt > 0 else ""
+            reused_kf_note = f"{reused_kf_cnt} verified frames reused (₹0 extra) + " if reused_kf_cnt > 0 else ""
+            char_lock_note = (
+                " · 🎭 Same-Face Lock Active"
+                if (a1.character_bible or "").strip() and (fresh_est["video_scenes"] + fresh_est["keyframe_scenes"] > 0)
+                else (
+                    " · 🎭 Auto Same-Face Lock Ready"
+                    if render_quality != "fast_studio_preview" and (fresh_est["video_scenes"] + fresh_est["keyframe_scenes"] > 0)
+                    else ""
                 )
-                fp_c1, fp_c2 = st.columns([1.8, 1.0])
-                with fp_c1:
-                    gen_frames_lbl = (
-                        f"🖼️ Generate {missing_preview_cnt} Missing Preview Frames (~${prev_usd:.2f} / ≈ ₹{prev_inr:,})"
-                        if missing_preview_cnt > 0
-                        else f"✅ All {len(approved_kf_indices)}/{len(ai_scenes_s3)} Scene Frames Ready for Review"
-                    )
-                    run_frame_preview = st.button(
-                        gen_frames_lbl,
-                        type="primary" if missing_preview_cnt > 0 else "secondary",
-                        use_container_width=True,
-                        disabled=any_busy or (missing_preview_cnt == 0),
-                        key=f"btn_gen_preview_frames_{pid}",
-                    )
-                with fp_c2:
-                    regen_all_frames = st.button(
-                        "🔄 Regenerate All Frames",
-                        use_container_width=True,
-                        disabled=any_busy or (len(approved_kf_indices) == 0),
-                        key=f"btn_regen_all_frames_{pid}",
-                    )
-
-                if run_frame_preview or regen_all_frames:
-                    try:
-                        launched_fp = worker.submit_task(
-                            task_key=frames_task_key,
-                            project_id=pid,
-                            job_type="frame_preview",
-                            label=f"Preview Frames: {a1.topic[:28]}",
-                            fn=run_agent3_keyframe_preview_batch,
-                            kwargs={
-                                "project_id": pid,
-                                "agent1": a1,
-                                "agent2": a2,
-                                "cinema_preset": cinema_preset_s3,
-                                "regenerate_existing": bool(regen_all_frames),
-                                "cost_limit_usd": active_daily_limit,
-                                "config": cfg,
-                                "db": db,
-                            },
-                            estimated_cost_usd=max(0.05, prev_usd),
-                            cost_limit_usd=active_daily_limit,
-                        )
-                        if launched_fp:
-                            st.toast("Generating 2D preview frames...", icon="🖼️")
-                            st.rerun()
-                    except BudgetLimitExceededError as b_err:
-                        st.error(f"🛑 {b_err}")
-
-                fp_jobs = db.get_project_jobs(pid, job_type="frame_preview")
-                if is_previewing_frames or (fp_jobs and fp_jobs[-1].get("status") == "failed"):
-                    latest_fp = fp_jobs[-1] if fp_jobs else {"progress_pct": 5, "message": "Preparing preview frames..."}
-                    st.progress(latest_fp["progress_pct"] / 100.0)
-                    st.caption(f"🖼️ {latest_fp.get('message', '')}")
-                    fp_err = worker.get_task_error(frames_task_key)
-                    if fp_err:
-                        st.error(f"Frame preview paused: {fp_err}")
-                    if is_previewing_frames:
-                        time.sleep(2.0)
-                        st.rerun()
-
-                if placeholder_kf_indices:
-                    bad_str = ", ".join(f"S{i:02d}" for i in sorted(placeholder_kf_indices))
-                    st.error(
-                        f"⚠️ **Placeholder/code-plate frames detected on {len(placeholder_kf_indices)} scene(s): `{bad_str}`.** "
-                        "Click **Generate Missing Preview Frames** above to replace them with real AI visuals before rendering!"
-                    )
-
-                # Visual 3-Column Frame Review Gallery (with per-frame Edit Prompt + Regenerate ~₹4 + I2V toggle!)
-                if approved_kf_indices or placeholder_kf_indices:
-                    st.markdown(f"**🔍 Visual Inspection Gallery ({len(approved_kf_indices)}/{len(ai_scenes_s3)} real AI frames ready):**")
-                    per_gallery_page = 9
-                    g_pages = max(1, (len(ai_scenes_s3) + per_gallery_page - 1) // per_gallery_page)
-                    gal_page = (
-                        st.number_input(
-                            f"Gallery Page (9 frames/page, {g_pages} pages):",
-                            min_value=1,
-                            max_value=g_pages,
-                            value=1,
-                            step=1,
-                            key=f"gal_page_{pid}",
-                        )
-                        if g_pages > 1
-                        else 1
-                    )
-                    g_start = (int(gal_page) - 1) * per_gallery_page
-                    g_slice = ai_scenes_s3[g_start : g_start + per_gallery_page]
-                    for row_i in range(0, len(g_slice), 3):
-                        cols_g = st.columns(3)
-                        for col_j, sc_g in enumerate(g_slice[row_i : row_i + 3]):
-                            with cols_g[col_j]:
-                                kfp_g = proj_clips_dir / f"scene_{sc_g.scene_index:03d}_keyframe.png"
-                                with st.container(border=True):
-                                    st.markdown(f"**Scene {sc_g.scene_index:02d}** · {sc_g.chapter_label[:26]}")
-                                    if sc_g.scene_index in placeholder_kf_indices:
-                                        st.error("⚠️ Placeholder plate — needs AI retry")
-                                    elif kfp_g.exists() and kfp_g.stat().st_size > 16384:
-                                        st.image(str(kfp_g), use_container_width=True)
-                                    else:
-                                        st.info("Not generated yet")
-                                    st.checkbox(
-                                        "🎬 Animate with I2V (~₹39)",
-                                        key=f"i2v_chk_{pid}_{sc_g.scene_index}",
-                                        disabled=any_busy,
-                                    )
-                                    with st.expander("✏️ Edit / Regenerate (~₹4)", expanded=False):
-                                        ed_p = st.text_area(
-                                            "Scene Prompt:",
-                                            value=sc_g.visual_prompt_veo_omni,
-                                            height=76,
-                                            key=f"i2v_edit_p_{pid}_{sc_g.scene_index}",
-                                        )
-                                        if st.button(
-                                            "🔄 Regenerate This Frame (~₹4)",
-                                            use_container_width=True,
-                                            disabled=any_busy,
-                                            key=f"btn_regen_one_{pid}_{sc_g.scene_index}",
-                                        ):
-                                            try:
-                                                # Save any prompt edit first before regenerating
-                                                if ed_p.strip() and ed_p.strip() != sc_g.visual_prompt_veo_omni:
-                                                    a2_mod = a2.model_dump()
-                                                    for sd in a2_mod["scenes"]:
-                                                        if sd["scene_index"] == sc_g.scene_index:
-                                                            sd["visual_prompt_veo_omni"] = ed_p.strip()
-                                                    st.session_state["agent2_output"] = a2_mod
-                                                    db.update_project_stage(pid, agent2_data=a2_mod)
-                                                    a2 = Agent2Output.model_validate(a2_mod)
-                                                with st.spinner(f"Regenerating Scene {sc_g.scene_index:02d} frame..."):
-                                                    regenerate_single_scene_frame(
-                                                        pid,
-                                                        a1,
-                                                        a2,
-                                                        sc_g.scene_index,
-                                                        cinema_preset=cinema_preset_s3,
-                                                        cost_limit_usd=active_daily_limit,
-                                                        config=cfg,
-                                                        db=db,
-                                                    )
-                                                st.toast(f"Scene {sc_g.scene_index:02d} frame updated!", icon="✅")
-                                                st.rerun()
-                                            except BudgetLimitExceededError as b_err:
-                                                st.error(f"🛑 {b_err}")
-
-                    # Refresh selected I2V indices from checkboxes rendered above
-                    selected_i2v_ids = {
-                        s.scene_index
-                        for s in ai_scenes_s3
-                        if st.session_state.get(f"i2v_chk_{pid}_{s.scene_index}", False)
-                    }
-                    if missing_preview_cnt > 0:
-                        st.warning(
-                            f"🛡️ **{missing_preview_cnt} scene(s) still need genuine AI visuals** before Step 2 can unlock "
-                            "(no Python placeholder plates allowed in real renders)."
-                        )
-                        frames_approved = False
-                    else:
-                        frames_approved = st.checkbox(
-                            f"✅ I visually inspected all {len(ai_scenes_s3)} real AI frames above — approve & unlock Step 2 ({len(selected_i2v_ids)} I2V animated + {max(0, len(ai_scenes_s3) - len(selected_i2v_ids))} verified motion visuals)",
-                            value=st.session_state.get(f"i2v_approved_{pid}", False),
-                            key=f"i2v_approved_{pid}",
-                        )
-                else:
-                    frames_approved = False
-
-        # Transparent Live Credit Cost Estimator Card for Step 2 (reflects reused verified frames = $0 extra!)
-        fresh_est = estimate_render_cost_usd(
-            a2.scenes,
-            render_quality,
-            cached_scene_count=0,
-            use_fast_tts=fast_tts,
-            approved_keyframe_indices=approved_kf_indices,
-            animate_scene_indices=selected_i2v_ids if (needs_ai_gate and approved_kf_indices) else None,
-        )
-        est_usd = fresh_est["total_usd"]
-        est_inr = int(round(est_usd * 85.5))
-        full_usd = fresh_est["full_motion_usd"]
-        savings_usd = max(0.0, round(full_usd - est_usd, 2))
-        custom_cnt = int(fresh_est.get("custom_scenes", 0))
-        reused_kf_cnt = int(fresh_est.get("reused_keyframes", 0))
-        custom_prefix = f"{custom_cnt} Flow/uploaded clips (₹0 AI video cost) + " if custom_cnt > 0 else ""
-        reused_kf_note = f"{reused_kf_cnt} verified frames reused (₹0 extra) + " if reused_kf_cnt > 0 else ""
-        char_lock_note = (
-            " · 🎭 Same-Face Lock Active"
-            if (a1.character_bible or "").strip() and (fresh_est["video_scenes"] + fresh_est["keyframe_scenes"] > 0)
-            else (
-                " · 🎭 Auto Same-Face Lock Ready"
-                if render_quality != "fast_studio_preview" and (fresh_est["video_scenes"] + fresh_est["keyframe_scenes"] > 0)
-                else ""
             )
-        )
-        if custom_cnt >= len(a2.scenes):
-            est_detail = f"All {custom_cnt} scenes use your Flow/uploaded clips (₹0 AI video cost) — only voiceover, music, thumbnail & Long+Short assembly"
-        elif render_quality == "fast_studio_preview":
-            est_detail = "Free offline draft preview (no AI video or image credits used)"
-        else:
-            est_detail = (
-                f"{custom_prefix}{fresh_est['video_scenes']} I2V animated hero clips + "
-                f"{reused_kf_note}{fresh_est['keyframe_scenes']} new AI visuals + voice, thumbnail & Shorts{char_lock_note}"
+            if custom_cnt >= len(a2.scenes):
+                est_detail = f"All {custom_cnt} scenes use your Flow/uploaded clips (₹0 AI video cost) — only voiceover, music, thumbnail & Long+Short assembly"
+            elif render_quality == "fast_studio_preview":
+                est_detail = "Free offline draft preview (no AI video or image credits used)"
+            else:
+                est_detail = (
+                    f"{custom_prefix}{fresh_est['video_scenes']} I2V animated hero clips + "
+                    f"{reused_kf_note}{fresh_est['keyframe_scenes']} new AI visuals + voice, thumbnail & Shorts{char_lock_note}"
+                )
+            cost_headline = (
+                "💰 Step 2 Estimated Credit Cost: Free (₹0)"
+                if est_usd <= 0.0
+                else f"💰 Step 2 Estimated Credit Cost: ~${est_usd:.2f} (≈ ₹{est_inr:,}) — includes Long + Short"
             )
-        cost_headline = (
-            "💰 Step 2 Estimated Credit Cost: Free (₹0)"
-            if est_usd <= 0.0
-            else f"💰 Step 2 Estimated Credit Cost: ~${est_usd:.2f} (≈ ₹{est_inr:,}) — includes Long + Short"
-        )
-        save_badge = f'<span class="omni-cost-save">Saves ~${savings_usd:.2f} vs Full Motion</span>' if savings_usd >= 0.50 else ""
-        st.markdown(
-            f"""
-            <div class="omni-cost-card">
-                <div>
-                    <div class="omni-cost-main">{cost_headline}</div>
-                    <div class="omni-cost-sub">{est_detail}</div>
+            save_badge = f'<span class="omni-cost-save">Saves ~${savings_usd:.2f} vs Full Motion</span>' if savings_usd >= 0.50 else ""
+            st.markdown(
+                f"""
+                <div class="omni-cost-card">
+                    <div>
+                        <div class="omni-cost-main">{cost_headline}</div>
+                        <div class="omni-cost-sub">{est_detail}</div>
+                    </div>
+                    {save_badge}
                 </div>
-                {save_badge}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        resume_stitch = False
-        if cached_vis_count > 0:
-            res_est = estimate_render_cost_usd(a2.scenes, render_quality, cached_scene_count=cached_vis_count, use_fast_tts=fast_tts)
-            st.info(
-                f"🎞️ **{cached_vis_count}/{len(a2.scenes)} scene clips are already saved!** "
-                f"Fast Resume reuses them (~${res_est['total_usd']:.2f} estimated cost — no AI video re-render)."
-            )
-            resume_stitch = st.button(
-                f"⚡ Finish Video from Saved Clips ({cached_vis_count}/{len(a2.scenes)} Ready)",
-                type="primary",
-                use_container_width=True,
-                disabled=any_busy,
-                key="btn_resume_stitch_only",
+                """,
+                unsafe_allow_html=True,
             )
 
-        btn_r1, btn_r2 = st.columns([2.0, 1.0])
-        with btn_r1:
-            step2_lbl = (
-                "🎬 Step 2: Animate Approved Frames & Build Video + Shorts"
-                if (needs_ai_gate and approved_kf_indices)
-                else ("🎬 Generate Fresh Video & Shorts" if cached_vis_count > 0 else "🎬 Generate Full HD Video & Shorts")
-            )
-            start_render = st.button(
-                step2_lbl,
-                type="secondary" if cached_vis_count > 0 else "primary",
-                use_container_width=True,
-                disabled=any_busy or (needs_ai_gate and not frames_approved),
-                help="Preview and approve your 2D frames in Step 1 above first to guarantee zero wasted video credits!" if (needs_ai_gate and not frames_approved) else None,
-            )
-        with btn_r2:
-            regen_thumb = st.button(
-                "🖼️ Regenerate Thumbnail",
-                use_container_width=True,
-                disabled=any_busy,
-            )
-
-        direct_skip_render = False
-        if needs_ai_gate and not frames_approved:
-            st.caption("🛡️ **Image-to-Video Safety Gate Active:** Generate & approve your 2D scene frames in Step 1 above to unlock Step 2 animation with zero wasted credits.")
-            with st.expander("⚡ Advanced: Direct 1-Click Render (Skip 2D Frame Preview)", expanded=False):
-                direct_skip_render = st.button(
-                    "🚀 Render Directly Without Previewing Frames",
+            resume_stitch = False
+            if cached_vis_count > 0:
+                res_est = estimate_render_cost_usd(a2.scenes, render_quality, cached_scene_count=cached_vis_count, use_fast_tts=fast_tts)
+                st.info(
+                    f"🎞️ **{cached_vis_count}/{len(a2.scenes)} scene clips are already saved!** "
+                    f"Fast Resume reuses them (~${res_est['total_usd']:.2f} estimated cost — no AI video re-render)."
+                )
+                resume_stitch = st.button(
+                    f"⚡ Finish Video from Saved Clips ({cached_vis_count}/{len(a2.scenes)} Ready)",
+                    type="primary",
                     use_container_width=True,
                     disabled=any_busy,
-                    key=f"btn_direct_skip_{pid}",
+                    key="btn_resume_stitch_only",
                 )
 
-        if start_render or direct_skip_render or resume_stitch:
-            st.session_state["agent3_output"] = None
-            task_est_cost = 0.22 if resume_stitch else est_usd
-            try:
-                launched = worker.submit_task(
-                    task_key=render_task_key,
-                    project_id=pid,
-                    job_type="master_render",
-                    label=f"{'Resume' if resume_stitch else 'Create'} Video: {a1.topic[:32]}",
-                    fn=run_agent3_media_pipeline,
-                    kwargs={
-                        "project_id": pid,
-                        "agent1": a1,
-                        "agent2": a2,
-                        "render_quality": render_quality,
-                        "force_ai_cinema": force_ai_cinema,
-                        "cinema_preset": cinema_preset_s3,
-                        "bgm_preset": selected_bgm_preset_s3,
-                        "custom_bgm_path": custom_bgm_file_path,
-                        "bgm_duck_db": selected_bgm_duck_db,
-                        "enable_foley_sfx": enable_foley_sfx,
-                        "reuse_existing_clips": bool(resume_stitch),
-                        "include_avatar_in_thumbnail": include_avatar_thumb,
-                        "avatar_thumbnail_mode": avatar_thumb_mode,
-                        "include_avatar_in_video": include_avatar_video,
-                        "creator_side": creator_side,
-                        "prefer_fast_local_tts": fast_tts,
-                        "use_ai_thumbnail": (render_quality != "fast_studio_preview"),
-                        "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
-                        "cost_limit_usd": active_daily_limit,
-                        "config": cfg,
-                        "db": db,
-                    },
-                    estimated_cost_usd=task_est_cost,
-                    cost_limit_usd=active_daily_limit,
+            btn_r1, btn_r2 = st.columns([2.0, 1.0])
+            with btn_r1:
+                step2_lbl = (
+                    "🎬 Step 2: Animate Approved Frames & Build Video + Shorts"
+                    if (needs_ai_gate and approved_kf_indices)
+                    else ("🎬 Generate Fresh Video & Shorts" if cached_vis_count > 0 else "🎬 Generate Full HD Video & Shorts")
                 )
-                if launched:
-                    st.session_state["render_task_key"] = render_task_key
-                    st.toast("Video production started!", icon="🎬")
-                    st.rerun()
-            except BudgetLimitExceededError as b_err:
-                st.error(f"🛑 {b_err}")
+                start_render = st.button(
+                    step2_lbl,
+                    type="secondary" if cached_vis_count > 0 else "primary",
+                    use_container_width=True,
+                    disabled=any_busy or (needs_ai_gate and not frames_approved),
+                    help="Preview and approve your 2D frames in Step 1 above first to guarantee zero wasted video credits!" if (needs_ai_gate and not frames_approved) else None,
+                    key=f"btn_cloud_render_{pid}",
+                )
+            with btn_r2:
+                regen_thumb = st.button(
+                    "🖼️ Regenerate Thumbnail",
+                    use_container_width=True,
+                    disabled=any_busy,
+                    key=f"btn_cloud_regen_thumb_{pid}",
+                )
 
-        if regen_thumb:
-            a3_existing = st.session_state.get("agent3_output")
-            thumb_dest = (
-                Path(a3_existing["thumbnail_16x9_path"])
-                if a3_existing and a3_existing.get("thumbnail_16x9_path")
-                else cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "renders" / "thumbnail_16x9.png"
-            )
-            with st.status("🖼️ Designing your new thumbnail...", expanded=True) as th_st:
-                st.write("🎨 Composing high-contrast artwork & headline...")
-                t_path, _ = generate_high_ctr_thumbnail(
-                    thumb_dest,
-                    topic=a1.topic,
-                    niche=a1.niche,
-                    headline=a1.thumbnail_hook_headline,
-                    badge_label=a1.thumbnail_badge_label,
-                    graphic_concept=a1.thumbnail_graphic_concept,
-                    include_creator_avatar=include_avatar_thumb,
-                    avatar_mode=avatar_thumb_mode,
-                    creator_side=creator_side,
-                    config=cfg,
-                    use_ai_image_api=True,
+            direct_skip_render = False
+            if needs_ai_gate and not frames_approved:
+                st.caption("🛡️ **Image-to-Video Safety Gate Active:** Generate & approve your 2D scene frames in Step 1 above to unlock Step 2 animation with zero wasted credits.")
+                with st.expander("⚡ Advanced: Direct 1-Click Render (Skip 2D Frame Preview)", expanded=False):
+                    direct_skip_render = st.button(
+                        "🚀 Render Directly Without Previewing Frames",
+                        use_container_width=True,
+                        disabled=any_busy,
+                        key=f"btn_direct_skip_{pid}",
+                    )
+
+            if start_render or direct_skip_render or resume_stitch:
+                st.session_state["agent3_output"] = None
+                task_est_cost = 0.22 if resume_stitch else est_usd
+                try:
+                    launched = worker.submit_task(
+                        task_key=render_task_key,
+                        project_id=pid,
+                        job_type="master_render",
+                        label=f"{'Resume' if resume_stitch else 'Create'} Video: {a1.topic[:32]}",
+                        fn=run_agent3_media_pipeline,
+                        kwargs={
+                            "project_id": pid,
+                            "agent1": a1,
+                            "agent2": a2,
+                            "render_quality": render_quality,
+                            "force_ai_cinema": force_ai_cinema,
+                            "cinema_preset": cinema_preset_s3,
+                            "bgm_preset": selected_bgm_preset_s3,
+                            "custom_bgm_path": custom_bgm_file_path,
+                            "bgm_duck_db": selected_bgm_duck_db,
+                            "enable_foley_sfx": enable_foley_sfx,
+                            "reuse_existing_clips": bool(resume_stitch),
+                            "include_avatar_in_thumbnail": include_avatar_thumb,
+                            "avatar_thumbnail_mode": avatar_thumb_mode,
+                            "include_avatar_in_video": include_avatar_video,
+                            "creator_side": creator_side,
+                            "prefer_fast_local_tts": fast_tts,
+                            "use_ai_thumbnail": (render_quality != "fast_studio_preview"),
+                            "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
+                            "cost_limit_usd": active_daily_limit,
+                            "config": cfg,
+                            "db": db,
+                        },
+                        estimated_cost_usd=task_est_cost,
+                        cost_limit_usd=active_daily_limit,
+                    )
+                    if launched:
+                        st.session_state["render_task_key"] = render_task_key
+                        st.toast("Video production started!", icon="🎬")
+                        st.rerun()
+                except BudgetLimitExceededError as b_err:
+                    st.error(f"🛑 {b_err}")
+
+            if regen_thumb:
+                a3_existing = st.session_state.get("agent3_output")
+                thumb_dest = (
+                    Path(a3_existing["thumbnail_16x9_path"])
+                    if a3_existing and a3_existing.get("thumbnail_16x9_path")
+                    else cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "renders" / "thumbnail_16x9.png"
                 )
-                th_st.update(label="✅ Thumbnail ready!", state="complete", expanded=False)
-            st.image(str(t_path), caption="Updated Video Thumbnail", use_container_width=True)
+                with st.status("🖼️ Designing your new thumbnail...", expanded=True) as th_st:
+                    st.write("🎨 Composing high-contrast artwork & headline...")
+                    t_path, _ = generate_high_ctr_thumbnail(
+                        thumb_dest,
+                        topic=a1.topic,
+                        niche=a1.niche,
+                        headline=a1.thumbnail_hook_headline,
+                        badge_label=a1.thumbnail_badge_label,
+                        graphic_concept=a1.thumbnail_graphic_concept,
+                        include_creator_avatar=include_avatar_thumb,
+                        avatar_mode=avatar_thumb_mode,
+                        creator_side=creator_side,
+                        config=cfg,
+                        use_ai_image_api=True,
+                    )
+                    th_st.update(label="✅ Thumbnail ready!", state="complete", expanded=False)
+                st.image(str(t_path), caption="Updated Video Thumbnail", use_container_width=True)
 
         # Solid Structured Production Progress Deck
         stage_jobs = db.get_project_jobs(pid, job_type="media_stage")

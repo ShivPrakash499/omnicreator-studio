@@ -228,6 +228,51 @@ class FlowMCPClient:
             payload["scene_references"] = scene_references
         return self.call("agent_videos", payload, timeout=60.0)
 
+    def agent_images(
+        self,
+        *,
+        project: str,
+        scenes: List[str],
+        aspect_ratio: str = "16:9",
+        download_quality: str = "original",
+        references: Optional[List[Dict[str, str]]] = None,
+        scene_references: Optional[List[List[str]]] = None,
+    ) -> Dict[str, Any]:
+        """Triggers Flow's 0-credit image batch agent (`POST /api/agent`, Nano Banana 2.1)."""
+        payload: Dict[str, Any] = {
+            "project": project,
+            "scenes": list(scenes),
+            "aspect_ratio": aspect_ratio,
+        }
+        if download_quality in ("original", "upscaled"):
+            payload["download_quality"] = download_quality
+        if references:
+            payload["references"] = references
+        if scene_references is not None:
+            payload["scene_references"] = scene_references
+        return self.call("agent", payload, timeout=60.0)
+
+    def narrate(
+        self,
+        *,
+        project: str,
+        text: str,
+        engine: str = "kokoro",
+        voice: Optional[str] = None,
+        speed: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Generates $0 local CPU narration via Kokoro (or Gemini fallback) on flow-mcp (`POST /api/narrate`)."""
+        payload: Dict[str, Any] = {
+            "project": project,
+            "engine": engine,
+            "text": text[:3000],
+        }
+        if voice and voice.strip():
+            payload["voice"] = voice.strip()
+        if speed is not None:
+            payload["speed"] = max(0.5, min(2.0, float(speed)))
+        return self.call("narrate", payload, timeout=180.0)
+
     def wait(
         self,
         *,
@@ -525,10 +570,96 @@ def build_flow_mcp_short_payloads(
     return payloads
 
 
+def build_flow_mcp_zero_credit_image_payloads(
+    *,
+    agent1: Agent1Output,
+    agent2: Agent2Output,
+    cinema_preset: Optional[str] = None,
+    image_model: str = "Nano Banana 2.1",
+    aspect_ratio: str = "16:9",
+    download_quality: str = "original",
+    reference_previous: bool = False,
+    scene_indices: Optional[Sequence[int]] = None,
+    available_character_names: Optional[Sequence[str]] = None,
+) -> Tuple[List[int], List[Dict[str, Any]]]:
+    """
+    Converts OmniCreator scenes into 0-credit Nano Banana `type='image'` payloads for
+    Google Flow (`max_credits=0`), returning `(selected_scene_indices, scene_payloads)`.
+    """
+    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    avail_lookup = {
+        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
+    }
+    wanted_set = set(int(i) for i in scene_indices) if scene_indices is not None else None
+    aspect_lbl = "16:9 widescreen" if aspect_ratio == "16:9" else "9:16 vertical portrait"
+
+    out_indices: List[int] = []
+    out_scenes: List[Dict[str, Any]] = []
+
+    for offset, sc in enumerate(agent2.scenes):
+        s_idx = int(sc.scene_index)
+        if wanted_set is not None and s_idx not in wanted_set:
+            continue
+
+        raw_vp = sc.visual_prompt_veo_omni or ""
+        cam_c = sc.camera_and_lighting_cue or ""
+        full_clean = build_cinematic_video_prompt(
+            raw_vp,
+            niche=agent2.niche,
+            cinema_preset=cinema_preset,
+            camera_cue=cam_c,
+            sfx_cue="",
+            aspect_ratio=aspect_ratio,
+            duration_sec=6.0,
+            scene_index=s_idx,
+        )
+        visual_core = full_clean.split("Sound design:")[0].strip()
+        visual_core = re.sub(r",?\s*no\s+dialogue", "", visual_core, flags=re.IGNORECASE).strip()
+        prompt_text = (
+            f"Single ultra-detailed {aspect_lbl} cinema still frame. {visual_core} "
+            "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, "
+            "no film camera, no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+        )
+
+        scene_chars = detect_scene_characters(
+            sc.visual_prompt_veo_omni,
+            chars,
+            features_main_character=bool(sc.features_main_character),
+        )
+        refs: List[str] = []
+        for ch in scene_chars[:3]:
+            exact_name = avail_lookup.get(ch["name"].strip().lower())
+            if exact_name:
+                refs.append(f"asset:{exact_name}")
+
+        item: Dict[str, Any] = {
+            "prompt": prompt_text,
+            "type": "image",
+            "aspect_ratio": aspect_ratio,
+            "max_credits": 0,
+            "variants": 1,
+            "retries": 1,
+            "on_screen_text": False,
+        }
+        if image_model and image_model.strip():
+            item["model"] = image_model.strip()
+        if download_quality in ("original", "upscaled"):
+            item["download_quality"] = download_quality
+        if refs:
+            item["reference_images"] = refs
+        if reference_previous and len(out_scenes) > 0:
+            item["reference_previous"] = True
+
+        out_indices.append(s_idx)
+        out_scenes.append(item)
+
+    return out_indices, out_scenes
+
+
 def build_flow_mcp_thumbnail_payloads(
     *,
     agent1: Agent1Output,
-    image_model: str = "Nano Banana Pro",
+    image_model: str = "Nano Banana 2.1",
     download_quality: str = "original",
     available_character_names: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
@@ -582,7 +713,7 @@ def build_flow_mcp_thumbnail_payloads(
             "prompt": prompt,
             "type": "image",
             "aspect_ratio": aspect,
-            "max_credits": 25,
+            "max_credits": 0,
             "variants": 1,
             "retries": 1,
         }
@@ -1236,4 +1367,295 @@ def run_flow_mcp_pipeline(
 
     summary["updated_agent2"] = upd_a2
     _report(99, f"Flow MCP complete! {len(summary['scenes_attached'])} clip(s) attached.")
+    return summary
+
+
+def run_flow_zero_credit_images_pipeline(
+    *,
+    project_id: str,
+    task_key: str,
+    agent1: Agent1Output,
+    agent2: Agent2Output,
+    custom_dir: Path,
+    cinema_preset: Optional[str] = None,
+    db: Any = None,
+    client: Optional[FlowMCPClient] = None,
+    create_new_flow_project: bool = False,
+    sync_characters: bool = True,
+    skip_attached_scenes: bool = True,
+    scene_start: int = 1,
+    scene_end: Optional[int] = None,
+    image_generation_mode: str = "agent_bulk_images",
+    concurrency: int = 3,
+    download_quality: str = "original",
+    reference_previous: bool = False,
+    generate_thumbnails: bool = True,
+    image_model: str = "Nano Banana 2.1",
+) -> Dict[str, Any]:
+    """
+    Generates 16:9 scene stills (and optional 16:9 + 9:16 thumbnails) at 0 Google Flow credits
+    using Nano Banana 2.1 (`POST /api/agent` or `POST /api/generate` with `max_credits=0`),
+    attaching each `.png` directly into `agent2_data` for `$0` Ken-Burns cinema rendering!
+    """
+    custom_dir = Path(custom_dir)
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    mcp = client or FlowMCPClient()
+    flow_proj_slug = f"{sanitize_slug(agent2.topic)[:32]}_{project_id[:8]}_img0cr"
+
+    def _report(pct: int, msg: str) -> None:
+        logger.info("[Flow0Cr %s] %d%% — %s", project_id[:8], pct, msg)
+        if db is not None:
+            try:
+                db.upsert_job(
+                    job_id=task_key,
+                    project_id=project_id,
+                    job_type="zero_cost_visuals",
+                    label=f"Flow 0-Cr Images: {agent2.topic[:24]}",
+                    scene_index=0,
+                    status="running",
+                    progress_pct=max(2, min(99, int(pct))),
+                    message=msg,
+                )
+            except Exception:
+                pass
+
+    _report(2, "Connecting to local flow-mcp (0-Credit Nano Banana mode)...")
+    if not mcp.health(timeout=2.5):
+        raise FlowMCPError(
+            f"Local flow-mcp server is not reachable at {mcp.base_url}. "
+            "Start `cd ~/flow-mcp && npm run studio` first."
+        )
+
+    st = mcp.status(detailed=True)
+    flow_state = st.get("flow") if isinstance(st, dict) else {}
+    if isinstance(flow_state, dict) and (flow_state.get("signed_in") is False or flow_state.get("signedIn") is False):
+        raise FlowMCPError("Google Flow is not signed in. Run `cd ~/flow-mcp && npm run login` first.")
+
+    summary: Dict[str, Any] = {
+        "flow_project": flow_proj_slug,
+        "characters_created": [],
+        "scenes_attached": [],
+        "scenes_failed": [],
+        "thumb_16x9_path": "",
+        "thumb_9x16_path": "",
+        "total_credits_used": 0,
+    }
+
+    if create_new_flow_project:
+        _report(5, f"Creating fresh Flow project '{agent2.topic[:36]}'...")
+        mcp.new_project(title=agent2.topic[:60])
+
+    existing_char_names: List[str] = []
+    parsed_chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    if sync_characters and parsed_chars:
+        _report(8, "Checking existing characters in Google Flow (0 credits)...")
+        try:
+            existing_list = mcp.characters()
+            existing_char_names = [
+                str(c.get("name", "")).strip() for c in existing_list if isinstance(c, dict) and c.get("name")
+            ]
+        except Exception:
+            existing_char_names = []
+        existing_low = {n.lower() for n in existing_char_names}
+        for c_i, ch in enumerate(parsed_chars, start=1):
+            c_name = ch["name"].strip()
+            if c_name.lower() in existing_low:
+                continue
+            _report(8 + int((c_i / max(1, len(parsed_chars))) * 6), f"Syncing 0-credit Character '{c_name}'...")
+            try:
+                mcp.character(name=c_name, describe=ch["portrait_prompt"][:1200], aspect_ratio="16:9")
+                existing_char_names.append(c_name)
+                existing_low.add(c_name.lower())
+                summary["characters_created"].append(c_name)
+            except Exception as exc:
+                logger.warning("0-cr character sync failed for '%s': %s", c_name, exc)
+
+    upd_a2 = agent2.model_dump()
+    scenes_by_idx = {int(s["scene_index"]): idx for idx, s in enumerate(upd_a2["scenes"])}
+    end_s = int(scene_end) if scene_end is not None else len(agent2.scenes)
+    target_indices: List[int] = []
+    for sc in agent2.scenes:
+        s_idx = int(sc.scene_index)
+        if s_idx < int(scene_start) or s_idx > end_s:
+            continue
+        has_local_asset = (
+            sc.asset_mode == "custom_upload"
+            and bool((sc.custom_asset_path or "").strip())
+            and Path(str(sc.custom_asset_path)).exists()
+            and Path(str(sc.custom_asset_path)).stat().st_size > 16384
+        )
+        if skip_attached_scenes and has_local_asset:
+            continue
+        target_indices.append(s_idx)
+
+    if target_indices:
+        sel_indices, img_payloads = build_flow_mcp_zero_credit_image_payloads(
+            agent1=agent1,
+            agent2=agent2,
+            cinema_preset=cinema_preset,
+            image_model=image_model,
+            aspect_ratio="16:9",
+            download_quality=download_quality,
+            reference_previous=reference_previous,
+            scene_indices=target_indices,
+            available_character_names=existing_char_names,
+        )
+
+        avail_lookup = {n.strip().lower(): n.strip() for n in existing_char_names if str(n).strip()}
+        char_refs: List[Dict[str, str]] = []
+        for ch in parsed_chars[:6]:
+            exact_n = avail_lookup.get(ch["name"].strip().lower())
+            if exact_n:
+                char_refs.append({"image": f"asset:{exact_n}", "name": exact_n})
+
+        if image_generation_mode == "agent_bulk_images" and not reference_previous:
+            chunk_sz = 10
+            num_chunks = max(1, (len(sel_indices) + chunk_sz - 1) // chunk_sz)
+            done_so_far = 0
+            for c_idx in range(num_chunks):
+                c0 = c_idx * chunk_sz
+                c1 = min(len(sel_indices), c0 + chunk_sz)
+                chunk_nums = sel_indices[c0:c1]
+                chunk_objs = img_payloads[c0:c1]
+                chunk_prompts = [p["prompt"] for p in chunk_objs]
+                chunk_scene_refs = [
+                    [r.split("asset:", 1)[1].strip() for r in (p.get("reference_images") or []) if isinstance(r, str) and r.startswith("asset:")]
+                    for p in chunk_objs
+                ]
+                _report(
+                    16 + int((done_so_far / max(1, len(sel_indices))) * 64),
+                    f"Flow Nano Banana 2.1 Batch {c_idx + 1}/{num_chunks}: Scenes {chunk_nums[0]:02d}–{chunk_nums[-1]:02d} (0 cr)...",
+                )
+                ai_res = mcp.agent_images(
+                    project=flow_proj_slug,
+                    scenes=chunk_prompts,
+                    aspect_ratio="16:9",
+                    download_quality=download_quality,
+                    references=char_refs if char_refs else None,
+                    scene_references=chunk_scene_refs if char_refs else None,
+                )
+                ai_jobs = ai_res.get("jobs") if isinstance(ai_res, dict) else []
+                ai_ids = [str(j.get("id", "")) for j in ai_jobs if j.get("id")]
+
+                def _on_agent_img_done(job: Dict[str, Any]) -> None:
+                    files = [
+                        Path(f) for f in (job.get("files") or [])
+                        if f and Path(f).exists() and Path(f).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                    ]
+                    if not files:
+                        return
+                    attached_any = False
+                    # Match by scene-NN filename if present, else positional in chunk_nums
+                    unmatched_files: List[Path] = []
+                    used_nums: set = set()
+                    for fpath in files:
+                        m_sc = re.search(r"scene[-_]?(\d{1,3})", fpath.stem, flags=re.IGNORECASE)
+                        if m_sc and int(m_sc.group(1)) in chunk_nums:
+                            s_num = int(m_sc.group(1))
+                            used_nums.add(s_num)
+                            dst_png = custom_dir / f"scene_{s_num:03d}_flow_img.png"
+                            _save_image_as_png(fpath, dst_png)
+                            pos = scenes_by_idx[s_num]
+                            upd_a2["scenes"][pos]["custom_asset_path"] = str(dst_png)
+                            upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
+                            if s_num not in summary["scenes_attached"]:
+                                summary["scenes_attached"].append(s_num)
+                            attached_any = True
+                        else:
+                            unmatched_files.append(fpath)
+                    rem_nums = [n for n in chunk_nums if n not in used_nums]
+                    for fpath, s_num in zip(unmatched_files, rem_nums):
+                        dst_png = custom_dir / f"scene_{s_num:03d}_flow_img.png"
+                        _save_image_as_png(fpath, dst_png)
+                        pos = scenes_by_idx[s_num]
+                        upd_a2["scenes"][pos]["custom_asset_path"] = str(dst_png)
+                        upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
+                        if s_num not in summary["scenes_attached"]:
+                            summary["scenes_attached"].append(s_num)
+                        attached_any = True
+                    if attached_any and db is not None:
+                        db.update_project_stage(project_id, agent2_data=upd_a2)
+
+                _poll_jobs_until_done(
+                    mcp,
+                    ai_ids,
+                    on_job_done=_on_agent_img_done,
+                    on_progress=lambda _d, _t, txt: _report(
+                        16 + int((done_so_far / max(1, len(sel_indices))) * 64),
+                        f"Nano Banana 2.1 (Batch {c_idx + 1}/{num_chunks}): {txt}",
+                    ),
+                )
+                done_so_far += len(chunk_nums)
+        else:
+            eff_conc = 1 if reference_previous else max(1, min(4, int(concurrency)))
+            _report(16, f"Queuing {len(img_payloads)} 0-credit Nano Banana 2.1 image(s)...")
+            gen_res = mcp.generate(project=flow_proj_slug, scenes=img_payloads, concurrency=eff_conc)
+            q_jobs = gen_res.get("jobs") if isinstance(gen_res, dict) else []
+            job_to_sc = {str(j["id"]): s_idx for j, s_idx in zip(q_jobs, sel_indices) if j.get("id")}
+            j_ids = list(job_to_sc.keys())
+
+            def _on_single_img_done(job: Dict[str, Any]) -> None:
+                s_idx = job_to_sc.get(str(job.get("id", "")))
+                if s_idx is None:
+                    return
+                files = [Path(f) for f in (job.get("files") or []) if f]
+                img = next(
+                    (f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()),
+                    None,
+                )
+                if not img:
+                    return
+                dst_png = custom_dir / f"scene_{s_idx:03d}_flow_img.png"
+                _save_image_as_png(img, dst_png)
+                pos = scenes_by_idx.get(s_idx)
+                if pos is not None:
+                    upd_a2["scenes"][pos]["custom_asset_path"] = str(dst_png)
+                    upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
+                    if db is not None:
+                        db.update_project_stage(project_id, agent2_data=upd_a2)
+                if s_idx not in summary["scenes_attached"]:
+                    summary["scenes_attached"].append(s_idx)
+
+            fin_j = _poll_jobs_until_done(
+                mcp,
+                j_ids,
+                on_job_done=_on_single_img_done,
+                on_progress=lambda d, t, txt: _report(18 + int((d / max(1, t)) * 64), f"0-Credit Images: {txt}"),
+            )
+            for j in fin_j:
+                s_idx = job_to_sc.get(str(j.get("id", "")))
+                if j.get("status") != "done" and s_idx is not None:
+                    summary["scenes_failed"].append({"scene_index": s_idx, "error": j.get("error") or j.get("note") or ""})
+
+    if generate_thumbnails:
+        thumb_payloads = build_flow_mcp_thumbnail_payloads(
+            agent1=agent1,
+            image_model=image_model,
+            download_quality=download_quality,
+            available_character_names=existing_char_names,
+        )
+        if thumb_payloads:
+            _report(88, "Generating 0-credit 16:9 + 9:16 Nano Banana thumbnails...")
+            t_res = mcp.generate(project=f"{flow_proj_slug}_thumbs", scenes=thumb_payloads, concurrency=2)
+            t_jobs = t_res.get("jobs") if isinstance(t_res, dict) else []
+            t_ids = [str(j.get("id", "")) for j in t_jobs if j.get("id")]
+            thumb_targets = {t_ids[0]: ("thumb_16x9_path", custom_dir / "flow_thumb_16x9.png")} if t_ids else {}
+            if len(t_ids) >= 2:
+                thumb_targets[t_ids[1]] = ("thumb_9x16_path", custom_dir / "flow_thumb_9x16.png")
+
+            def _on_t_done(job: Dict[str, Any]) -> None:
+                tgt = thumb_targets.get(str(job.get("id", "")))
+                if not tgt:
+                    return
+                key_name, dst_png = tgt
+                files = [Path(f) for f in (job.get("files") or []) if f]
+                img = next((f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()), None)
+                if img:
+                    _save_image_as_png(img, dst_png)
+                    summary[key_name] = str(dst_png)
+
+            _poll_jobs_until_done(mcp, t_ids, on_job_done=_on_t_done)
+
+    summary["updated_agent2"] = upd_a2
+    _report(99, f"0-Credit Nano Banana images complete! {len(summary['scenes_attached'])} scene(s) attached.")
     return summary

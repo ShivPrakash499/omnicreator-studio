@@ -136,6 +136,8 @@ def synthesize_scene_voiceover(
     target_duration_sec: float = 10.0,
     config: Optional[OmniStudioConfig] = None,
     prefer_fast_local_tts: bool = False,
+    tts_engine_preference: str = "auto",
+    flow_mcp_url: str = "",
 ) -> Tuple[Path, float, str]:
     """
     Synthesizes one scene's narration WAV and returns `(wav_path, actual_duration_sec, engine_used)`.
@@ -160,8 +162,11 @@ def synthesize_scene_voiceover(
 
     # Content-verified cache (v2_verbatim invalidates legacy pre-fix WAVs that had style-prefix repetition!)
     sig_file = output_wav_path.with_suffix(".sig")
+    eff_tts_pref = (tts_engine_preference or "auto").strip().lower()
+    use_local_only = bool(prefer_fast_local_tts or eff_tts_pref in ("edge_tts", "kokoro_local"))
+    pref_tag = f"|{eff_tts_pref}" if eff_tts_pref != "auto" else ""
     voice_sig = hashlib.sha1(
-        f"v2_verbatim|{plain_text}|{language_tone}|{prefer_fast_local_tts}".encode("utf-8", errors="ignore")
+        f"v2_verbatim|{plain_text}|{language_tone}|{use_local_only}{pref_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
@@ -175,7 +180,7 @@ def synthesize_scene_voiceover(
         return output_wav_path, dur_val, eng_label
 
     # 1. Google Cloud TTS Chirp 3 HD (if explicitly enabled & credentials + library installed)
-    if cfg.use_cloud_tts_chirp3 and not prefer_fast_local_tts:
+    if cfg.use_cloud_tts_chirp3 and not use_local_only:
         try:
             from google.cloud import texttospeech  # type: ignore
 
@@ -203,7 +208,7 @@ def synthesize_scene_voiceover(
             logger.debug("Cloud TTS Chirp 3 HD skipped (%s); trying Gemini 3.8 TTS.", exc)
 
     # 2. Gemini 3.8 Flash TTS (Vertex AI strictly verbatim `contents=plain_text` + anti-repetition guard!)
-    if cfg.has_valid_gemini_key and not prefer_fast_local_tts:
+    if cfg.has_valid_gemini_key and not use_local_only:
         tts_model = resolve_current_model(TTS_EXPRESSIVE_MODEL, "gemini-3.8-flash-tts")
         v_creds, v_proj = get_vertex_adc_credentials()
         if v_creds is not None and v_proj:
@@ -307,6 +312,25 @@ def synthesize_scene_voiceover(
                     output_wav_path.unlink(missing_ok=True)
             except Exception as exc:
                 logger.info("Gemini 3.8 TTS fell back to Edge-TTS: %s", exc)
+
+    # 2B. Local CPU Kokoro-82M ($0 via flow-mcp /api/narrate, English/non-Devanagari text; falls back cleanly to Edge-TTS)
+    if eff_tts_pref == "kokoro_local" and not re.search(r"[\u0900-\u097F]", plain_text):
+        try:
+            from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient
+
+            kokoro_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
+            if kokoro_client.health(timeout=1.5):
+                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro")
+                raw_file = None
+                if isinstance(res, dict):
+                    raw_file = res.get("file") or res.get("path") or (res.get("files") or [None])[0]
+                if raw_file and Path(str(raw_file)).exists() and Path(str(raw_file)).stat().st_size > 256:
+                    _convert_any_audio_to_wav24k(Path(str(raw_file)), output_wav_path)
+                    dur = _trim_wav_edge_silence(output_wav_path)
+                    if dur > 0.5:
+                        return _finalize_cached(dur, "kokoro_local_cpu")
+        except Exception as exc:
+            logger.debug("Kokoro local CPU TTS skipped (%s); falling back to Edge-TTS.", exc)
 
     # 3. High-clarity local Edge-TTS (`hi-IN-MadhurNeural` / `en-IN-PrabhatNeural`)
     try:

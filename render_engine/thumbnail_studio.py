@@ -436,6 +436,7 @@ def generate_high_ctr_thumbnail(
     creator_side: str = "left",
     config: Optional[OmniStudioConfig] = None,
     use_ai_image_api: bool = True,
+    custom_backdrop_path: Optional[Path] = None,
 ) -> Tuple[Path, str]:
     """
     Generates a crisp High-CTR 16:9 YouTube thumbnail.
@@ -583,8 +584,46 @@ def generate_high_ctr_thumbnail(
                 final_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
                 return output_png_path, f"ai_pro_avatar_{eng}"
 
-    # Offline / local studio compositor fallback
+    # $0 Real Scene Backdrop Compositor (uses attached Flow 0-cr image, stock photo, or extracted video frame)
     primary_portrait = clean_portraits[0] if (include_creator_avatar and clean_portraits) else None
+    if custom_backdrop_path is not None and Path(custom_backdrop_path).exists():
+        try:
+            with Image.open(custom_backdrop_path) as raw_bd:
+                bd_rgba = raw_bd.convert("RGBA")
+                src_w, src_h = bd_rgba.size
+                target_ratio = 1920.0 / 1080.0
+                cur_ratio = src_w / float(max(1, src_h))
+                if cur_ratio > target_ratio:
+                    new_w = int(round(src_h * target_ratio))
+                    x0 = max(0, (src_w - new_w) // 2)
+                    bd_cropped = bd_rgba.crop((x0, 0, x0 + new_w, src_h))
+                else:
+                    new_h = int(round(src_w / target_ratio))
+                    y0 = max(0, (src_h - new_h) // 2)
+                    bd_cropped = bd_rgba.crop((0, y0, src_w, y0 + new_h))
+                bd_1080 = bd_cropped.resize((1920, 1080), Image.Resampling.LANCZOS)
+            if include_creator_avatar and primary_portrait and primary_portrait.exists():
+                bd_1080 = _paste_clean_real_portrait(
+                    bd_1080,
+                    primary_portrait,
+                    creator_side=creator_side,
+                    accent_rgb=acc_rgb,
+                )
+            final_bd = _apply_high_ctr_typography_overlay(
+                bd_1080,
+                headline=headline,
+                badge_label=badge_label,
+                topic=topic,
+                niche=niche,
+                include_creator_avatar=include_creator_avatar,
+                creator_side=creator_side,
+            )
+            final_bd.convert("RGB").save(output_png_path, format="PNG", optimize=True)
+            return output_png_path, "zero_cost_scene_backdrop"
+        except Exception as exc:
+            logger.debug("Custom scene backdrop thumbnail fell back to studio compositor: %s", exc)
+
+    # Offline / local studio compositor fallback
     fallback_bg = _build_local_fallback_backdrop(
         niche=niche,
         include_creator_avatar=include_creator_avatar,

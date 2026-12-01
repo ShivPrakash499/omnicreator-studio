@@ -1530,6 +1530,8 @@ class OmniStudioConfig:
     use_cloud_tts_chirp3: bool = field(
         default_factory=lambda: os.getenv("USE_CLOUD_TTS_CHIRP3", "false").strip().lower() in ("1", "true", "yes")
     )
+    pexels_api_key: str = field(default_factory=lambda: os.getenv("PEXELS_API_KEY", "").strip())
+    pixabay_api_key: str = field(default_factory=lambda: os.getenv("PIXABAY_API_KEY", "").strip())
 
     def __post_init__(self) -> None:
         self.projects_dir.mkdir(parents=True, exist_ok=True)
@@ -1703,6 +1705,27 @@ def call_interaction_with_fallback(
     if last_err:
         raise last_err
     raise RuntimeError("No Gemini model succeeded for interaction.")
+
+
+def get_free_stock_api_keys(
+    db: Any = None,
+    config: Optional[OmniStudioConfig] = None,
+) -> Tuple[str, str]:
+    """Resolves optional free-tier Pexels and Pixabay API keys from SQLite settings, config, or env."""
+    cfg = config or OmniStudioConfig()
+    pexels_key = ""
+    pixabay_key = ""
+    if db is not None:
+        try:
+            pexels_key = str(db.get_setting("pexels_api_key", "") or "").strip()
+            pixabay_key = str(db.get_setting("pixabay_api_key", "") or "").strip()
+        except Exception:
+            pass
+    if not pexels_key:
+        pexels_key = (cfg.pexels_api_key or os.getenv("PEXELS_API_KEY", "")).strip()
+    if not pixabay_key:
+        pixabay_key = (cfg.pixabay_api_key or os.getenv("PIXABAY_API_KEY", "")).strip()
+    return pexels_key, pixabay_key
 
 
 def sanitize_slug(text: str, max_len: int = 44) -> str:

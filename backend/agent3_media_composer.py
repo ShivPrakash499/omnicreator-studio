@@ -1547,9 +1547,25 @@ def estimate_render_cost_usd(
     kf_clip_usd = 0.05
     missing_kf_count = sum(1 for s in ai_eligible_scenes if s.scene_index not in approved_kfs)
     preview_frames_usd = round((missing_kf_count * kf_clip_usd) + (0.04 if (missing_kf_count > 0 and not approved_kfs) else 0.0), 2)
-    anchor_usd = 0.04 if (remaining > 0 and not approved_kfs and render_quality != "fast_studio_preview") else 0.0
+    anchor_usd = (
+        0.04
+        if (remaining > 0 and not approved_kfs and render_quality not in ("fast_studio_preview", "zero_cost_studio"))
+        else 0.0
+    )
     base_overhead = (0.06 if use_fast_tts else 0.22) + anchor_usd
     full_motion_ref = round(len(ai_eligible_scenes) * omni_clip_usd + (0.06 if use_fast_tts else 0.22) + (0.04 if ai_eligible_scenes else 0.0), 2)
+
+    if render_quality == "zero_cost_studio":
+        return {
+            "total_usd": 0.0,
+            "video_scenes": 0,
+            "keyframe_scenes": 0,
+            "reused_keyframes": 0,
+            "custom_scenes": custom_cnt,
+            "reused_scenes": max(0, len(ai_eligible_scenes) - remaining),
+            "preview_frames_usd": 0.0,
+            "full_motion_usd": full_motion_ref,
+        }
 
     if remaining == 0:
         return {
@@ -1609,6 +1625,8 @@ def _resolve_short_hook_script(
     agent1: Agent1Output,
     agent2: Agent2Output,
     config: OmniStudioConfig,
+    *,
+    allow_llm: bool = True,
 ) -> str:
     """
     Produces a high-retention 26–38 word (11–18s) curiosity/fear/shock cliffhanger hook script
@@ -1622,7 +1640,7 @@ def _resolve_short_hook_script(
     is_hinglish = "hinglish" in lang_low
     is_hindi = "hindi" in lang_low and not is_hinglish
 
-    if config.has_valid_gemini_key:
+    if allow_llm and config.has_valid_gemini_key:
         try:
             client = get_genai_client(config.gemini_api_key, location="global")
             prompt = (
@@ -1725,6 +1743,12 @@ def run_agent3_media_pipeline(
     custom_short_video_paths: Optional[List[str]] = None,
     custom_thumbnail_16x9_path: Optional[str] = None,
     custom_thumbnail_9x16_path: Optional[str] = None,
+    tts_engine_preference: str = "auto",
+    use_lyria_bgm: Optional[bool] = None,
+    zero_cost_auto_stock_missing: bool = False,
+    pexels_api_key: str = "",
+    pixabay_api_key: str = "",
+    flow_mcp_url: str = "",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent3Output:
@@ -1733,6 +1757,15 @@ def run_agent3_media_pipeline(
     """
     cfg = config or OmniStudioConfig()
     database = db or get_db()
+    is_zero_cost_mode = (render_quality == "zero_cost_studio")
+    if is_zero_cost_mode:
+        prefer_fast_local_tts = True
+        use_ai_thumbnail = False
+    effective_use_lyria = (
+        bool(use_lyria_bgm)
+        if use_lyria_bgm is not None
+        else (render_quality not in ("fast_studio_preview", "zero_cost_studio"))
+    )
     slug = sanitize_slug(agent1.topic)
     proj_dir = cfg.projects_dir / f"{project_id}_{slug}"
     audio_dir = proj_dir / "audio"
@@ -1809,6 +1842,8 @@ def run_agent3_media_pipeline(
             target_duration_sec=sc.duration_sec,
             config=cfg,
             prefer_fast_local_tts=prefer_fast_local_tts,
+            tts_engine_preference=tts_engine_preference,
+            flow_mcp_url=flow_mcp_url,
         )
         n_frames = max(cfg.fps * 3, int(math.ceil((dur + 0.35) * cfg.fps)))
         exact_dur = n_frames / float(cfg.fps)
@@ -1850,6 +1885,60 @@ def run_agent3_media_pipeline(
     total_actual_duration = round(cum_frames / float(cfg.fps), 2)
     exact_chapters_text = "\n".join(exact_chapter_lines)
 
+    sewn_p = Path(sewn_master_video_path) if sewn_master_video_path else None
+    using_sewn_master = bool(sewn_p and sewn_p.exists() and sewn_p.stat().st_size > 16384)
+    sewn_total_dur = _probe_video_duration_sec(sewn_p) if (using_sewn_master and sewn_p is not None) else 0.0
+    if using_sewn_master and sewn_total_dur < 2.0:
+        using_sewn_master = False
+
+    # Optional $0 Stock Fill for any still-missing scenes before Thumbnail & Visual Stages
+    if is_zero_cost_mode and zero_cost_auto_stock_missing and not using_sewn_master:
+        missing_for_stock = [
+            sc for sc in scenes
+            if not (
+                sc.custom_asset_path
+                and Path(sc.custom_asset_path).exists()
+                and Path(sc.custom_asset_path).stat().st_size > 16384
+            )
+        ]
+        if missing_for_stock:
+            from backend.zero_cost_studio import fetch_free_stock_for_scene
+
+            custom_assets_dir = proj_dir / "custom_assets"
+            custom_assets_dir.mkdir(parents=True, exist_ok=True)
+            upd_a2_stock = agent2.model_dump()
+            used_stock_ids: set = set()
+            for m_idx, sc_m in enumerate(missing_for_stock, start=1):
+                database.upsert_job(
+                    job_id=f"{project_id}_visuals_16x9",
+                    project_id=project_id,
+                    job_type="media_stage",
+                    scene_index=3,
+                    label=stage_defs[2][1],
+                    status="running",
+                    progress_pct=max(2, min(40, int((m_idx / float(len(missing_for_stock))) * 35))),
+                    message=f"Fetching $0 free visual {m_idx}/{len(missing_for_stock)} (Scene {sc_m.scene_index:02d})...",
+                )
+                asset_p, _ = fetch_free_stock_for_scene(
+                    sc_m,
+                    custom_assets_dir,
+                    topic=agent1.topic,
+                    niche=agent1.niche,
+                    aspect_ratio="16:9",
+                    prefer_video=True,
+                    pexels_api_key=pexels_api_key,
+                    pixabay_api_key=pixabay_api_key,
+                    used_asset_ids=used_stock_ids,
+                )
+                sc_m.asset_mode = "custom_upload"
+                sc_m.custom_asset_path = str(asset_p)
+                for s_d in upd_a2_stock["scenes"]:
+                    if int(s_d["scene_index"]) == int(sc_m.scene_index):
+                        s_d["asset_mode"] = "custom_upload"
+                        s_d["custom_asset_path"] = str(asset_p)
+                        break
+            database.update_project_stage(project_id, agent2_data=upd_a2_stock)
+
     # ------------------------------------------------------------------
     # STAGE 2: High-CTR Likeness-Locked Thumbnail (@jwalashiva)
     # ------------------------------------------------------------------
@@ -1867,6 +1956,33 @@ def run_agent3_media_pipeline(
     thumb_9x16_path_str = ""
     custom_t16 = Path(custom_thumbnail_16x9_path) if custom_thumbnail_16x9_path else None
     custom_t9 = Path(custom_thumbnail_9x16_path) if custom_thumbnail_9x16_path else None
+
+    zero_cost_backdrop: Optional[Path] = None
+    if is_zero_cost_mode and not (custom_t16 and custom_t16.exists()):
+        first_real_asset: Optional[Path] = None
+        for sc_bd in scenes:
+            if sc_bd.custom_asset_path and Path(sc_bd.custom_asset_path).exists() and Path(sc_bd.custom_asset_path).stat().st_size > 16384:
+                first_real_asset = Path(sc_bd.custom_asset_path)
+                break
+        if first_real_asset is None and using_sewn_master and sewn_p is not None:
+            first_real_asset = sewn_p
+        if first_real_asset is not None:
+            if first_real_asset.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                zero_cost_backdrop = first_real_asset
+            else:
+                extracted_bd = renders_dir / "_thumb_backdrop.png"
+                try:
+                    ffmpeg_bd = imageio_ffmpeg.get_ffmpeg_exe()
+                    subprocess.run(
+                        [ffmpeg_bd, "-y", "-ss", "1.0", "-i", str(first_real_asset), "-frames:v", "1", str(extracted_bd)],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    if extracted_bd.exists() and extracted_bd.stat().st_size > 4096:
+                        zero_cost_backdrop = extracted_bd
+                except Exception:
+                    zero_cost_backdrop = None
 
     if custom_t16 and custom_t16.exists() and custom_t16.stat().st_size > 2048:
         try:
@@ -1891,6 +2007,7 @@ def run_agent3_media_pipeline(
             creator_side=creator_side,
             config=cfg,
             use_ai_image_api=use_ai_thumbnail,
+            custom_backdrop_path=zero_cost_backdrop,
         )
 
     if custom_t9 and custom_t9.exists() and custom_t9.stat().st_size > 2048:
@@ -1919,12 +2036,6 @@ def run_agent3_media_pipeline(
     # ------------------------------------------------------------------
     # STAGE 3: Visual Generation & Procedural Motion Graphics (16:9)
     # ------------------------------------------------------------------
-    sewn_p = Path(sewn_master_video_path) if sewn_master_video_path else None
-    using_sewn_master = bool(sewn_p and sewn_p.exists() and sewn_p.stat().st_size > 16384)
-    sewn_total_dur = _probe_video_duration_sec(sewn_p) if (using_sewn_master and sewn_p is not None) else 0.0
-    if using_sewn_master and sewn_total_dur < 2.0:
-        using_sewn_master = False
-
     database.upsert_job(
         job_id=f"{project_id}_visuals_16x9",
         project_id=project_id,
@@ -1964,7 +2075,7 @@ def run_agent3_media_pipeline(
         not (s.custom_asset_path and Path(s.custom_asset_path).exists())
         for s in scenes
     )
-    if render_quality != "fast_studio_preview" and needs_ai_visuals and cfg.has_valid_gemini_key:
+    if render_quality not in ("fast_studio_preview", "zero_cost_studio") and needs_ai_visuals and cfg.has_valid_gemini_key:
         database.upsert_job(
             job_id=f"{project_id}_visuals_16x9",
             project_id=project_id,
@@ -2138,7 +2249,7 @@ def run_agent3_media_pipeline(
         bgm_preset=bgm_preset,
         custom_bgm_path=Path(custom_bgm_path) if custom_bgm_path else None,
         config=cfg,
-        use_lyria_api=(render_quality != "fast_studio_preview"),
+        use_lyria_api=effective_use_lyria,
     )
     bgm_engine_note = (
         bgm_stem_path.with_suffix(".engine.txt").read_text(encoding="utf-8").strip()
@@ -2295,7 +2406,7 @@ def run_agent3_media_pipeline(
         progress_pct=30,
         message="Crafting 10–20s viral curiosity hook Short...",
     )
-    short_hook_text = _resolve_short_hook_script(agent1, agent2, cfg)
+    short_hook_text = _resolve_short_hook_script(agent1, agent2, cfg, allow_llm=not is_zero_cost_mode)
     raw_short_vo_wav = audio_dir / "shorts_hook_voice_raw.wav"
     short_vo_wav, raw_short_vo_dur, _ = synthesize_scene_voiceover(
         short_hook_text,
@@ -2305,6 +2416,8 @@ def run_agent3_media_pipeline(
         target_duration_sec=15.0,
         config=cfg,
         prefer_fast_local_tts=prefer_fast_local_tts,
+        tts_engine_preference=tts_engine_preference,
+        flow_mcp_url=flow_mcp_url,
     )
     # Strictly enforce 10.0s <= Short Duration <= 20.0s!
     fitted_short_vo_wav = audio_dir / "shorts_hook_voice_fit.wav"
