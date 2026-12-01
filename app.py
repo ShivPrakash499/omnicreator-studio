@@ -13,8 +13,10 @@ from __future__ import annotations
 import datetime
 import hashlib
 import hmac
+import importlib as _importlib
 import json
 import os
+import sys as _sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -32,6 +34,81 @@ if not os.environ.get("SSL_CERT_FILE"):
         pass
 
 import streamlit as st
+
+_LOCAL_RELOAD_ORDER = (
+    "backend.schemas",
+    "backend.config",
+    "backend.renderers.ai_video",
+    "storage.db",
+    "storage.cloud_sync",
+    "backend.flow_mcp_bridge",
+    "backend.zero_cost_studio",
+    "backend.series_engine",
+    "render_engine.audio_mixer",
+    "render_engine.thumbnail_studio",
+    "backend.agent1_seo_storyboard",
+    "backend.agent2_scene_scripter",
+    "backend.agent3_media_composer",
+    "backend.agent4_youtube_publisher",
+)
+_CORE_CASCADE_MODULES = {
+    "backend.schemas",
+    "backend.config",
+    "backend.renderers.ai_video",
+    "storage.db",
+}
+
+
+def _reload_stale_local_modules() -> None:
+    """Reloads local modules in topological order if their files changed after process boot."""
+    cascade_reload = False
+    reloaded_storage_db = False
+    for mod_name in _LOCAL_RELOAD_ORDER:
+        mod = _sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        mod_file = Path(getattr(mod, "__file__", "") or "")
+        cur_mtime = mod_file.stat().st_mtime if mod_file.exists() else 0.0
+        prev_mtime = getattr(mod, "_OMNI_LOADED_MTIME", None)
+        if not cascade_reload and prev_mtime == cur_mtime:
+            continue
+        prev_adc_cache = (
+            dict(getattr(mod, "_VERTEX_ADC_CACHE", {}) or {})
+            if mod_name == "backend.config"
+            else None
+        )
+        reloaded_mod = _importlib.reload(mod)
+        if mod_name == "backend.config" and prev_adc_cache:
+            if prev_adc_cache.get("checked") and prev_adc_cache.get("creds") is not None:
+                reloaded_mod._VERTEX_ADC_CACHE.update(prev_adc_cache)
+        setattr(reloaded_mod, "_OMNI_LOADED_MTIME", cur_mtime)
+        if mod_name in _CORE_CASCADE_MODULES:
+            cascade_reload = True
+        if mod_name == "storage.db":
+            reloaded_storage_db = True
+    if reloaded_storage_db:
+        worker_mod = _sys.modules.get("worker")
+        worker_inst = getattr(worker_mod, "_WORKER_SINGLETON", None) if worker_mod else None
+        db_mod = _sys.modules.get("storage.db")
+        if worker_inst is not None and db_mod is not None and hasattr(db_mod, "get_db"):
+            worker_inst.db = db_mod.get_db()
+
+
+def _stamp_loaded_module_mtimes() -> None:
+    """Records initial on-disk mtimes so cold boots skip reloads until a file actually changes."""
+    for mod_name in _LOCAL_RELOAD_ORDER:
+        mod = _sys.modules.get(mod_name)
+        if mod is None or hasattr(mod, "_OMNI_LOADED_MTIME"):
+            continue
+        mod_file = Path(getattr(mod, "__file__", "") or "")
+        if mod_file.exists():
+            setattr(mod, "_OMNI_LOADED_MTIME", mod_file.stat().st_mtime)
+
+
+try:
+    _reload_stale_local_modules()
+except Exception:
+    pass
 
 from backend.agent1_seo_storyboard import run_agent1_seo_and_storyboard
 from backend.agent2_scene_scripter import enhance_all_scenes_to_cinema, run_agent2_scene_scripting
@@ -59,20 +136,6 @@ from backend.agent4_youtube_publisher import (
     list_user_youtube_playlists,
     run_agent4_youtube_publish,
 )
-import importlib as _importlib
-import backend.config as _cfg_mod
-
-try:
-    _cfg_file_p = Path(getattr(_cfg_mod, "__file__", "") or "")
-    _cfg_mtime = _cfg_file_p.stat().st_mtime if _cfg_file_p.exists() else 0.0
-    if _cfg_mtime and getattr(_cfg_mod, "_OMNI_LOADED_MTIME", 0.0) != _cfg_mtime:
-        _prev_adc_cache = dict(getattr(_cfg_mod, "_VERTEX_ADC_CACHE", {}) or {})
-        _cfg_mod = _importlib.reload(_cfg_mod)
-        if _prev_adc_cache.get("checked") and _prev_adc_cache.get("creds") is not None:
-            _cfg_mod._VERTEX_ADC_CACHE.update(_prev_adc_cache)
-        setattr(_cfg_mod, "_OMNI_LOADED_MTIME", _cfg_mtime)
-except Exception:
-    pass
 
 from backend.config import (
     BGM_SCORE_PRESETS,
@@ -124,6 +187,11 @@ from storage.cloud_sync import (
 )
 from storage.db import get_db
 from worker import BudgetLimitExceededError, get_worker_manager
+
+try:
+    _stamp_loaded_module_mtimes()
+except Exception:
+    pass
 
 # ==============================================================================
 # PAGE CONFIG & AITUBER-INSPIRED OBSIDIAN + EMERALD-TEAL STUDIO STYLING
