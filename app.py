@@ -19,12 +19,25 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# Ensure macOS Python.org builds always have a valid CA bundle for GCS & Google OAuth
+if not os.environ.get("SSL_CERT_FILE"):
+    try:
+        import certifi as _certifi
+
+        _ca_p = _certifi.where()
+        if _ca_p and os.path.exists(_ca_p):
+            os.environ["SSL_CERT_FILE"] = _ca_p
+            os.environ.setdefault("REQUESTS_CA_BUNDLE", _ca_p)
+    except Exception:
+        pass
+
 import streamlit as st
 
 from backend.agent1_seo_storyboard import run_agent1_seo_and_storyboard
 from backend.agent2_scene_scripter import enhance_all_scenes_to_cinema, run_agent2_scene_scripting
 from backend.agent3_media_composer import (
     estimate_render_cost_usd,
+    is_python_fallback_plate,
     regenerate_single_scene_frame,
     run_agent3_keyframe_preview_batch,
     run_agent3_media_pipeline,
@@ -76,6 +89,12 @@ from backend.config import (
     sanitize_slug,
     sync_streamlit_secrets_to_env,
 )
+from backend.flow_mcp_bridge import (
+    DEFAULT_FLOW_MCP_URL,
+    FlowMCPClient,
+    probe_flow_mcp,
+    run_flow_mcp_pipeline,
+)
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output, Agent4Output, SceneClipSpec
 from render_engine.thumbnail_studio import generate_high_ctr_thumbnail
 from storage.cloud_sync import (
@@ -87,10 +106,10 @@ from storage.db import get_db
 from worker import BudgetLimitExceededError, get_worker_manager
 
 # ==============================================================================
-# PAGE CONFIG & MODERN HIGH-CONTRAST 3D STUDIO STYLING
+# PAGE CONFIG & AITUBER-INSPIRED OBSIDIAN + EMERALD-TEAL STUDIO STYLING
 # ==============================================================================
 st.set_page_config(
-    page_title="OMNI STUDIO — AI Video Studio",
+    page_title="OMNI CREATOR — AI Video Autopilot Studio",
     page_icon="🎬",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -99,44 +118,101 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    /* Modern high-contrast dark studio theme with tactile 3D buttons & solid status panels */
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+
+    :root {
+        --omni-bg: #08090C;
+        --omni-surface: #101218;
+        --omni-surface-2: #161922;
+        --omni-border: rgba(255, 255, 255, 0.09);
+        --omni-border-hi: rgba(0, 212, 170, 0.42);
+        --omni-accent: #00D4AA;
+        --omni-accent-hi: #00E8BC;
+        --omni-accent-deep: #009B7D;
+        --omni-amber: #F59E0B;
+        --omni-text: #FCFCFC;
+        --omni-muted: #9CA3AF;
+    }
+
+    html, body, [class*="css"], .stApp {
+        font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif !important;
+        color: var(--omni-text);
+    }
     .stApp {
-        background: radial-gradient(circle at 18% 0%, #111c36 0%, #090d16 55%, #070a12 100%);
+        background:
+            radial-gradient(ellipse 75% 42% at 50% -8%, rgba(0, 212, 170, 0.13) 0%, rgba(8, 9, 12, 0) 68%),
+            radial-gradient(ellipse 45% 30% at 88% 8%, rgba(245, 158, 11, 0.06) 0%, rgba(8, 9, 12, 0) 65%),
+            #08090C;
     }
     .block-container {
         padding-top: 1.05rem !important;
-        padding-bottom: 2.8rem !important;
-        max-width: 1120px !important;
+        padding-bottom: 3rem !important;
+        max-width: 1180px !important;
     }
 
-    /* Elevated Studio Header */
+    /* Floating Glass Pill Navbar (AITuber-inspired, Obsidian + Electric Emerald) */
     .omni-header {
-        background: linear-gradient(135deg, #111b33 0%, #172542 52%, #0f2744 100%);
-        border: 1px solid rgba(96, 165, 250, 0.34);
-        border-radius: 18px;
-        padding: 18px 22px;
+        background: rgba(16, 18, 24, 0.90);
+        backdrop-filter: blur(14px);
+        border: 1px solid rgba(255, 255, 255, 0.10);
+        border-radius: 20px;
+        padding: 15px 22px;
         margin-bottom: 14px;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+        box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     }
     .omni-header-top {
         display: flex;
         justify-content: space-between;
         align-items: center;
         flex-wrap: wrap;
-        gap: 10px;
+        gap: 12px;
+    }
+    .omni-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 11px;
+    }
+    .omni-brand-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #00E5B8 0%, #00A884 100%);
+        color: #041310;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.05rem;
+        font-weight: 800;
+        box-shadow: 0 0 18px rgba(0, 212, 170, 0.38);
     }
     .omni-header h1 {
         margin: 0;
-        font-size: 1.62rem;
+        font-size: 1.48rem;
         font-weight: 800;
-        letter-spacing: 0.35px;
-        color: #FFFFFF;
+        letter-spacing: -0.4px;
+        color: #FCFCFC;
+        line-height: 1.1;
+    }
+    .omni-brand-accent {
+        color: #00D4AA;
+    }
+    .omni-brand-tag {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(0, 212, 170, 0.12);
+        border: 1px solid rgba(0, 212, 170, 0.34);
+        color: #5EEAD4;
     }
     .omni-meta-chips {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-        margin-top: 10px;
+        margin-top: 11px;
     }
     .omni-chip {
         display: inline-flex;
@@ -144,118 +220,265 @@ st.markdown(
         gap: 6px;
         padding: 4px 12px;
         border-radius: 999px;
-        background: rgba(15, 23, 42, 0.82);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        color: #E2E8F0;
-        font-size: 0.84rem;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.10);
+        color: #E5E7EB;
+        font-size: 0.81rem;
         font-weight: 600;
     }
     .omni-chip-cloud {
-        background: rgba(14, 116, 144, 0.28);
-        border-color: rgba(56, 189, 248, 0.45);
-        color: #BAE6FD;
+        background: rgba(0, 212, 170, 0.14);
+        border-color: rgba(0, 212, 170, 0.42);
+        color: #6EE7B7;
+    }
+
+    /* Section Eyebrow & Display Headings (AITuber signature dot + tracked small caps) */
+    .omni-eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: #00D4AA;
+        margin: 4px 0 4px 0;
+    }
+    .omni-eyebrow-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #00D4AA;
+        box-shadow: 0 0 8px rgba(0, 212, 170, 0.85);
+        display: inline-block;
+    }
+    .omni-section-h2 {
+        margin: 0 0 4px 0;
+        font-size: 1.65rem;
+        font-weight: 800;
+        letter-spacing: -0.5px;
+        color: #FCFCFC;
+        line-height: 1.18;
+    }
+    .omni-section-h2 .accent-dot {
+        color: #00D4AA;
+    }
+    .omni-section-sub {
+        margin: 0 0 14px 0;
+        color: #9CA3AF;
+        font-size: 0.92rem;
+    }
+    .omni-hero-strip {
+        background: linear-gradient(135deg, rgba(16, 18, 24, 0.96) 0%, rgba(12, 24, 24, 0.92) 100%);
+        border: 1px solid rgba(0, 212, 170, 0.22);
+        border-radius: 18px;
+        padding: 18px 22px;
+        margin-bottom: 16px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 14px;
+    }
+    .omni-hero-title {
+        font-size: 1.52rem;
+        font-weight: 800;
+        letter-spacing: -0.45px;
+        color: #FCFCFC;
+        margin: 2px 0 4px 0;
+    }
+    .omni-hero-grad {
+        background: linear-gradient(90deg, #00E5B8 0%, #38BDF8 55%, #F59E0B 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
+    .omni-hero-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+    }
+    .omni-pill-mini {
+        font-size: 0.76rem;
+        font-weight: 700;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        color: #D1D5DB;
+    }
+
+    /* Visual Template Cards (100% Copyright-Free Google Studio Artwork) */
+    .omni-tpl-card {
+        background: #101218;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 16px;
+        overflow: hidden;
+        margin-bottom: 8px;
+        transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .omni-tpl-card:hover {
+        border-color: rgba(0, 212, 170, 0.55);
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(0, 212, 170, 0.18);
+    }
+    .omni-tpl-media {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        overflow: hidden;
+        background: #0B0D12;
+    }
+    .omni-tpl-media img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+    }
+    .omni-tpl-overlay {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(180deg, rgba(8, 9, 12, 0.08) 25%, rgba(8, 9, 12, 0.88) 100%);
+    }
+    .omni-tpl-badge {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.68rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(8, 9, 12, 0.78);
+        border: 1px solid rgba(0, 212, 170, 0.45);
+        color: #5EEAD4;
+        backdrop-filter: blur(6px);
+    }
+    .omni-tpl-len {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.68rem;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(8, 9, 12, 0.78);
+        border: 1px solid rgba(245, 158, 11, 0.40);
+        color: #FCD34D;
+    }
+    .omni-tpl-body {
+        padding: 11px 14px 12px 14px;
+    }
+    .omni-tpl-title {
+        font-size: 0.96rem;
+        font-weight: 800;
+        color: #FCFCFC;
+        margin: 0 0 3px 0;
+        letter-spacing: -0.2px;
+    }
+    .omni-tpl-desc {
+        font-size: 0.79rem;
+        color: #9CA3AF;
+        margin: 0;
+        line-height: 1.35;
     }
 
     /* Sleek Thin Step Progress Track */
     .omni-step-track {
-        height: 6px;
+        height: 5px;
         width: 100%;
-        background: #162033;
+        background: #171A23;
         border-radius: 999px;
         overflow: hidden;
         margin: 4px 0 12px 0;
-        box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65);
     }
     .omni-step-fill {
         height: 100%;
         border-radius: 999px;
-        background: linear-gradient(90deg, #2563EB 0%, #0EA5E9 55%, #14B8A6 100%);
+        background: linear-gradient(90deg, #00D4AA 0%, #38BDF8 65%, #F59E0B 100%);
+        box-shadow: 0 0 12px rgba(0, 212, 170, 0.55);
         transition: width 0.35s ease;
     }
 
-    /* High-Contrast Tactile 3D Primary Buttons (Pure White on Deep Royal Blue -> WCAG AAA!) */
+    /* Signature Primary Buttons (Electric Emerald-Teal with High-Contrast Deep Ink -> WCAG AAA!) */
     div.stButton > button[kind="primary"],
     div.stButton > button[data-testid="stBaseButton-primary"],
     div[data-testid="stFormSubmitButton"] > button {
-        background: linear-gradient(180deg, #3B82F6 0%, #2563EB 58%, #1D4ED8 100%) !important;
-        color: #FFFFFF !important;
-        border: 1px solid #60A5FA !important;
+        background: linear-gradient(180deg, #00E5B8 0%, #00C89E 65%, #00A884 100%) !important;
+        color: #041310 !important;
+        border: 1px solid #5EEAD4 !important;
         border-radius: 12px !important;
-        font-weight: 700 !important;
-        letter-spacing: 0.2px !important;
-        padding: 0.58rem 1.05rem !important;
-        text-shadow: 0 1px 2px rgba(15, 23, 42, 0.55) !important;
-        box-shadow: 0 4px 0 #1E3A8A, 0 8px 18px rgba(37, 99, 235, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.30) !important;
-        transition: transform 0.10s ease, box-shadow 0.10s ease, filter 0.15s ease !important;
+        font-weight: 800 !important;
+        letter-spacing: 0.1px !important;
+        padding: 0.58rem 1.08rem !important;
+        text-shadow: none !important;
+        box-shadow: 0 3px 0 #006E58, 0 8px 22px rgba(0, 212, 170, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+        transition: transform 0.10s ease, box-shadow 0.12s ease, filter 0.15s ease !important;
     }
     div.stButton > button[kind="primary"]:hover:not(:disabled),
     div.stButton > button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
     div[data-testid="stFormSubmitButton"] > button:hover:not(:disabled) {
-        filter: brightness(1.09) !important;
+        filter: brightness(1.06) !important;
         transform: translateY(-1px) !important;
-        box-shadow: 0 5px 0 #1E3A8A, 0 10px 22px rgba(59, 130, 246, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+        box-shadow: 0 4px 0 #006E58, 0 12px 28px rgba(0, 212, 170, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.55) !important;
     }
     div.stButton > button[kind="primary"]:active:not(:disabled),
     div.stButton > button[data-testid="stBaseButton-primary"]:active:not(:disabled),
     div[data-testid="stFormSubmitButton"] > button:active:not(:disabled) {
-        transform: translateY(3px) !important;
-        box-shadow: 0 1px 0 #1E3A8A, 0 2px 6px rgba(37, 99, 235, 0.30) !important;
+        transform: translateY(2px) !important;
+        box-shadow: 0 1px 0 #006E58, 0 3px 8px rgba(0, 212, 170, 0.22) !important;
     }
 
-    /* High-Contrast Tactile 3D Secondary Buttons (Crisp White-Slate on Elevated Dark Navy) */
+    /* Secondary Buttons (Matte Graphite Pill Surfaces) */
     div.stButton > button[kind="secondary"],
     div.stButton > button[data-testid="stBaseButton-secondary"] {
-        background: linear-gradient(180deg, #243247 0%, #172133 100%) !important;
-        color: #F8FAFC !important;
-        border: 1px solid #3B4E6B !important;
+        background: linear-gradient(180deg, #191D28 0%, #12151D 100%) !important;
+        color: #F3F4F6 !important;
+        border: 1px solid rgba(255, 255, 255, 0.12) !important;
         border-radius: 12px !important;
-        font-weight: 600 !important;
+        font-weight: 700 !important;
         padding: 0.55rem 0.95rem !important;
-        box-shadow: 0 3px 0 #0B1120, 0 5px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
-        transition: transform 0.10s ease, box-shadow 0.10s ease, border-color 0.15s ease !important;
+        box-shadow: 0 2px 0 #050608, 0 5px 14px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+        transition: transform 0.10s ease, box-shadow 0.12s ease, border-color 0.15s ease !important;
     }
     div.stButton > button[kind="secondary"]:hover:not(:disabled),
     div.stButton > button[data-testid="stBaseButton-secondary"]:hover:not(:disabled) {
-        background: linear-gradient(180deg, #2D3F59 0%, #1C2940 100%) !important;
-        border-color: #60A5FA !important;
+        background: linear-gradient(180deg, #202636 0%, #161A25 100%) !important;
+        border-color: rgba(0, 212, 170, 0.55) !important;
         color: #FFFFFF !important;
         transform: translateY(-1px) !important;
-        box-shadow: 0 4px 0 #0B1120, 0 7px 16px rgba(15, 23, 42, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+        box-shadow: 0 3px 0 #050608, 0 8px 18px rgba(0, 0, 0, 0.55) !important;
     }
     div.stButton > button[kind="secondary"]:active:not(:disabled),
     div.stButton > button[data-testid="stBaseButton-secondary"]:active:not(:disabled) {
-        transform: translateY(2px) !important;
-        box-shadow: 0 1px 0 #0B1120 !important;
+        transform: translateY(1px) !important;
     }
 
-    /* Tactile 3D Download Buttons (Pure White on Deep Emerald-Teal) */
+    /* Download Buttons (Warm Amber-Gold Studio Export) */
     div.stDownloadButton > button {
-        background: linear-gradient(180deg, #0D9488 0%, #0F766E 100%) !important;
-        color: #FFFFFF !important;
-        border: 1px solid #2DD4BF !important;
+        background: linear-gradient(180deg, #F59E0B 0%, #D97706 100%) !important;
+        color: #1A0F00 !important;
+        border: 1px solid #FCD34D !important;
         border-radius: 12px !important;
-        font-weight: 700 !important;
-        text-shadow: 0 1px 2px rgba(4, 47, 46, 0.55) !important;
-        box-shadow: 0 4px 0 #115E59, 0 7px 16px rgba(13, 148, 136, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
-        transition: transform 0.10s ease, box-shadow 0.10s ease !important;
+        font-weight: 800 !important;
+        box-shadow: 0 3px 0 #92400E, 0 7px 16px rgba(245, 158, 11, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+        transition: transform 0.10s ease, box-shadow 0.12s ease !important;
     }
     div.stDownloadButton > button:hover {
-        filter: brightness(1.08) !important;
+        filter: brightness(1.07) !important;
         transform: translateY(-1px) !important;
     }
-    div.stDownloadButton > button:active {
-        transform: translateY(3px) !important;
-        box-shadow: 0 1px 0 #115E59 !important;
-    }
 
-    /* Disabled Buttons: Cleanly Muted & Unmistakably Distinct */
+    /* Disabled Buttons */
     div.stButton > button:disabled {
-        background: #111827 !important;
-        color: #64748B !important;
-        border: 1px solid #1E293B !important;
+        background: #0F1117 !important;
+        color: #4B5563 !important;
+        border: 1px solid rgba(255, 255, 255, 0.06) !important;
         box-shadow: none !important;
         transform: none !important;
-        opacity: 0.72 !important;
+        opacity: 0.70 !important;
     }
     div.stButton > button p, div.stDownloadButton > button p {
         color: inherit !important;
@@ -264,12 +487,12 @@ st.markdown(
 
     /* Solid Structured Processing Deck & Stage Cards */
     .omni-process-deck {
-        background: linear-gradient(180deg, #111b31 0%, #0d1526 100%);
-        border: 1px solid rgba(96, 165, 250, 0.38);
+        background: linear-gradient(180deg, #12151E 0%, #0D1017 100%);
+        border: 1px solid rgba(0, 212, 170, 0.34);
         border-radius: 16px;
         padding: 18px 20px;
         margin: 14px 0 18px 0;
-        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 255, 255, 0.06);
     }
     .omni-process-hdr {
         display: flex;
@@ -280,9 +503,9 @@ st.markdown(
         gap: 8px;
     }
     .omni-process-title {
-        font-size: 1.08rem;
+        font-size: 1.06rem;
         font-weight: 800;
-        color: #FFFFFF;
+        color: #FCFCFC;
         display: inline-flex;
         align-items: center;
         gap: 9px;
@@ -291,8 +514,8 @@ st.markdown(
         width: 10px;
         height: 10px;
         border-radius: 50%;
-        background: #38BDF8;
-        box-shadow: 0 0 10px #38BDF8;
+        background: #00D4AA;
+        box-shadow: 0 0 12px #00D4AA;
         display: inline-block;
         animation: omniPulse 1.4s ease-in-out infinite;
     }
@@ -314,25 +537,22 @@ st.markdown(
         gap: 12px;
         padding: 10px 14px;
         border-radius: 12px;
-        background: #0F172A;
-        border: 1px solid #1E293B;
+        background: #0C0E14;
+        border: 1px solid rgba(255, 255, 255, 0.07);
         margin-bottom: 8px;
         font-size: 0.90rem;
     }
     .omni-stage-row-active {
-        background: linear-gradient(90deg, rgba(37, 99, 235, 0.22) 0%, rgba(15, 23, 42, 0.95) 100%);
-        border-color: rgba(59, 130, 246, 0.55);
+        background: linear-gradient(90deg, rgba(0, 212, 170, 0.14) 0%, rgba(12, 14, 20, 0.96) 100%);
+        border-color: rgba(0, 212, 170, 0.50);
     }
     .omni-stage-row-done {
         border-color: rgba(16, 185, 129, 0.35);
     }
-    .omni-stage-name {
-        color: #F8FAFC;
-        font-weight: 700;
-    }
+    .omni-stage-name { color: #FCFCFC; font-weight: 700; }
     .omni-stage-detail {
-        color: #CBD5E1;
-        font-size: 0.85rem;
+        color: #D1D5DB;
+        font-size: 0.84rem;
         text-align: right;
         display: inline-flex;
         align-items: center;
@@ -341,14 +561,14 @@ st.markdown(
     .omni-badge {
         padding: 2px 10px;
         border-radius: 999px;
-        font-size: 0.76rem;
+        font-size: 0.74rem;
         font-weight: 700;
         white-space: nowrap;
     }
-    .omni-badge-done { background: #065F46; color: #ECFDF5; border: 1px solid #10B981; }
-    .omni-badge-run  { background: #1D4ED8; color: #EFF6FF; border: 1px solid #60A5FA; }
-    .omni-badge-wait { background: #1E293B; color: #94A3B8; border: 1px solid #334155; }
-    .omni-badge-err  { background: #991B1B; color: #FEF2F2; border: 1px solid #F87171; }
+    .omni-badge-done { background: rgba(16, 185, 129, 0.20); color: #6EE7B7; border: 1px solid rgba(16, 185, 129, 0.50); }
+    .omni-badge-run  { background: rgba(0, 212, 170, 0.20); color: #5EEAD4; border: 1px solid rgba(0, 212, 170, 0.55); }
+    .omni-badge-wait { background: #181B24; color: #9CA3AF; border: 1px solid rgba(255, 255, 255, 0.10); }
+    .omni-badge-err  { background: rgba(220, 38, 38, 0.22); color: #FCA5A5; border: 1px solid rgba(248, 113, 113, 0.55); }
 
     /* Live Cost Estimator Strip */
     .omni-cost-card {
@@ -360,94 +580,88 @@ st.markdown(
         padding: 12px 16px;
         margin: 8px 0 12px 0;
         border-radius: 14px;
-        background: linear-gradient(90deg, rgba(16, 185, 129, 0.14) 0%, rgba(15, 23, 42, 0.92) 60%);
-        border: 1px solid rgba(52, 211, 153, 0.40);
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+        background: linear-gradient(90deg, rgba(0, 212, 170, 0.12) 0%, rgba(16, 18, 24, 0.96) 65%);
+        border: 1px solid rgba(0, 212, 170, 0.36);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
     }
-    .omni-cost-main {
-        color: #ECFDF5;
-        font-size: 0.96rem;
-        font-weight: 700;
-    }
-    .omni-cost-sub {
-        color: #CBD5E1;
-        font-size: 0.84rem;
-    }
+    .omni-cost-main { color: #ECFDF5; font-size: 0.96rem; font-weight: 700; }
+    .omni-cost-sub  { color: #9CA3AF; font-size: 0.84rem; }
     .omni-cost-save {
         padding: 3px 10px;
         border-radius: 999px;
-        background: #065F46;
-        color: #ECFDF5;
-        border: 1px solid #34D399;
-        font-size: 0.78rem;
+        background: rgba(0, 212, 170, 0.18);
+        color: #5EEAD4;
+        border: 1px solid rgba(0, 212, 170, 0.50);
+        font-size: 0.77rem;
         font-weight: 700;
     }
 
-    /* Elevated Metric Tiles & Section Headings */
+    /* Matte Obsidian Surfaces for Containers, Metrics, Expanders, Tabs */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        background: rgba(16, 18, 24, 0.72) !important;
+        border-color: rgba(255, 255, 255, 0.09) !important;
+        border-radius: 16px !important;
+    }
     div[data-testid="stMetric"] {
-        background: linear-gradient(180deg, #141E33 0%, #0E1627 100%);
-        border: 1px solid #24334D;
+        background: linear-gradient(180deg, #131620 0%, #0E1017 100%);
+        border: 1px solid rgba(255, 255, 255, 0.09);
         border-radius: 14px;
         padding: 12px 16px;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
     }
     div[data-testid="stExpander"] {
-        border: 1px solid #22304A !important;
+        border: 1px solid rgba(255, 255, 255, 0.09) !important;
         border-radius: 14px !important;
-        background: rgba(15, 23, 42, 0.58) !important;
+        background: rgba(16, 18, 24, 0.72) !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        color: #00D4AA !important;
+    }
+    div[data-baseweb="tab-highlight"] {
+        background-color: #00D4AA !important;
     }
 
-    /* Matching 3D Studio Lock Screen Card */
+    /* Matching Obsidian Lock Screen Card */
     .omni-lock-hero {
         text-align: center;
-        padding: 26px 24px 18px 24px;
-        background: linear-gradient(155deg, #121e38 0%, #0f172a 60%, #0b1324 100%);
-        border: 1px solid rgba(96, 165, 250, 0.38);
+        padding: 28px 24px 18px 24px;
+        background: linear-gradient(155deg, #131722 0%, #0E1017 65%, #090B10 100%);
+        border: 1px solid rgba(0, 212, 170, 0.34);
         border-radius: 20px 20px 6px 6px;
-        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
         margin-bottom: -10px;
     }
     .omni-lock-emblem {
-        width: 68px;
-        height: 68px;
+        width: 66px;
+        height: 66px;
         margin: 0 auto 14px auto;
         border-radius: 18px;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-size: 2rem;
-        background: linear-gradient(180deg, #3B82F6 0%, #1D4ED8 100%);
-        border: 1px solid #60A5FA;
-        box-shadow: 0 5px 0 #1E3A8A, 0 12px 26px rgba(37, 99, 235, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+        font-size: 1.9rem;
+        background: linear-gradient(135deg, #00E5B8 0%, #00A884 100%);
+        color: #041310;
+        border: 1px solid #5EEAD4;
+        box-shadow: 0 4px 0 #006E58, 0 12px 28px rgba(0, 212, 170, 0.38);
     }
-    .omni-lock-hero h2 {
-        margin: 0;
-        color: #FFFFFF;
-        font-size: 1.55rem;
-        font-weight: 800;
-        letter-spacing: 0.4px;
-    }
-    .omni-lock-hero p {
-        margin: 6px 0 0 0;
-        color: #94A3B8;
-        font-size: 0.92rem;
-    }
+    .omni-lock-hero h2 { margin: 0; color: #FCFCFC; font-size: 1.55rem; font-weight: 800; letter-spacing: -0.3px; }
+    .omni-lock-hero p  { margin: 6px 0 0 0; color: #9CA3AF; font-size: 0.92rem; }
     div[data-testid="stForm"] {
-        background: linear-gradient(180deg, #0f172a 0%, #0b1222 100%) !important;
-        border: 1px solid rgba(96, 165, 250, 0.32) !important;
+        background: linear-gradient(180deg, #101218 0%, #0B0D12 100%) !important;
+        border: 1px solid rgba(0, 212, 170, 0.28) !important;
         border-top: none !important;
         border-radius: 0 0 20px 20px !important;
         padding: 18px 24px 24px 24px !important;
-        box-shadow: 0 18px 38px rgba(0, 0, 0, 0.50) !important;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55) !important;
     }
     @media (max-width: 768px) {
         .block-container {
             padding-left: 0.75rem !important;
             padding-right: 0.75rem !important;
         }
-        .omni-header h1 {
-            font-size: 1.28rem;
-        }
+        .omni-header h1 { font-size: 1.24rem; }
+        .omni-hero-title { font-size: 1.25rem; }
     }
     </style>
     """,
@@ -832,42 +1046,141 @@ with st.sidebar:
 
 
 # ==============================================================================
-# TOP HEADER & UNIFIED 3D STUDIO NAVIGATION DOCK
+# STUDIO TEMPLATE SHOWCASE HELPERS (100% COPYRIGHT-FREE GOOGLE STUDIO VISUALS)
+# ==============================================================================
+@st.cache_data(show_spinner=False)
+def _load_ui_asset_b64(filename: str) -> str:
+    import base64
+
+    p = Path(__file__).resolve().parent / "assets" / "ui" / filename
+    if not p.exists():
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode("ascii")
+
+
+STUDIO_TEMPLATES: List[Dict[str, Any]] = [
+    {
+        "id": "mythology",
+        "title": "Epic Mythology & Devotional",
+        "badge": "STORYTELLING",
+        "length_lbl": "6.0 min · 16:9 + 9:16",
+        "desc": "High-retention ancient Indian katha & devotional cinema with locked characters and temple ambience.",
+        "image": "tpl_mythology.jpg",
+        "niche": "Religious & Devotional",
+        "language": "Hindi (Expressive Storytelling)",
+        "minutes": 6.0,
+        "cinema": "🎬 Hollywood IMAX Documentary (Default)",
+        "sample_topic": "महादेव का अनसुना रहस्य: क्यों देवता और असुर दोनों झुकते हैं?",
+    },
+    {
+        "id": "documentary",
+        "title": "Long-Form Documentary",
+        "badge": "DEEP DIVE",
+        "length_lbl": "7.0 min · 16:9",
+        "desc": "35mm prestige history & geopolitics deep-dive built for high average view duration.",
+        "image": "tpl_documentary.jpg",
+        "niche": "History & Geopolitics",
+        "language": "Hinglish (Spirited Indian Mentor)",
+        "minutes": 7.0,
+        "cinema": "🎞️ 35mm Prestige Drama (Christopher Nolan)",
+        "sample_topic": "The Lost Library That Changed Ancient World History Forever",
+    },
+    {
+        "id": "shorts",
+        "title": "Viral Faceless Shorts",
+        "badge": "FAST HOOK",
+        "length_lbl": "1.5 min · 9:16 Ready",
+        "desc": "Punchy curiosity-driven stories & mysteries with dynamic word-level active captions.",
+        "image": "tpl_shorts.jpg",
+        "niche": "Stories & Mysteries",
+        "language": "Hinglish (Spirited Indian Mentor)",
+        "minutes": 1.5,
+        "cinema": "🎬 Hollywood IMAX Documentary (Default)",
+        "sample_topic": "3 Unexplained Mysteries That Science Still Cannot Solve",
+    },
+    {
+        "id": "science",
+        "title": "3D Science & Education",
+        "badge": "EXPLAINER",
+        "length_lbl": "5.5 min · 16:9",
+        "desc": "Crystal-clear physics, optics & space visuals paired with structured retention chapters.",
+        "image": "tpl_science.jpg",
+        "niche": "Science & Space",
+        "language": "Hinglish (Spirited Indian Mentor)",
+        "minutes": 5.5,
+        "cinema": "🌌 Epic Cosmic & Nature (Interstellar / BBC)",
+        "sample_topic": "How Light Bends Through Prisms & Mirrors — Visual 3D Masterclass",
+    },
+    {
+        "id": "finance",
+        "title": "Finance & Business",
+        "badge": "HIGH CPM",
+        "length_lbl": "6.0 min · 16:9",
+        "desc": "Luxury modern editorial storytelling for investing, wealth frameworks & case studies.",
+        "image": "tpl_finance.jpg",
+        "niche": "Finance & Investing",
+        "language": "English (Global Dynamic)",
+        "minutes": 6.0,
+        "cinema": "💎 Commercial Studio Luxury (Apple Keynote)",
+        "sample_topic": "How Quiet Compounding Builds Generational Wealth Over 10 Years",
+    },
+    {
+        "id": "tech",
+        "title": "AI & Future Tech",
+        "badge": "TRENDING",
+        "length_lbl": "5.5 min · 16:9",
+        "desc": "Futuristic sci-fi studio aesthetic for AI breakthroughs, gadgets & next-gen software.",
+        "image": "tpl_tech.jpg",
+        "niche": "AI & Future Tech",
+        "language": "English (Global Dynamic)",
+        "minutes": 5.5,
+        "cinema": "🚀 Sci-Fi Cyberpunk Feature (Blade Runner)",
+        "sample_topic": "How Autonomous AI Agents Are Replacing Traditional Workflows in 2026",
+    },
+]
+
+
+# ==============================================================================
+# TOP HEADER & UNIFIED STUDIO NAVIGATION DOCK (AITUBER-INSPIRED OBSIDIAN PILL)
 # ==============================================================================
 active_ch_lbl = st.session_state.get("omni_channel_title") or "Select Channel"
 active_pl_lbl = st.session_state.get("omni_playlist_title") or "No Playlist"
 cloud_chip_html = (
-    '<span class="omni-chip omni-chip-cloud">☁️ Cloud Auto-Save On</span>'
+    '<span class="omni-chip omni-chip-cloud">☁️ Cloud Sync Active</span>'
     if cloud_sync_active
-    else ""
+    else '<span class="omni-chip">💾 Local Studio</span>'
 )
 st.markdown(
-    f"""
-    <div class="omni-header">
-        <div class="omni-header-top">
-            <h1>🎬 OMNI STUDIO</h1>
-            {cloud_chip_html}
-        </div>
-        <div class="omni-meta-chips">
-            <span class="omni-chip">📺 {active_ch_lbl}</span>
-            <span class="omni-chip">📂 {active_pl_lbl}</span>
-            <span class="omni-chip">🔗 {len(all_connected_channels)} Channel(s) Connected</span>
-        </div>
-    </div>
-    """,
+    (
+        '<div class="omni-header">'
+        '<div class="omni-header-top">'
+        '<div class="omni-brand">'
+        '<span class="omni-brand-icon">▶</span>'
+        '<h1>OMNI<span class="omni-brand-accent">CREATOR</span></h1>'
+        '<span class="omni-brand-tag">AUTOPILOT STUDIO</span>'
+        '</div>'
+        f'<div>{cloud_chip_html}</div>'
+        '</div>'
+        '<div class="omni-meta-chips">'
+        f'<span class="omni-chip">📺 {active_ch_lbl}</span>'
+        f'<span class="omni-chip">📂 {active_pl_lbl}</span>'
+        f'<span class="omni-chip">🔗 {len(all_connected_channels)} Channel(s) Connected</span>'
+        '</div>'
+        '</div>'
+    ),
     unsafe_allow_html=True,
 )
 
 step = int(st.session_state["omni_step"])
 steps_meta = [
-    (0, "📺 Channel"),
-    (1, "✨ Plan"),
-    (2, "🎬 Scenes"),
-    (3, "🎞️ Studio"),
-    (4, "🚀 Publish"),
+    (0, "00 · Channel"),
+    (1, "01 · Plan"),
+    (2, "02 · Scenes"),
+    (3, "03 · Studio"),
+    (4, "04 · Publish"),
 ]
 
-# Sleek unified progress track + single tactile 3D navigation dock (no duplicate stepper rows!)
+# Sleek unified progress track + numbered step navigation dock
 fill_pct = int(((step + 1) / float(len(steps_meta))) * 100)
 st.markdown(
     f'<div class="omni-step-track"><div class="omni-step-fill" style="width:{fill_pct}%;"></div></div>',
@@ -887,7 +1200,7 @@ for idx, (s_num, s_label) in enumerate(steps_meta):
     with nav_cols[idx]:
         disabled = s_num > max_unlocked
         btn_type = "primary" if s_num == step else "secondary"
-        display_lbl = f"✓ {s_label.split(' ', 1)[1]}" if (s_num < step and not disabled) else s_label
+        display_lbl = f"✓ {s_label.split(' · ', 1)[1]}" if (s_num < step and not disabled) else s_label
         if st.button(display_lbl, key=f"nav_step_{s_num}", use_container_width=True, disabled=disabled, type=btn_type):
             st.session_state["omni_step"] = s_num
             if st.session_state.get("omni_project_id"):
@@ -901,7 +1214,12 @@ st.markdown("")
 # PRE-STEP (STEP 0) — CHANNEL & PLAYLIST SELECTOR
 # ==============================================================================
 if step == 0:
-    st.subheader("Select YouTube Channel & Playlist")
+    st.markdown(
+        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>AUTOPILOT SETUP · STEP 00</div>'
+        '<h2 class="omni-section-h2">Connect Your YouTube Channel &amp; Playlist<span class="accent-dot">.</span></h2>'
+        '<div class="omni-section-sub">Choose where your long-form video and 9:16 Hook Short will publish automatically.</div>',
+        unsafe_allow_html=True,
+    )
 
     selected_ch_auth_ok = True
     with st.container(border=True):
@@ -1056,7 +1374,79 @@ if step == 0:
 # STEP 1 — TOPIC, TITLES & STORYBOARD PLAN
 # ==============================================================================
 elif step == 1:
-    st.subheader("Topic, Titles & Storyboard Plan")
+    st.markdown(
+        (
+            '<div class="omni-hero-strip">'
+            '<div>'
+            '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>01 · BUILT TO GO VIRAL</div>'
+            '<div class="omni-hero-title">Create <span class="omni-hero-grad">Faceless AI Videos</span> on Autopilot.</div>'
+            '<div class="omni-section-sub" style="margin:0;">Pick a copyright-free studio template below or type any topic — OmniCreator scripts, generates via Google Flow, adds voiceover &amp; captions, and publishes to YouTube.</div>'
+            '</div>'
+            '<div class="omni-hero-pills">'
+            '<span class="omni-pill-mini">⚡ Flow 6-Clip Bulk</span>'
+            '<span class="omni-pill-mini">🎬 16:9 + 9:16 Shorts</span>'
+            '<span class="omni-pill-mini">🔊 Auto VO + Captions</span>'
+            '<span class="omni-pill-mini">🚀 1-Click YouTube</span>'
+            '</div>'
+            '</div>'
+        ),
+        unsafe_allow_html=True,
+    )
+
+    has_existing_plan = bool(st.session_state.get("agent1_output"))
+    with st.expander(
+        "🎨 Studio Templates — Pick a Format to Auto-Configure Niche, Voice & Cinema Style",
+        expanded=not has_existing_plan,
+    ):
+        for row_start in range(0, len(STUDIO_TEMPLATES), 3):
+            t_cols = st.columns(3)
+            for col, tpl in zip(t_cols, STUDIO_TEMPLATES[row_start : row_start + 3]):
+                with col:
+                    img_uri = _load_ui_asset_b64(tpl["image"])
+                    img_tag = f'<img src="{img_uri}" alt="{tpl["title"]}" />' if img_uri else ""
+                    st.markdown(
+                        (
+                            '<div class="omni-tpl-card">'
+                            '<div class="omni-tpl-media">'
+                            f'{img_tag}'
+                            '<div class="omni-tpl-overlay"></div>'
+                            f'<span class="omni-tpl-badge">{tpl["badge"]}</span>'
+                            f'<span class="omni-tpl-len">{tpl["length_lbl"]}</span>'
+                            '</div>'
+                            '<div class="omni-tpl-body">'
+                            f'<div class="omni-tpl-title">{tpl["title"]}</div>'
+                            f'<div class="omni-tpl-desc">{tpl["desc"]}</div>'
+                            '</div>'
+                            '</div>'
+                        ),
+                        unsafe_allow_html=True,
+                    )
+                    if st.button(
+                        f"Use {tpl['title'].split(' ')[0]} Template →",
+                        key=f"use_tpl_{tpl['id']}",
+                        use_container_width=True,
+                    ):
+                        if tpl["niche"] in SUPPORTED_NICHES:
+                            st.session_state["omni_niche"] = tpl["niche"]
+                            st.session_state["input_niche_field"] = tpl["niche"]
+                        if tpl["language"] in SUPPORTED_LANGUAGES:
+                            st.session_state["omni_language"] = tpl["language"]
+                            st.session_state["input_lang_field"] = tpl["language"]
+                        st.session_state["omni_target_minutes"] = float(tpl["minutes"])
+                        st.session_state["input_dur_field"] = float(tpl["minutes"])
+                        if tpl["cinema"] in CINEMA_STYLE_PRESETS:
+                            st.session_state["omni_cinema_preset"] = tpl["cinema"]
+                        if not (st.session_state.get("omni_topic") or "").strip():
+                            st.session_state["omni_topic"] = tpl["sample_topic"]
+                            st.session_state["input_topic_field"] = tpl["sample_topic"]
+                        st.toast(f"Applied '{tpl['title']}' studio template!", icon="✨")
+                        st.rerun()
+
+    st.markdown(
+        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>HOW IT WORKS · STEP 01</div>'
+        '<h2 class="omni-section-h2">Topic, Titles &amp; Storyboard Plan<span class="accent-dot">.</span></h2>',
+        unsafe_allow_html=True,
+    )
 
     with st.container(border=True):
         topic_val = st.text_input(
@@ -1345,7 +1735,12 @@ elif step == 1:
 # STEP 2 — SCENE-BY-SCENE SCRIPT & VISUALS
 # ==============================================================================
 elif step == 2:
-    st.subheader("Scene-by-Scene Script")
+    st.markdown(
+        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>VISUALS &amp; FLOW AUTOMATION · STEP 02</div>'
+        '<h2 class="omni-section-h2">Scene-by-Scene Script &amp; Clip Engine<span class="accent-dot">.</span></h2>'
+        '<div class="omni-section-sub">Review every scene, pick your visual cinema style, and bulk-generate + sew clips via Google Flow MCP.</div>',
+        unsafe_allow_html=True,
+    )
     a1_data = st.session_state.get("agent1_output")
     a2_data = st.session_state.get("agent2_output")
 
@@ -1543,7 +1938,7 @@ elif step == 2:
             st.markdown("---")
             has_p1_chars = bool(flow_blocks.get("phase1_prompt"))
             flow_batches = flow_blocks.get("batches", [])
-            top_tab_labels: List[str] = ["🧠 1. Memory"]
+            top_tab_labels: List[str] = ["⚡ Auto-Run (Local MCP)", "🧠 1. Memory"]
             if has_p1_chars:
                 top_tab_labels.append(f"🎭 2. Phase 1: Characters ({len(flow_blocks['characters'])})")
                 top_tab_labels.append(f"🎬 3. Phase 2: Batches (1–{len(flow_batches)})")
@@ -1559,6 +1954,322 @@ elif step == 2:
 
             top_tabs = st.tabs(top_tab_labels)
             t_idx = 0
+            with top_tabs[t_idx]:
+                flow_mcp_task_key = f"flow_mcp_{pid}"
+                is_flow_mcp_running = worker.is_running(flow_mcp_task_key)
+                fm_c1, fm_c2 = st.columns([2.2, 1.0])
+                with fm_c1:
+                    mcp_url_in = st.text_input(
+                        "Local `flow-mcp` URL:",
+                        value=st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                        key=f"flow_mcp_url_in_{pid}",
+                        help="Runs on your Mac/Windows machine via GTAI-1/flow-mcp (default http://127.0.0.1:8787). Local-only (not available on Streamlit Cloud).",
+                    ).strip().rstrip("/") or DEFAULT_FLOW_MCP_URL
+                    st.session_state["flow_mcp_url"] = mcp_url_in
+                with fm_c2:
+                    st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+                    check_mcp_clicked = st.button(
+                        "🔄 Check Login & Credits",
+                        use_container_width=True,
+                        key=f"btn_check_flow_mcp_{pid}",
+                    )
+
+                mcp_probe_key = f"flow_mcp_probe_{pid}"
+                if check_mcp_clicked:
+                    with st.spinner("Checking local flow-mcp session & credits..."):
+                        st.session_state[mcp_probe_key] = probe_flow_mcp(mcp_url_in, fetch_status=True)
+                elif mcp_probe_key not in st.session_state or st.session_state[mcp_probe_key].get("url") != mcp_url_in:
+                    st.session_state[mcp_probe_key] = probe_flow_mcp(mcp_url_in, fetch_status=False)
+
+                mcp_info = st.session_state[mcp_probe_key]
+                if not mcp_info.get("reachable"):
+                    st.info(
+                        "**Local `flow-mcp` not detected at `" + mcp_url_in + "`.**\n\n"
+                        "- **Running locally?** Start `flow-mcp` in a terminal (`cd ~/flow-mcp && npm run login`, then `npm run studio`) "
+                        "or connect it via Antigravity MCP, then click **🔄 Check Login & Credits**.\n"
+                        "- **Running on Streamlit Cloud?** Local Chrome automation cannot run in the cloud — use the **1-click Copy Tabs (1–6)** to the right."
+                    )
+                else:
+                    stat_parts = ["🟢 **Local `flow-mcp` Connected**"]
+                    if mcp_info.get("raw_status") is not None:
+                        stat_parts.append("✅ Signed In" if mcp_info.get("signed_in") else "⚠️ Not Signed In (`npm run login`)")
+                        if mcp_info.get("plan"):
+                            stat_parts.append(f"Plan: `{mcp_info['plan']}`")
+                        if mcp_info.get("credits") is not None:
+                            stat_parts.append(f"Credits: **{mcp_info['credits']}**")
+                        if mcp_info.get("active_jobs"):
+                            stat_parts.append(f"Queued/Running: `{mcp_info['active_jobs']}`")
+                    else:
+                        stat_parts.append("Click **🔄 Check Login & Credits** to verify Google Flow sign-in & credit balance.")
+                    st.success(" · ".join(stat_parts))
+                    if mcp_info.get("error"):
+                        st.warning(f"flow-mcp notice: {mcp_info['error']}")
+
+                    mode_c1, mode_c2 = st.columns([1.45, 1.0])
+                    with mode_c1:
+                        mcp_gen_mode = st.selectbox(
+                            "⚡ Generation Engine:",
+                            options=["agent_bulk_6", "composer_parallel"],
+                            index=0,
+                            format_func=lambda m: (
+                                "⚡ Flow Agent 6-Clip Bulk (Fastest — Auto Memory + Bulk Paste)"
+                                if m == "agent_bulk_6"
+                                else "🎬 Direct Composer (1–4x Parallel + Pre-Flight Credit Guard)"
+                            ),
+                            key=f"mcp_gen_mode_{pid}",
+                        )
+                    with mode_c2:
+                        mcp_audio_lock = st.selectbox(
+                            "🔊 Flow Memory Audio Lock:",
+                            options=["foley_only", "foley_and_bgm"],
+                            index=0,
+                            format_func=lambda m: (
+                                "Foley/SFX Only (Recommended — Seamless BGM in Step 3)"
+                                if m == "foley_only"
+                                else "Foley + Flow BGM Style (Experimental)"
+                            ),
+                            help="Locks consistent sound effects/ambience in Flow Memory. Keep BGM in Step 3 so music never resets every 8s.",
+                            key=f"mcp_audio_lock_{pid}",
+                        )
+
+                    mcp_custom_sfx_lock = st.text_input(
+                        "🎧 Optional Custom Soundscape / Effects Lock (leave blank for auto niche ambience):",
+                        value="",
+                        placeholder="e.g., Soft Himalayan evening wind, warm crackling brass diyas, distant subtle temple bells",
+                        key=f"mcp_custom_sfx_lock_{pid}",
+                    )
+
+                    mc1, mc2, mc3, mc4 = st.columns(4)
+                    with mc1:
+                        mcp_video_model = st.selectbox(
+                            "Video Model:",
+                            options=["Veo 3.1 - Lite", "Omni 1.2 Flash"],
+                            index=0,
+                            format_func=lambda m: (
+                                "Veo 3.1 - Lite (Lowest · 5 cr/clip)"
+                                if m == "Veo 3.1 - Lite"
+                                else "Omni 1.2 Flash (360p: 8 cr · 720p: 24 cr)"
+                            ),
+                            help="Veo 3.1 - Lite uses the fewest Flow credits (5 cr/clip). Omni 1.2 Flash at 360p uses 8 cr/clip (1080p upscale download is free on Ultra).",
+                            key=f"mcp_vid_model_{pid}",
+                        )
+                    with mc2:
+                        mcp_dur = st.number_input(
+                            "Clip Sec:",
+                            min_value=3,
+                            max_value=15,
+                            value=8,
+                            step=1,
+                            disabled=("veo" in mcp_video_model.lower()),
+                            key=f"mcp_dur_{pid}",
+                        )
+                    with mc3:
+                        mcp_res = st.selectbox(
+                            "Resolution:",
+                            options=["360p", "720p"],
+                            index=0,
+                            disabled=("veo" in mcp_video_model.lower() or mcp_gen_mode == "agent_bulk_6"),
+                            help="360p uses 8 credits/clip vs 24 credits/clip at 720p (Ultra includes free 1080p upscaled download).",
+                            key=f"mcp_res_{pid}",
+                        )
+                    with mc4:
+                        mcp_max_cr = st.number_input(
+                            "Max Credits/Clip:",
+                            min_value=0,
+                            max_value=100,
+                            value=10,
+                            step=5,
+                            disabled=(mcp_gen_mode == "agent_bulk_6"),
+                            key=f"mcp_max_cr_{pid}",
+                        )
+
+                    mr1, mr2, mr3, mr4 = st.columns(4)
+                    with mr1:
+                        mcp_start_sc = st.number_input(
+                            "Start Scene #:",
+                            min_value=1,
+                            max_value=len(a2.scenes),
+                            value=1,
+                            step=1,
+                            key=f"mcp_start_sc_{pid}",
+                        )
+                    with mr2:
+                        mcp_end_sc = st.number_input(
+                            "End Scene #:",
+                            min_value=int(mcp_start_sc),
+                            max_value=len(a2.scenes),
+                            value=len(a2.scenes),
+                            step=1,
+                            key=f"mcp_end_sc_{pid}",
+                        )
+                    with mr3:
+                        if mcp_gen_mode == "agent_bulk_6":
+                            mcp_batch_sz = st.selectbox(
+                                "📦 Clips / Bulk Prompt:",
+                                options=[4, 5, 6, 8],
+                                index=2,
+                                format_func=lambda n: f"{n} Clips per Flow Agent Paste",
+                                key=f"mcp_batch_sz_{pid}",
+                            )
+                            mcp_concurrency = 3
+                        else:
+                            mcp_concurrency = st.selectbox(
+                                "⚡ Parallel Clips:",
+                                options=[1, 2, 3, 4],
+                                index=2,
+                                format_func=lambda n: "1 (Sequential)" if n == 1 else f"{n}x Parallel (Auto-Sequenced)",
+                                help="Renders 2–4 clips concurrently per wave in Flow, then matches each clip back to its exact Scene # via Reuse prompt before sewing.",
+                                key=f"mcp_conc_{pid}",
+                            )
+                            mcp_batch_sz = 6
+                    with mr4:
+                        mcp_dl_qual = st.selectbox(
+                            "Download Quality:",
+                            options=["original", "upscaled"],
+                            index=0,
+                            help="'upscaled' fetches 1080p video / 2K image (free on paid plans, slower).",
+                            key=f"mcp_dl_qual_{pid}",
+                        )
+
+                    opt_c1, opt_c2 = st.columns(2)
+                    with opt_c1:
+                        mcp_sync_mem = st.checkbox(
+                            "🧠 Auto-Sync Flow Memory (Visuals + Characters + Soundscape)",
+                            value=True,
+                            disabled=(mcp_gen_mode != "agent_bulk_6"),
+                            key=f"mcp_sync_mem_{pid}",
+                        )
+                        mcp_sync_chars = st.checkbox(
+                            "🎭 Phase 1: Sync locked Characters to Flow",
+                            value=bool(has_p1_chars),
+                            disabled=not has_p1_chars,
+                            key=f"mcp_sync_chars_{pid}",
+                        )
+                        mcp_gen_scenes = st.checkbox(
+                            "🎬 Phase 2: Generate 16:9 Scene Clips",
+                            value=True,
+                            key=f"mcp_gen_scenes_{pid}",
+                        )
+                        mcp_skip_attached = st.checkbox(
+                            "⏭️ Skip scenes already attached (safe resume)",
+                            value=True,
+                            key=f"mcp_skip_att_{pid}",
+                        )
+                        mcp_new_proj = st.checkbox(
+                            "🆕 Create fresh Flow project first",
+                            value=False,
+                            key=f"mcp_new_proj_{pid}",
+                        )
+                    with opt_c2:
+                        mcp_auto_sew = st.checkbox(
+                            "🧵 Phase 3A: Auto-Sew 16:9 Clips → Step 3 Master",
+                            value=True,
+                            key=f"mcp_auto_sew_{pid}",
+                        )
+                        mcp_gen_short = st.checkbox(
+                            "📱 Phase 3B: Generate 2 Native 9:16 Hook Shorts",
+                            value=False,
+                            key=f"mcp_gen_short_{pid}",
+                        )
+                        mcp_gen_thumbs = st.checkbox(
+                            "🖼️ Phase 4: Generate 16:9 + 9:16 Thumbnails",
+                            value=False,
+                            key=f"mcp_gen_thumbs_{pid}",
+                        )
+                        mcp_rm_wm = st.checkbox(
+                            "✨ Remove corner sparkle watermark on sew",
+                            value=False,
+                            key=f"mcp_rm_wm_{pid}",
+                        )
+
+                    act_c1, act_c2 = st.columns([1.6, 1.0])
+                    with act_c1:
+                        launch_mcp_btn = st.button(
+                            f"🚀 Auto-Generate & Sew via Flow MCP (Scenes {int(mcp_start_sc):02d}–{int(mcp_end_sc):02d})",
+                            type="primary",
+                            use_container_width=True,
+                            disabled=is_flow_mcp_running,
+                            key=f"btn_run_flow_mcp_{pid}",
+                        )
+                    with act_c2:
+                        sew_only_btn = st.button(
+                            "🧵 Sew Attached Clips → Step 3",
+                            use_container_width=True,
+                            disabled=is_flow_mcp_running or attached_flow_cnt == 0,
+                            key=f"btn_sew_flow_mcp_{pid}",
+                        )
+
+                    if launch_mcp_btn or sew_only_btn:
+                        sew_only = bool(sew_only_btn and not launch_mcp_btn)
+                        launched_fm = worker.submit_task(
+                            task_key=flow_mcp_task_key,
+                            project_id=pid,
+                            job_type="flow_mcp_batch",
+                            label=f"Flow MCP: {a2.topic[:28]}",
+                            fn=run_flow_mcp_pipeline,
+                            kwargs={
+                                "project_id": pid,
+                                "task_key": flow_mcp_task_key,
+                                "agent1": cur_a1_for_flow,
+                                "agent2": a2,
+                                "custom_dir": custom_dir,
+                                "cinema_preset": sel_preset_s2,
+                                "db": db,
+                                "client": FlowMCPClient(base_url=mcp_url_in),
+                                "create_new_flow_project": False if sew_only else bool(mcp_new_proj),
+                                "sync_characters": False if sew_only else bool(mcp_sync_chars),
+                                "generate_scenes": False if sew_only else bool(mcp_gen_scenes),
+                                "skip_attached_scenes": bool(mcp_skip_attached),
+                                "scene_start": int(mcp_start_sc),
+                                "scene_end": int(mcp_end_sc),
+                                "auto_sew_16x9": True if sew_only else bool(mcp_auto_sew),
+                                "generate_short_9x16": False if sew_only else bool(mcp_gen_short),
+                                "generate_thumbnails": False if sew_only else bool(mcp_gen_thumbs),
+                                "video_model": mcp_video_model,
+                                "duration_sec": int(mcp_dur),
+                                "resolution": mcp_res,
+                                "download_quality": mcp_dl_qual,
+                                "max_credits_per_clip": int(mcp_max_cr),
+                                "concurrency": int(mcp_concurrency),
+                                "generation_mode": mcp_gen_mode,
+                                "batch_size": int(mcp_batch_sz),
+                                "sync_memory": False if sew_only else bool(mcp_sync_mem),
+                                "audio_lock_mode": mcp_audio_lock,
+                                "custom_audio_lock": mcp_custom_sfx_lock.strip(),
+                                "remove_watermark": bool(mcp_rm_wm),
+                            },
+                            estimated_cost_usd=0.0,
+                        )
+                        if launched_fm:
+                            st.toast("Started local Google Flow MCP automation!", icon="⚡")
+                            st.rerun()
+
+                    fm_jobs = db.get_project_jobs(pid, job_type="flow_mcp_batch")
+                    if is_flow_mcp_running or fm_jobs:
+                        latest_fm = fm_jobs[-1] if fm_jobs else {"status": "running", "progress_pct": 5, "message": "Starting flow-mcp..."}
+                        fm_status = latest_fm.get("status", "")
+                        if is_flow_mcp_running:
+                            st.progress(max(0.02, min(1.0, float(latest_fm.get("progress_pct", 5)) / 100.0)))
+                            st.caption(f"⚡ {latest_fm.get('message', 'Running flow-mcp...')} (Keep your Mac/PC awake while Chrome drives Google Flow)")
+                            time.sleep(4.0)
+                            # Reload incrementally attached scenes from DB so clip counts stay live
+                            fresh_proj = db.get_project(pid)
+                            if fresh_proj and fresh_proj.get("agent2_data"):
+                                st.session_state["agent2_output"] = fresh_proj["agent2_data"]
+                            st.rerun()
+                        elif fm_status == "failed":
+                            fm_err = worker.get_task_error(flow_mcp_task_key) or latest_fm.get("message", "Flow MCP task failed.")
+                            st.error(f"Flow MCP paused: {fm_err}")
+                        elif fm_status == "completed":
+                            fresh_proj = db.get_project(pid)
+                            if fresh_proj and fresh_proj.get("agent2_data"):
+                                st.session_state["agent2_output"] = fresh_proj["agent2_data"]
+                            st.success(
+                                f"✅ {latest_fm.get('message', 'Flow MCP complete!')} "
+                                "Go to **Step 3 (`🎞️ Studio`)** — your sewn 16:9 master, shorts & thumbnails are pre-loaded!"
+                            )
+            t_idx += 1
+
             with top_tabs[t_idx]:
                 st.caption("In Google Flow → right panel **Agent settings → Memory → + Add new** → paste this block once (also enable Flow **⚙️ Settings → Return silent videos** so an audio glitch never rejects a video!):")
                 st.code(flow_blocks["memory"], language="text", wrap_lines=True)
@@ -1745,7 +2456,12 @@ elif step == 2:
 # STEP 3 — VIDEO PRODUCTION STUDIO
 # ==============================================================================
 elif step == 3:
-    st.subheader("Video Production Studio")
+    st.markdown(
+        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>VOICEOVER, BGM &amp; CAPTIONS · STEP 03</div>'
+        '<h2 class="omni-section-h2">Video Production Studio<span class="accent-dot">.</span></h2>'
+        '<div class="omni-section-sub">Enrich your sewn 16:9 Flow master and 9:16 Hook Short with locked Indian voiceover, seamless ducked BGM, and active captions.</div>',
+        unsafe_allow_html=True,
+    )
     a1_data = st.session_state.get("agent1_output")
     a2_data = st.session_state.get("agent2_output")
     pid = st.session_state.get("omni_project_id")
@@ -1919,11 +2635,17 @@ elif step == 3:
             else 0
         )
         approved_kf_indices: set = set()
+        placeholder_kf_indices: set = set()
         if proj_clips_dir.exists():
             for sc_chk in a2.scenes:
+                if sc_chk.asset_mode == "custom_upload" and bool((sc_chk.custom_asset_path or "").strip()):
+                    continue
                 kfp = proj_clips_dir / f"scene_{sc_chk.scene_index:03d}_keyframe.png"
                 if kfp.exists() and kfp.stat().st_size > 16384:
-                    approved_kf_indices.add(sc_chk.scene_index)
+                    if is_python_fallback_plate(kfp):
+                        placeholder_kf_indices.add(sc_chk.scene_index)
+                    else:
+                        approved_kf_indices.add(sc_chk.scene_index)
 
         # ------------------------------------------------------------------
         # 🛡️ HARD DAILY BUDGET THROTTLE BAR (Prevents Surprise Cloud Bills!)
@@ -2263,9 +2985,16 @@ elif step == 3:
                         time.sleep(2.0)
                         st.rerun()
 
+                if placeholder_kf_indices:
+                    bad_str = ", ".join(f"S{i:02d}" for i in sorted(placeholder_kf_indices))
+                    st.error(
+                        f"⚠️ **Placeholder/code-plate frames detected on {len(placeholder_kf_indices)} scene(s): `{bad_str}`.** "
+                        "Click **Generate Missing Preview Frames** above to replace them with real AI visuals before rendering!"
+                    )
+
                 # Visual 3-Column Frame Review Gallery (with per-frame Edit Prompt + Regenerate ~₹4 + I2V toggle!)
-                if approved_kf_indices:
-                    st.markdown(f"**🔍 Visual Inspection Gallery ({len(approved_kf_indices)}/{len(ai_scenes_s3)} frames ready):**")
+                if approved_kf_indices or placeholder_kf_indices:
+                    st.markdown(f"**🔍 Visual Inspection Gallery ({len(approved_kf_indices)}/{len(ai_scenes_s3)} real AI frames ready):**")
                     per_gallery_page = 9
                     g_pages = max(1, (len(ai_scenes_s3) + per_gallery_page - 1) // per_gallery_page)
                     gal_page = (
@@ -2289,7 +3018,9 @@ elif step == 3:
                                 kfp_g = proj_clips_dir / f"scene_{sc_g.scene_index:03d}_keyframe.png"
                                 with st.container(border=True):
                                     st.markdown(f"**Scene {sc_g.scene_index:02d}** · {sc_g.chapter_label[:26]}")
-                                    if kfp_g.exists() and kfp_g.stat().st_size > 16384:
+                                    if sc_g.scene_index in placeholder_kf_indices:
+                                        st.error("⚠️ Placeholder plate — needs AI retry")
+                                    elif kfp_g.exists() and kfp_g.stat().st_size > 16384:
                                         st.image(str(kfp_g), use_container_width=True)
                                     else:
                                         st.info("Not generated yet")
@@ -2343,11 +3074,18 @@ elif step == 3:
                         for s in ai_scenes_s3
                         if st.session_state.get(f"i2v_chk_{pid}_{s.scene_index}", False)
                     }
-                    frames_approved = st.checkbox(
-                        f"✅ I visually inspected the frames above (zero cameras, consistent face & natural anatomy) — approve & unlock Step 2 ({len(selected_i2v_ids)} I2V animated + {max(0, len(ai_scenes_s3) - len(selected_i2v_ids))} verified motion visuals)",
-                        value=st.session_state.get(f"i2v_approved_{pid}", False),
-                        key=f"i2v_approved_{pid}",
-                    )
+                    if missing_preview_cnt > 0:
+                        st.warning(
+                            f"🛡️ **{missing_preview_cnt} scene(s) still need genuine AI visuals** before Step 2 can unlock "
+                            "(no Python placeholder plates allowed in real renders)."
+                        )
+                        frames_approved = False
+                    else:
+                        frames_approved = st.checkbox(
+                            f"✅ I visually inspected all {len(ai_scenes_s3)} real AI frames above — approve & unlock Step 2 ({len(selected_i2v_ids)} I2V animated + {max(0, len(ai_scenes_s3) - len(selected_i2v_ids))} verified motion visuals)",
+                            value=st.session_state.get(f"i2v_approved_{pid}", False),
+                            key=f"i2v_approved_{pid}",
+                        )
                 else:
                     frames_approved = False
 
@@ -2648,7 +3386,12 @@ elif step == 3:
 # STEP 4 — PUBLISH TO YOUTUBE
 # ==============================================================================
 elif step == 4:
-    st.subheader("Publish to YouTube")
+    st.markdown(
+        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>PUBLISH EVERYWHERE · STEP 04</div>'
+        '<h2 class="omni-section-h2">Direct YouTube Publishing<span class="accent-dot">.</span></h2>'
+        '<div class="omni-section-sub">Upload your finished 16:9 master &amp; 9:16 Hook Short directly with SEO metadata, chapters, and high-CTR thumbnails.</div>',
+        unsafe_allow_html=True,
+    )
     a1_data = st.session_state.get("agent1_output")
     a3_data = st.session_state.get("agent3_output")
     pid = st.session_state.get("omni_project_id")

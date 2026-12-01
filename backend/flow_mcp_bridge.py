@@ -1,0 +1,1239 @@
+"""
+OMNI STUDIO — Local Google Flow MCP Bridge (`backend/flow_mcp_bridge.py`)
+=========================================================================
+Connects local OMNI STUDIO runs directly to a running `GTAI-1/flow-mcp`
+instance over its authenticated localhost JSON API (`http://127.0.0.1:8787`),
+automating the entire 4-Phase Google Flow pipeline:
+
+  Phase 1: Sync locked `@Characters` from `Agent1Output.character_bible`
+  Phase 2: Queue PG-13 sanitized 16:9 video scenes in strict order, polling
+           progress & attaching each finished `.mp4` directly to Step 2 scenes
+  Phase 3: Auto-sew completed 16:9 clips into `flow_sewn_master_16x9.mp4`
+           (via `flow-mcp /api/assemble` with local FFmpeg fallback) + optional
+           native 9:16 Hook Short clips (`flow_short_9x16_01..02.mp4`)
+  Phase 4: Optional 16:9 + 9:16 Thumbnails (`flow_thumb_16x9.png`,
+           `flow_thumb_9x16.png`) via Nano Banana
+
+Cloud-safe by design: on Streamlit Community Cloud / headless Docker where no
+local `flow-mcp` process exists, `probe_flow_mcp()` returns cleanly in <1.5s
+with zero errors and zero extra dependencies.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import requests
+
+from backend.config import (
+    _clean_flow_ambient_sound_cue,
+    _scrub_camera_gear_and_anachronisms,
+    build_cinematic_video_prompt,
+    detect_scene_characters,
+    format_flow_agent_memory_block,
+    get_niche_profile,
+    parse_characters_from_bible,
+    sanitize_policy_safe_visual_text,
+    sanitize_slug,
+)
+from backend.schemas import Agent1Output, Agent2Output
+
+logger = logging.getLogger("omni_studio.flow_mcp")
+
+DEFAULT_FLOW_MCP_PORT = int(os.getenv("FLOW_MCP_PORT", "8787") or "8787")
+DEFAULT_FLOW_MCP_URL = (
+    os.getenv("FLOW_MCP_URL", f"http://127.0.0.1:{DEFAULT_FLOW_MCP_PORT}").strip().rstrip("/")
+)
+
+
+def default_flow_mcp_home() -> Path:
+    env_home = (os.getenv("FLOW_MCP_HOME") or "").strip()
+    return Path(env_home).expanduser() if env_home else (Path.home() / ".flow-mcp")
+
+
+def default_flow_mcp_token_path() -> Path:
+    return default_flow_mcp_home() / "token"
+
+
+class FlowMCPError(RuntimeError):
+    """Raised when a local flow-mcp HTTP call fails or returns an API error."""
+
+
+class FlowMCPClient:
+    """Thin HTTP client for `GTAI-1/flow-mcp`'s localhost JSON API (`src/server.ts`)."""
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_FLOW_MCP_URL,
+        token_path: Optional[Path] = None,
+        token_override: Optional[str] = None,
+    ) -> None:
+        self.base_url = (base_url or DEFAULT_FLOW_MCP_URL).strip().rstrip("/")
+        self.token_path = Path(token_path) if token_path else default_flow_mcp_token_path()
+        self.token_override = (token_override or "").strip() or None
+
+    def read_token(self) -> str:
+        if self.token_override:
+            return self.token_override
+        if not self.token_path.exists():
+            raise FlowMCPError(
+                f"flow-mcp token file not found at {self.token_path}. "
+                "Start `flow-mcp` (e.g. `npm run studio` or via Antigravity MCP) first."
+            )
+        token = self.token_path.read_text(encoding="utf-8").strip()
+        if not token:
+            raise FlowMCPError(f"flow-mcp token file at {self.token_path} is empty.")
+        return token
+
+    def health(self, timeout: float = 1.5) -> bool:
+        try:
+            resp = requests.get(f"{self.base_url}/api/health", timeout=timeout)
+            if resp.status_code != 200:
+                return False
+            data = resp.json()
+            return isinstance(data, dict) and data.get("name") == "flow-mcp"
+        except Exception:
+            return False
+
+    def call(
+        self,
+        method: str,
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        timeout: float = 180.0,
+    ) -> Any:
+        token = self.read_token()
+        url = f"{self.base_url}/api/{method}"
+        try:
+            resp = requests.post(
+                url,
+                headers={
+                    "content-type": "application/json",
+                    "x-flow-token": token,
+                },
+                json=payload if payload is not None else {},
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            raise FlowMCPError(f"Could not reach flow-mcp at {url}: {exc}") from exc
+
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise FlowMCPError(
+                f"flow-mcp `/api/{method}` returned non-JSON HTTP {resp.status_code}: {resp.text[:200]}"
+            ) from exc
+
+        if not resp.ok:
+            msg = data.get("error") if isinstance(data, dict) else str(data)
+            raise FlowMCPError(msg or f"flow-mcp `/api/{method}` failed with HTTP {resp.status_code}")
+        return data
+
+    # --- Typed wrappers matching `GTAI-1/flow-mcp/src/core.ts` shapes ---
+
+    def status(self, detailed: bool = True) -> Dict[str, Any]:
+        return self.call("status", {"detailed": bool(detailed)}, timeout=45.0)
+
+    def new_project(self, title: Optional[str] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {}
+        if title:
+            body["title"] = title[:80]
+        return self.call("new_project", body, timeout=90.0)
+
+    def characters(self) -> List[Dict[str, Any]]:
+        out = self.call("characters", {}, timeout=60.0)
+        return out if isinstance(out, list) else []
+
+    def character(
+        self,
+        *,
+        name: str,
+        describe: str,
+        aspect_ratio: str = "16:9",
+        personality: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "name": name[:60],
+            "describe": describe[:1200],
+            "aspect_ratio": aspect_ratio,
+        }
+        if personality:
+            body["personality"] = personality[:500]
+        return self.call("character", body, timeout=240.0)
+
+    def generate(
+        self,
+        *,
+        project: str,
+        scenes: List[Dict[str, Any]],
+        concurrency: int = 1,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {"project": project, "scenes": scenes}
+        c = max(1, min(4, int(concurrency)))
+        if c > 1:
+            payload["concurrency"] = c
+        return self.call("generate", payload, timeout=60.0)
+
+    def agent_memory(self, *, title: str, description: str) -> Dict[str, Any]:
+        return self.call(
+            "agent_memory",
+            {"title": title[:80], "description": description[:4000]},
+            timeout=90.0,
+        )
+
+    def agent_videos(
+        self,
+        *,
+        project: str,
+        scenes: List[str],
+        scene_numbers: Optional[List[int]] = None,
+        batch_size: int = 6,
+        aspect_ratio: str = "16:9",
+        model: Optional[str] = None,
+        duration: int = 8,
+        download_quality: str = "original",
+        memory: Optional[Dict[str, str]] = None,
+        references: Optional[List[Dict[str, str]]] = None,
+        scene_references: Optional[List[List[str]]] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "project": project,
+            "scenes": list(scenes),
+            "batch_size": max(1, min(8, int(batch_size))),
+            "aspect_ratio": aspect_ratio,
+            "duration": max(3, min(15, int(duration))),
+        }
+        if scene_numbers:
+            payload["scene_numbers"] = [int(n) for n in scene_numbers]
+        if model and model.strip():
+            payload["model"] = model.strip()
+        if download_quality in ("original", "upscaled"):
+            payload["download_quality"] = download_quality
+        if memory and memory.get("description"):
+            payload["memory"] = {
+                "title": str(memory.get("title") or "OMNI STUDIO Project Rules")[:80],
+                "description": str(memory["description"])[:4000],
+            }
+        if references:
+            payload["references"] = references
+        if scene_references is not None:
+            payload["scene_references"] = scene_references
+        return self.call("agent_videos", payload, timeout=60.0)
+
+    def wait(
+        self,
+        *,
+        job_ids: Optional[List[str]] = None,
+        timeout_seconds: int = 30,
+    ) -> Dict[str, Any]:
+        clamped = max(5, min(120, int(timeout_seconds)))
+        body: Dict[str, Any] = {"timeout_seconds": clamped}
+        if job_ids is not None:
+            body["job_ids"] = list(job_ids)
+        return self.call("wait", body, timeout=float(clamped + 30))
+
+    def cancel(self, job_id: str) -> Dict[str, Any]:
+        return self.call("cancel", {"job_id": job_id}, timeout=30.0)
+
+    def retry(self, job_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {}
+        if job_ids is not None:
+            body["job_ids"] = list(job_ids)
+        return self.call("retry", body, timeout=30.0)
+
+    def assemble(
+        self,
+        *,
+        project: str,
+        clips: Optional[List[str]] = None,
+        output_name: str = "final_flow_video_16x9",
+        clip_volume: float = 1.0,
+        remove_watermark: bool = False,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "project": project,
+            "output_name": output_name,
+            "clip_volume": float(max(0.0, min(1.0, clip_volume))),
+            "hold_last_frame": False,
+        }
+        if clips:
+            body["clips"] = [str(Path(c).resolve()) for c in clips]
+        if remove_watermark:
+            body["remove_watermark"] = True
+        return self.call("assemble", body, timeout=600.0)
+
+    def outputs(self) -> Dict[str, Any]:
+        return self.call("outputs", {}, timeout=30.0)
+
+
+def probe_flow_mcp(
+    base_url: str = DEFAULT_FLOW_MCP_URL,
+    *,
+    fetch_status: bool = False,
+    token_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Fast, non-throwing status probe for Streamlit UI.
+    Safe to call on Streamlit Community Cloud (returns reachable=False quickly).
+    """
+    client = FlowMCPClient(base_url=base_url, token_path=token_path)
+    info: Dict[str, Any] = {
+        "url": client.base_url,
+        "reachable": False,
+        "token_present": client.token_path.exists(),
+        "signed_in": False,
+        "project_open": False,
+        "credits": None,
+        "plan": None,
+        "active_jobs": 0,
+        "pacing": None,
+        "error": "",
+        "raw_status": None,
+    }
+    if not client.health(timeout=1.5):
+        return info
+    info["reachable"] = True
+    if not info["token_present"]:
+        info["error"] = f"Server responded at {client.base_url}, but token file {client.token_path} is missing."
+        return info
+    if not fetch_status:
+        return info
+    try:
+        st = client.status(detailed=True)
+        info["raw_status"] = st
+        flow = st.get("flow") if isinstance(st, dict) else {}
+        if isinstance(flow, dict):
+            info["signed_in"] = bool(flow.get("signed_in") or flow.get("signedIn") or flow.get("logged_in"))
+            info["project_open"] = bool(
+                flow.get("inProject")
+                or flow.get("project_open")
+                or flow.get("projectOpen")
+                or flow.get("project")
+                or flow.get("project_title")
+            )
+            info["credits"] = flow.get("credits") if flow.get("credits") is not None else flow.get("credits_left")
+            info["plan"] = flow.get("plan")
+            if flow.get("hint") and not info["error"]:
+                info["hint"] = str(flow["hint"])
+        jobs = st.get("jobs") if isinstance(st, dict) else []
+        if isinstance(jobs, list):
+            info["active_jobs"] = sum(
+                1 for j in jobs if isinstance(j, dict) and j.get("status") in ("queued", "running")
+            )
+        info["pacing"] = st.get("pacing") if isinstance(st, dict) else None
+    except Exception as exc:
+        info["error"] = str(exc)
+    return info
+
+
+# ==============================================================================
+# SCENE / SHORT / THUMBNAIL PAYLOAD BUILDERS (reusing OmniCreator PG-13 rules)
+# ==============================================================================
+def _build_clean_scene_prompt(
+    sc: Any,
+    *,
+    fallback_idx: int,
+    niche: str,
+    cinema_preset: Optional[str],
+    duration_sec: int,
+    aspect_label: str = "16:9 widescreen",
+) -> str:
+    s_idx = sc.scene_index if hasattr(sc, "scene_index") else sc.get("scene_index", fallback_idx)
+    raw_vp = sc.visual_prompt_veo_omni if hasattr(sc, "visual_prompt_veo_omni") else sc.get("visual_prompt_veo_omni", "")
+    cam_c = sc.camera_and_lighting_cue if hasattr(sc, "camera_and_lighting_cue") else sc.get("camera_and_lighting_cue", "")
+    sfx_c = sc.sfx_cue if hasattr(sc, "sfx_cue") else sc.get("sfx_cue", "")
+
+    full_clean = build_cinematic_video_prompt(
+        raw_vp,
+        niche=niche,
+        cinema_preset=cinema_preset,
+        camera_cue=cam_c,
+        sfx_cue=sfx_c,
+        duration_sec=float(duration_sec),
+        scene_index=int(s_idx),
+    )
+    visual_core = full_clean.split("Sound design:")[0].strip()
+    visual_core = re.sub(r",?\s*no\s+dialogue", "", visual_core, flags=re.IGNORECASE).strip()
+    ambient_cue = _clean_flow_ambient_sound_cue(sfx_c)
+    return (
+        f"{visual_core} "
+        f"Ambient sound: {ambient_cue}, subtle natural environmental ambience only (no music, no narration). "
+        f"Execution: Single unbroken continuous {int(duration_sec)}-second {aspect_label} theatrical shot with "
+        f"lived-in natural micro-motion. "
+        "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, no video or film camera, "
+        "no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+    )
+
+
+def build_flow_mcp_scene_payloads(
+    *,
+    agent1: Agent1Output,
+    agent2: Agent2Output,
+    cinema_preset: Optional[str] = None,
+    video_model: str = "Veo 3.1 - Lite",
+    duration_sec: int = 8,
+    resolution: str = "360p",
+    max_credits: int = 10,
+    download_quality: str = "original",
+    chain_previous: bool = False,
+    scene_indices: Optional[Sequence[int]] = None,
+    available_character_names: Optional[Sequence[str]] = None,
+) -> Tuple[List[int], List[Dict[str, Any]]]:
+    """
+    Converts OmniCreator scenes into schema-valid `flow-mcp` `/api/generate` scene objects.
+    Returns `(selected_scene_indices, scene_payloads)` in exact 1-to-1 order.
+    """
+    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    avail_lookup = {
+        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
+    }
+    wanted_set = set(int(i) for i in scene_indices) if scene_indices is not None else None
+    is_omni = "omni" in (video_model or "").lower()
+    clamped_dur = max(3, min(15, int(duration_sec))) if is_omni else 8
+
+    out_indices: List[int] = []
+    out_scenes: List[Dict[str, Any]] = []
+
+    for offset, sc in enumerate(agent2.scenes):
+        s_idx = int(sc.scene_index)
+        if wanted_set is not None and s_idx not in wanted_set:
+            continue
+
+        prompt_text = _build_clean_scene_prompt(
+            sc,
+            fallback_idx=offset + 1,
+            niche=agent2.niche,
+            cinema_preset=cinema_preset,
+            duration_sec=clamped_dur,
+            aspect_label="16:9 widescreen",
+        )
+        scene_chars = detect_scene_characters(
+            sc.visual_prompt_veo_omni,
+            chars,
+            features_main_character=bool(sc.features_main_character),
+        )
+        refs: List[str] = []
+        for ch in scene_chars[:3]:
+            exact_name = avail_lookup.get(ch["name"].strip().lower())
+            if exact_name:
+                refs.append(f"asset:{exact_name}")
+
+        item: Dict[str, Any] = {
+            "prompt": prompt_text,
+            "type": "video",
+            "aspect_ratio": "16:9",
+            "max_credits": max(0, int(max_credits)),
+            "variants": 1,
+            "retries": 1,
+            "on_screen_text": False,
+        }
+        if video_model and video_model.strip():
+            item["model"] = video_model.strip()
+        if is_omni:
+            item["duration"] = clamped_dur
+            if resolution in ("360p", "720p"):
+                item["resolution"] = resolution
+        if download_quality in ("original", "upscaled"):
+            item["download_quality"] = download_quality
+
+        # Flow's composer accepts reference_images OR chain_previous/first_frame, never both.
+        if refs:
+            item["reference_images"] = refs
+        elif chain_previous and len(out_scenes) > 0:
+            item["chain_previous"] = True
+
+        out_indices.append(s_idx)
+        out_scenes.append(item)
+
+    return out_indices, out_scenes
+
+
+def build_flow_mcp_short_payloads(
+    *,
+    agent1: Agent1Output,
+    agent2: Agent2Output,
+    cinema_preset: Optional[str] = None,
+    video_model: str = "Veo 3.1 - Lite",
+    resolution: str = "360p",
+    max_credits: int = 10,
+    download_quality: str = "original",
+    available_character_names: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Builds 2 native 9:16 vertical Hook Short video scenes (8s each) matching Step 2 Tab 5."""
+    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    avail_lookup = {
+        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
+    }
+    is_omni = "omni" in (video_model or "").lower()
+
+    picks = list(agent2.scenes[:2])
+    if not picks:
+        return []
+    if len(agent2.scenes) >= 5:
+        climax_idx = min(len(agent2.scenes) - 2, max(2, int(len(agent2.scenes) * 0.72)))
+        picks = [agent2.scenes[0], agent2.scenes[climax_idx]]
+
+    payloads: List[Dict[str, Any]] = []
+    for idx, sc in enumerate(picks, start=1):
+        prompt_text = _build_clean_scene_prompt(
+            sc,
+            fallback_idx=idx,
+            niche=agent2.niche,
+            cinema_preset=cinema_preset,
+            duration_sec=8,
+            aspect_label="9:16 vertical portrait centered in the middle third",
+        )
+        scene_chars = detect_scene_characters(
+            sc.visual_prompt_veo_omni,
+            chars,
+            features_main_character=bool(sc.features_main_character),
+        )
+        refs: List[str] = []
+        for ch in scene_chars[:3]:
+            exact_name = avail_lookup.get(ch["name"].strip().lower())
+            if exact_name:
+                refs.append(f"asset:{exact_name}")
+
+        item: Dict[str, Any] = {
+            "prompt": prompt_text,
+            "type": "video",
+            "aspect_ratio": "9:16",
+            "max_credits": max(0, int(max_credits)),
+            "variants": 1,
+            "retries": 1,
+            "on_screen_text": False,
+        }
+        if video_model and video_model.strip():
+            item["model"] = video_model.strip()
+        if is_omni:
+            item["duration"] = 8
+            if resolution in ("360p", "720p"):
+                item["resolution"] = resolution
+        if download_quality in ("original", "upscaled"):
+            item["download_quality"] = download_quality
+        if refs:
+            item["reference_images"] = refs
+        payloads.append(item)
+    return payloads
+
+
+def build_flow_mcp_thumbnail_payloads(
+    *,
+    agent1: Agent1Output,
+    image_model: str = "Nano Banana Pro",
+    download_quality: str = "original",
+    available_character_names: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Builds 2 thumbnail image payloads: [16:9 Long Video, 9:16 YouTube Shorts]."""
+    prof = get_niche_profile(agent1.niche)
+    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    avail_lookup = {
+        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
+    }
+    refs = [
+        f"asset:{avail_lookup[c['name'].strip().lower()]}"
+        for c in chars[:3]
+        if c["name"].strip().lower() in avail_lookup
+    ]
+    safe_concept = sanitize_policy_safe_visual_text(
+        _scrub_camera_gear_and_anachronisms(
+            agent1.thumbnail_graphic_concept or f"Dramatic epic cinematic key art representing {agent1.topic}"
+        )
+    )
+    headline = (agent1.thumbnail_hook_headline or "").strip()
+    badge = (agent1.thumbnail_badge_label or prof.get("badge_prefix", "")).strip()
+
+    hl_16 = (
+        f'Bold ultra-legible high-CTR headline text "{headline}" in saffron-gold and crisp white letters '
+        f"with thick dark outline in the opposite visual third (100% inside safe margins)"
+        + (f', with a compact corner badge reading "{badge}".' if badge else ".")
+        if headline
+        else "Dramatic composition with generous negative space on one side for bold YouTube title text."
+    )
+    hl_9 = (
+        f'Bold centered high-CTR headline text "{headline}" in bright golden-white with thick dark outline '
+        f"in the upper-middle safe zone (keep bottom 25% visually uncluttered for YouTube Shorts UI)."
+        if headline
+        else "Keep top and bottom 20% clean so YouTube Shorts UI never covers faces."
+    )
+
+    p16 = (
+        f"High-CTR theatrical movie-poster YouTube thumbnail (16:9 landscape). Visual scene: {safe_concept}. "
+        f"Visual style: {prof['visual_style']}. Dramatic high-contrast volumetric backlighting, glowing embers, "
+        f"razor-sharp subject separation, PG-13 theatrical cinema, zero cameras, zero watermarks. {hl_16}"
+    )
+    p9 = (
+        f"Full-bleed high-CTR vertical YouTube Shorts cover (9:16 portrait) matching epic theatrical cinema lighting. "
+        f"Visual scene: {safe_concept}. Main subject powerfully framed in the center with radiant rim light. "
+        f"PG-13 theatrical cinema, zero cameras, zero watermarks. {hl_9}"
+    )
+
+    items: List[Dict[str, Any]] = []
+    for aspect, prompt in (("16:9", p16), ("9:16", p9)):
+        entry: Dict[str, Any] = {
+            "prompt": prompt,
+            "type": "image",
+            "aspect_ratio": aspect,
+            "max_credits": 25,
+            "variants": 1,
+            "retries": 1,
+        }
+        if image_model and image_model.strip():
+            entry["model"] = image_model.strip()
+        if download_quality in ("original", "upscaled"):
+            entry["download_quality"] = download_quality
+        if refs:
+            entry["reference_images"] = list(refs)
+        items.append(entry)
+    return items
+
+
+# ==============================================================================
+# LOCAL FFMPEG SEWING FALLBACK (if flow-mcp host lacks system ffmpeg on PATH)
+# ==============================================================================
+def _resolve_ffmpeg_exe() -> Optional[str]:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def _stitch_clips_with_local_ffmpeg(clip_paths: Sequence[Path], out_path: Path) -> Path:
+    ffmpeg = _resolve_ffmpeg_exe()
+    if not ffmpeg:
+        raise FlowMCPError("Neither flow-mcp assemble nor local FFmpeg is available to sew clips.")
+    valid = [Path(p).resolve() for p in clip_paths if Path(p).exists() and Path(p).stat().st_size > 16384]
+    if not valid:
+        raise FlowMCPError("No valid video clips available to sew.")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
+        for p in valid:
+            escaped = str(p).replace("'", "'\\''")
+            tf.write(f"file '{escaped}'\n")
+        list_file = Path(tf.name)
+
+    try:
+        # Fast stream-copy concat first (instant when Flow outputs share codec/res/fps)
+        cmd_copy = [
+            ffmpeg,
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(list_file),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ]
+        res = subprocess.run(cmd_copy, capture_output=True, text=True, timeout=300)
+        if res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 16384:
+            return out_path
+
+        # Fallback re-encode concat if streams differed
+        cmd_enc = [
+            ffmpeg,
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(list_file),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "19",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ]
+        res2 = subprocess.run(cmd_enc, capture_output=True, text=True, timeout=600)
+        if res2.returncode != 0 or not out_path.exists() or out_path.stat().st_size <= 16384:
+            raise FlowMCPError(f"Local FFmpeg stitch failed: {(res2.stderr or res.stderr)[-300:]}")
+        return out_path
+    finally:
+        list_file.unlink(missing_ok=True)
+
+
+def _save_image_as_png(src_path: Path, dst_png: Path) -> Path:
+    dst_png.parent.mkdir(parents=True, exist_ok=True)
+    if src_path.suffix.lower() == ".png":
+        shutil.copy2(src_path, dst_png)
+        return dst_png
+    try:
+        from PIL import Image
+
+        with Image.open(src_path) as im:
+            im.convert("RGB").save(dst_png, format="PNG")
+        return dst_png
+    except Exception:
+        shutil.copy2(src_path, dst_png)
+        return dst_png
+
+
+def _poll_jobs_until_done(
+    client: FlowMCPClient,
+    job_ids: List[str],
+    *,
+    on_job_done: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+    poll_timeout_s: int = 30,
+    max_wait_s: int = 7200,
+) -> List[Dict[str, Any]]:
+    """Polls `/api/wait` in short increments so live progress & incremental file saves update continuously."""
+    if not job_ids:
+        return []
+    seen_done: set[str] = set()
+    latest_by_id: Dict[str, Dict[str, Any]] = {}
+    started = time.monotonic()
+
+    while True:
+        res = client.wait(job_ids=job_ids, timeout_seconds=poll_timeout_s)
+        jobs = res.get("jobs") if isinstance(res, dict) else []
+        pacing = (res.get("pacing") or "") if isinstance(res, dict) else ""
+
+        done_cnt = 0
+        failed_cnt = 0
+        running_desc = ""
+        for j in jobs:
+            if not isinstance(j, dict) or not j.get("id"):
+                continue
+            jid = str(j["id"])
+            latest_by_id[jid] = j
+            st = j.get("status")
+            if st == "done":
+                done_cnt += 1
+                if jid not in seen_done:
+                    seen_done.add(jid)
+                    if on_job_done:
+                        on_job_done(j)
+            elif st in ("failed", "cancelled", "skipped"):
+                failed_cnt += 1
+            elif st == "running":
+                running_desc = j.get("progress") or j.get("scene") or "generating..."
+
+        completed_total = done_cnt + failed_cnt
+        if on_progress:
+            extra = f" · {pacing}" if pacing else (f" · {running_desc}" if running_desc else "")
+            on_progress(
+                completed_total,
+                len(job_ids),
+                f"{done_cnt}/{len(job_ids)} done" + (f", {failed_cnt} failed" if failed_cnt else "") + extra,
+            )
+
+        if bool(res.get("finished")) or completed_total >= len(job_ids):
+            break
+        if (time.monotonic() - started) > max_wait_s:
+            raise FlowMCPError(
+                f"Timed out waiting for flow-mcp jobs after {max_wait_s}s ({done_cnt}/{len(job_ids)} finished)."
+            )
+
+    return [latest_by_id[jid] for jid in job_ids if jid in latest_by_id]
+
+
+# ==============================================================================
+# END-TO-END BACKGROUND ORCHESTRATOR (wired to worker.py + storage/db.py)
+# ==============================================================================
+def run_flow_mcp_pipeline(
+    *,
+    project_id: str,
+    task_key: str,
+    agent1: Agent1Output,
+    agent2: Agent2Output,
+    custom_dir: Path,
+    cinema_preset: Optional[str] = None,
+    db: Any = None,
+    client: Optional[FlowMCPClient] = None,
+    create_new_flow_project: bool = False,
+    sync_characters: bool = True,
+    generate_scenes: bool = True,
+    skip_attached_scenes: bool = True,
+    scene_start: int = 1,
+    scene_end: Optional[int] = None,
+    auto_sew_16x9: bool = True,
+    generate_short_9x16: bool = False,
+    generate_thumbnails: bool = False,
+    video_model: str = "Veo 3.1 - Lite",
+    image_model: str = "Nano Banana Pro",
+    duration_sec: int = 8,
+    resolution: str = "360p",
+    download_quality: str = "original",
+    max_credits_per_clip: int = 10,
+    concurrency: int = 3,
+    generation_mode: str = "agent_bulk_6",
+    batch_size: int = 6,
+    sync_memory: bool = True,
+    audio_lock_mode: str = "foley_only",
+    custom_audio_lock: str = "",
+    chain_previous: bool = False,
+    remove_watermark: bool = False,
+) -> Dict[str, Any]:
+    """
+    Runs Phases 1–4 via local `GTAI-1/flow-mcp`, incrementally attaching every finished
+    scene clip into `agent2_data` (persisted to SQLite) and placing sewn master video,
+    9:16 Hook Shorts, and 16:9/9:16 thumbnails straight into Step 3's `custom_assets/`.
+    """
+    custom_dir = Path(custom_dir)
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    mcp = client or FlowMCPClient()
+    flow_proj_slug = f"{sanitize_slug(agent2.topic)[:36]}_{project_id[:8]}"
+
+    def _report(pct: int, msg: str) -> None:
+        logger.info("[FlowMCP %s] %d%% — %s", project_id[:8], pct, msg)
+        if db is not None:
+            try:
+                db.upsert_job(
+                    job_id=task_key,
+                    project_id=project_id,
+                    job_type="flow_mcp_batch",
+                    label=f"Flow MCP: {agent2.topic[:28]}",
+                    scene_index=0,
+                    status="running",
+                    progress_pct=max(1, min(99, int(pct))),
+                    message=msg,
+                )
+            except Exception:
+                pass
+
+    _report(2, "Connecting to local flow-mcp server...")
+    if not mcp.health(timeout=2.5):
+        raise FlowMCPError(
+            f"Local flow-mcp server is not reachable at {mcp.base_url}. "
+            "Start it via Antigravity MCP or `cd ~/flow-mcp && npm run studio`."
+        )
+
+    st = mcp.status(detailed=True)
+    flow_state = st.get("flow") if isinstance(st, dict) else {}
+    if isinstance(flow_state, dict) and (flow_state.get("signed_in") is False or flow_state.get("signedIn") is False):
+        raise FlowMCPError(
+            "Google Flow is not signed in. Run `cd ~/flow-mcp && npm run login`, sign in to Google Flow, and retry."
+        )
+
+    summary: Dict[str, Any] = {
+        "flow_project": flow_proj_slug,
+        "generation_mode": generation_mode,
+        "memory_synced": False,
+        "characters_created": [],
+        "characters_existing": [],
+        "scenes_attached": [],
+        "scenes_failed": [],
+        "sewn_master_path": "",
+        "short_paths": [],
+        "thumb_16x9_path": "",
+        "thumb_9x16_path": "",
+        "total_credits_used": 0,
+    }
+
+    if create_new_flow_project:
+        _report(5, f"Creating fresh Flow project '{agent2.topic[:40]}'...")
+        mcp.new_project(title=agent2.topic[:60])
+
+    # ------------------------------------------------------------------
+    # PHASE 1: Sync Characters from `character_bible`
+    # ------------------------------------------------------------------
+    existing_char_names: List[str] = []
+    parsed_chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    if sync_characters and parsed_chars:
+        _report(8, "Checking existing characters in Google Flow...")
+        try:
+            existing_list = mcp.characters()
+            existing_char_names = [
+                str(c.get("name", "")).strip() for c in existing_list if isinstance(c, dict) and c.get("name")
+            ]
+        except Exception as exc:
+            logger.warning("Could not list existing Flow characters: %s", exc)
+
+        existing_low = {n.lower() for n in existing_char_names}
+        summary["characters_existing"] = list(existing_char_names)
+
+        for c_i, ch in enumerate(parsed_chars, start=1):
+            c_name = ch["name"].strip()
+            if c_name.lower() in existing_low:
+                continue
+            _report(
+                8 + int((c_i / max(1, len(parsed_chars))) * 7),
+                f"Phase 1: Creating locked character '{c_name}' in Google Flow...",
+            )
+            try:
+                mcp.character(
+                    name=c_name,
+                    describe=ch["portrait_prompt"][:1200],
+                    aspect_ratio="16:9",
+                )
+                existing_char_names.append(c_name)
+                existing_low.add(c_name.lower())
+                summary["characters_created"].append(c_name)
+            except Exception as exc:
+                logger.warning("Character creation failed for '%s': %s", c_name, exc)
+
+    # ------------------------------------------------------------------
+    # PHASE 2: Bulk Queue & Poll 16:9 Video Scenes
+    # ------------------------------------------------------------------
+    upd_a2 = agent2.model_dump()
+    scenes_by_idx = {int(s["scene_index"]): idx for idx, s in enumerate(upd_a2["scenes"])}
+
+    if generate_scenes:
+        end_s = int(scene_end) if scene_end is not None else len(agent2.scenes)
+        target_indices: List[int] = []
+        for sc in agent2.scenes:
+            s_idx = int(sc.scene_index)
+            if s_idx < int(scene_start) or s_idx > end_s:
+                continue
+            has_local_clip = (
+                sc.asset_mode == "custom_upload"
+                and bool((sc.custom_asset_path or "").strip())
+                and Path(str(sc.custom_asset_path)).exists()
+                and Path(str(sc.custom_asset_path)).stat().st_size > 16384
+            )
+            if skip_attached_scenes and has_local_clip:
+                continue
+            target_indices.append(s_idx)
+
+        if target_indices:
+            sel_indices, scene_payloads = build_flow_mcp_scene_payloads(
+                agent1=agent1,
+                agent2=agent2,
+                cinema_preset=cinema_preset,
+                video_model=video_model,
+                duration_sec=duration_sec,
+                resolution=resolution,
+                max_credits=max_credits_per_clip,
+                download_quality=download_quality,
+                chain_previous=chain_previous,
+                scene_indices=target_indices,
+                available_character_names=existing_char_names,
+            )
+
+            # Optional Project Memory Sync (Visuals + Locked Characters + Consistent Soundscape/Foley Lock)
+            memory_text = format_flow_agent_memory_block(
+                topic=agent2.topic,
+                niche=agent2.niche,
+                character_bible=agent1.character_bible,
+                cinema_preset=cinema_preset,
+                character_anchor_prompt=agent1.character_anchor_prompt,
+                audio_lock_mode=audio_lock_mode,
+                custom_audio_lock=custom_audio_lock,
+                bgm_style_reference=agent1.bgm_style_reference,
+            )
+            memory_title = f"OMNI STUDIO — {agent2.topic[:48]}"
+
+            if generation_mode == "agent_bulk_6" and not chain_previous:
+                if sync_memory:
+                    _report(15, "Syncing Project Memory (Visual Style + Characters + Soundscape Lock) to Google Flow...")
+                    try:
+                        mem_res = mcp.agent_memory(title=memory_title, description=memory_text)
+                        summary["memory_synced"] = bool(isinstance(mem_res, dict) and mem_res.get("updated", True))
+                    except Exception as mem_exc:
+                        logger.warning("Flow Agent Memory sync skipped: %s", mem_exc)
+
+                chunk_sz = max(1, min(8, int(batch_size)))
+                avail_lookup = {
+                    n.strip().lower(): n.strip() for n in existing_char_names if str(n).strip()
+                }
+                char_refs: List[Dict[str, str]] = []
+                for ch in parsed_chars[:6]:
+                    exact_n = avail_lookup.get(ch["name"].strip().lower())
+                    if exact_n:
+                        char_refs.append({"image": f"asset:{exact_n}", "name": exact_n})
+
+                total_target = len(sel_indices)
+                processed_so_far = 0
+                num_chunks = max(1, (total_target + chunk_sz - 1) // chunk_sz)
+
+                for c_idx in range(num_chunks):
+                    c_start = c_idx * chunk_sz
+                    c_end = min(total_target, c_start + chunk_sz)
+                    chunk_nums = sel_indices[c_start:c_end]
+                    chunk_objs = scene_payloads[c_start:c_end]
+                    chunk_prompts = [p["prompt"] for p in chunk_objs]
+                    chunk_scene_refs: List[List[str]] = []
+                    for p_obj in chunk_objs:
+                        r_names = [
+                            r.split("asset:", 1)[1].strip()
+                            for r in (p_obj.get("reference_images") or [])
+                            if isinstance(r, str) and r.startswith("asset:")
+                        ]
+                        chunk_scene_refs.append(r_names)
+
+                    _report(
+                        18 + int((processed_so_far / max(1, total_target)) * 56),
+                        f"Phase 2 (Flow Agent Bulk Batch {c_idx + 1}/{num_chunks}): Scenes {chunk_nums[0]:02d}–{chunk_nums[-1]:02d} ({len(chunk_nums)} clips at once)...",
+                    )
+                    av_res = mcp.agent_videos(
+                        project=flow_proj_slug,
+                        scenes=chunk_prompts,
+                        scene_numbers=chunk_nums,
+                        batch_size=len(chunk_prompts),
+                        aspect_ratio="16:9",
+                        model=video_model,
+                        duration=duration_sec,
+                        download_quality=download_quality,
+                        references=char_refs if char_refs else None,
+                        scene_references=chunk_scene_refs if char_refs else None,
+                    )
+                    av_jobs = av_res.get("jobs") if isinstance(av_res, dict) else []
+                    av_ids = [str(j.get("id", "")) for j in av_jobs if j.get("id")]
+
+                    def _on_bulk_done(job: Dict[str, Any]) -> None:
+                        files = [Path(f) for f in (job.get("files") or []) if f]
+                        attached_in_chunk: set[int] = set()
+                        for fpath in files:
+                            if not fpath.exists() or fpath.suffix.lower() not in (".mp4", ".mov", ".webm"):
+                                continue
+                            m_sc = re.search(r"scene[-_]?(\d{1,3})", fpath.stem, flags=re.IGNORECASE)
+                            if not m_sc:
+                                continue
+                            s_num = int(m_sc.group(1))
+                            if s_num not in scenes_by_idx:
+                                continue
+                            dest = custom_dir / f"scene_{s_num:03d}_flow{fpath.suffix.lower()}"
+                            shutil.copy2(fpath, dest)
+                            list_pos = scenes_by_idx[s_num]
+                            upd_a2["scenes"][list_pos]["custom_asset_path"] = str(dest)
+                            upd_a2["scenes"][list_pos]["asset_mode"] = "custom_upload"
+                            attached_in_chunk.add(s_num)
+                            if s_num not in summary["scenes_attached"]:
+                                summary["scenes_attached"].append(s_num)
+                        if attached_in_chunk and db is not None:
+                            try:
+                                db.update_project_stage(project_id, agent2_data=upd_a2)
+                            except Exception as db_exc:
+                                logger.warning("Failed to persist bulk Flow scenes: %s", db_exc)
+                        if isinstance(job.get("credits"), (int, float)):
+                            summary["total_credits_used"] += int(job["credits"])
+
+                    def _on_bulk_progress(_d: int, _t: int, detail: str) -> None:
+                        pct = 18 + int((processed_so_far / max(1, total_target)) * 56)
+                        _report(pct, f"Phase 2 (Batch {c_idx + 1}/{num_chunks} · S{chunk_nums[0]:02d}–S{chunk_nums[-1]:02d}): {detail}")
+
+                    fin_av = _poll_jobs_until_done(
+                        mcp,
+                        av_ids,
+                        on_job_done=_on_bulk_done,
+                        on_progress=_on_bulk_progress,
+                    )
+                    for fj in fin_av:
+                        for miss_n in (fj.get("failed_scenes") or []):
+                            summary["scenes_failed"].append(
+                                {"scene_index": int(miss_n), "status": "missing", "error": fj.get("note") or fj.get("error") or "Dropped by Flow Agent"}
+                            )
+                        if fj.get("status") != "done" and not fj.get("failed_scenes"):
+                            for cn in chunk_nums:
+                                if cn not in summary["scenes_attached"]:
+                                    summary["scenes_failed"].append(
+                                        {"scene_index": int(cn), "status": fj.get("status"), "error": fj.get("error") or ""}
+                                    )
+                    processed_so_far += len(chunk_nums)
+            else:
+                eff_conc = 1 if chain_previous else max(1, min(4, int(concurrency)))
+                mode_note = f"{eff_conc}x parallel" if eff_conc > 1 else "sequential"
+                _report(16, f"Phase 2: Queuing {len(scene_payloads)} scene(s) in Google Flow ({video_model} · {mode_note})...")
+                gen_res = mcp.generate(project=flow_proj_slug, scenes=scene_payloads, concurrency=eff_conc)
+                queued_jobs = gen_res.get("jobs") if isinstance(gen_res, dict) else []
+                job_to_scene: Dict[str, int] = {}
+                job_ids: List[str] = []
+                for j, s_idx in zip(queued_jobs, sel_indices):
+                    jid = str(j.get("id", ""))
+                    if jid:
+                        job_ids.append(jid)
+                        job_to_scene[jid] = s_idx
+
+                def _on_scene_done(job: Dict[str, Any]) -> None:
+                    jid = str(job.get("id", ""))
+                    s_idx = job_to_scene.get(jid)
+                    if s_idx is None:
+                        return
+                    files = [Path(f) for f in (job.get("files") or []) if f]
+                    vid = next((f for f in files if f.suffix.lower() in (".mp4", ".mov", ".webm") and f.exists()), None)
+                    if vid is None:
+                        return
+                    dest = custom_dir / f"scene_{s_idx:03d}_flow{vid.suffix.lower()}"
+                    shutil.copy2(vid, dest)
+                    list_pos = scenes_by_idx.get(s_idx)
+                    if list_pos is not None:
+                        upd_a2["scenes"][list_pos]["custom_asset_path"] = str(dest)
+                        upd_a2["scenes"][list_pos]["asset_mode"] = "custom_upload"
+                        if db is not None:
+                            try:
+                                db.update_project_stage(project_id, agent2_data=upd_a2)
+                            except Exception as db_exc:
+                                logger.warning("Failed to persist attached Flow scene %s: %s", s_idx, db_exc)
+                    summary["scenes_attached"].append(s_idx)
+                    if isinstance(job.get("credits"), (int, float)):
+                        summary["total_credits_used"] += int(job["credits"])
+
+                def _on_scene_progress(done_n: int, total_n: int, detail: str) -> None:
+                    pct = 18 + int((done_n / max(1, total_n)) * 58)
+                    _report(pct, f"Phase 2 (16:9 Clips): {detail}")
+
+                final_jobs = _poll_jobs_until_done(
+                    mcp,
+                    job_ids,
+                    on_job_done=_on_scene_done,
+                    on_progress=_on_scene_progress,
+                )
+                for j in final_jobs:
+                    jid = str(j.get("id", ""))
+                    s_idx = job_to_scene.get(jid)
+                    if j.get("status") != "done" and s_idx is not None:
+                        summary["scenes_failed"].append(
+                            {"scene_index": s_idx, "status": j.get("status"), "error": j.get("error") or j.get("note") or ""}
+                        )
+        else:
+            _report(75, "Phase 2: All selected scenes already have clips attached — skipping generation.")
+
+    # ------------------------------------------------------------------
+    # PHASE 3A: Auto-Sew Attached 16:9 Clips into `flow_sewn_master_16x9.mp4`
+    # ------------------------------------------------------------------
+    if auto_sew_16x9:
+        ordered_clips: List[Path] = []
+        for s_dict in sorted(upd_a2["scenes"], key=lambda x: int(x["scene_index"])):
+            p_raw = (s_dict.get("custom_asset_path") or "").strip()
+            if p_raw:
+                p_obj = Path(p_raw)
+                if p_obj.exists() and p_obj.suffix.lower() in (".mp4", ".mov", ".webm") and p_obj.stat().st_size > 16384:
+                    ordered_clips.append(p_obj)
+
+        if ordered_clips:
+            sewn_dst = custom_dir / "flow_sewn_master_16x9.mp4"
+            _report(78, f"Phase 3: Sewing {len(ordered_clips)} clips into flow_sewn_master_16x9.mp4...")
+            sewed_ok = False
+            try:
+                asm = mcp.assemble(
+                    project=flow_proj_slug,
+                    clips=[str(p.resolve()) for p in ordered_clips],
+                    output_name="final_flow_video_16x9",
+                    clip_volume=1.0,
+                    remove_watermark=remove_watermark,
+                )
+                asm_file = asm.get("file") or asm.get("output") or asm.get("path") if isinstance(asm, dict) else None
+                if asm_file and Path(asm_file).exists() and Path(asm_file).stat().st_size > 16384:
+                    shutil.copy2(Path(asm_file), sewn_dst)
+                    sewed_ok = True
+            except Exception as asm_exc:
+                logger.warning("flow-mcp /api/assemble failed (%s); falling back to local FFmpeg.", asm_exc)
+
+            if not sewed_ok:
+                _stitch_clips_with_local_ffmpeg(ordered_clips, sewn_dst)
+            summary["sewn_master_path"] = str(sewn_dst)
+
+    # ------------------------------------------------------------------
+    # PHASE 3B: Optional Native 9:16 Hook Short Clips
+    # ------------------------------------------------------------------
+    if generate_short_9x16:
+        short_payloads = build_flow_mcp_short_payloads(
+            agent1=agent1,
+            agent2=agent2,
+            cinema_preset=cinema_preset,
+            video_model=video_model,
+            resolution=resolution,
+            max_credits=max_credits_per_clip,
+            download_quality=download_quality,
+            available_character_names=existing_char_names,
+        )
+        if short_payloads:
+            _report(84, f"Phase 3 (9:16 Shorts): Queuing {len(short_payloads)} native vertical Hook Short clip(s)...")
+            s_res = mcp.generate(
+                project=f"{flow_proj_slug}_shorts",
+                scenes=short_payloads,
+                concurrency=min(2, max(1, int(concurrency))),
+            )
+            s_jobs = s_res.get("jobs") if isinstance(s_res, dict) else []
+            s_ids = [str(j.get("id", "")) for j in s_jobs if j.get("id")]
+            short_slot = {jid: idx for idx, jid in enumerate(s_ids, start=1)}
+
+            def _on_short_done(job: Dict[str, Any]) -> None:
+                slot = short_slot.get(str(job.get("id", "")), 1)
+                files = [Path(f) for f in (job.get("files") or []) if f]
+                vid = next((f for f in files if f.suffix.lower() in (".mp4", ".mov", ".webm") and f.exists()), None)
+                if vid:
+                    dst = custom_dir / f"flow_short_9x16_{slot:02d}.mp4"
+                    shutil.copy2(vid, dst)
+                    summary["short_paths"].append(str(dst))
+                if isinstance(job.get("credits"), (int, float)):
+                    summary["total_credits_used"] += int(job["credits"])
+
+            _poll_jobs_until_done(
+                mcp,
+                s_ids,
+                on_job_done=_on_short_done,
+                on_progress=lambda d, t, txt: _report(84 + int((d / max(1, t)) * 7), f"Phase 3 (9:16 Shorts): {txt}"),
+            )
+
+    # ------------------------------------------------------------------
+    # PHASE 4: Optional 16:9 + 9:16 Thumbnails
+    # ------------------------------------------------------------------
+    if generate_thumbnails:
+        thumb_payloads = build_flow_mcp_thumbnail_payloads(
+            agent1=agent1,
+            image_model=image_model,
+            download_quality=download_quality,
+            available_character_names=existing_char_names,
+        )
+        if thumb_payloads:
+            _report(92, "Phase 4: Generating 16:9 + 9:16 Thumbnails in Google Flow...")
+            t_res = mcp.generate(
+                project=f"{flow_proj_slug}_thumbs",
+                scenes=thumb_payloads,
+                concurrency=min(2, max(1, int(concurrency))),
+            )
+            t_jobs = t_res.get("jobs") if isinstance(t_res, dict) else []
+            t_ids = [str(j.get("id", "")) for j in t_jobs if j.get("id")]
+            thumb_targets = {
+                t_ids[0]: ("thumb_16x9_path", custom_dir / "flow_thumb_16x9.png"),
+            }
+            if len(t_ids) >= 2:
+                thumb_targets[t_ids[1]] = ("thumb_9x16_path", custom_dir / "flow_thumb_9x16.png")
+
+            def _on_thumb_done(job: Dict[str, Any]) -> None:
+                tgt = thumb_targets.get(str(job.get("id", "")))
+                if not tgt:
+                    return
+                key_name, dst_png = tgt
+                files = [Path(f) for f in (job.get("files") or []) if f]
+                img = next(
+                    (f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()),
+                    None,
+                )
+                if img:
+                    _save_image_as_png(img, dst_png)
+                    summary[key_name] = str(dst_png)
+                if isinstance(job.get("credits"), (int, float)):
+                    summary["total_credits_used"] += int(job["credits"])
+
+            _poll_jobs_until_done(
+                mcp,
+                t_ids,
+                on_job_done=_on_thumb_done,
+                on_progress=lambda d, t, txt: _report(92 + int((d / max(1, t)) * 6), f"Phase 4 (Thumbnails): {txt}"),
+            )
+
+    summary["updated_agent2"] = upd_a2
+    _report(99, f"Flow MCP complete! {len(summary['scenes_attached'])} clip(s) attached.")
+    return summary

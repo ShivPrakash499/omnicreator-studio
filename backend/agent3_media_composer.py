@@ -174,8 +174,65 @@ def _render_kinetic_cinematic_plate(
     draw.text((px1 + 24, py1 + 46), (scene.on_screen_callout or topic)[:34], fill=(248, 250, 252, 255), font=f_callout)
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
-    img.convert("RGB").save(output_png, format="PNG", optimize=True)
+    from PIL import PngImagePlugin
+
+    png_meta = PngImagePlugin.PngInfo()
+    png_meta.add_text("omni_source", "python_studio_plate")
+    img.convert("RGB").save(output_png, format="PNG", pnginfo=png_meta, optimize=True)
     return output_png
+
+
+_VERTEX_IMG_PACE_LOCK = threading.Lock()
+_LAST_VERTEX_IMG_CALL_TS: float = 0.0
+
+
+def _pace_vertex_image_call(min_interval_sec: float = 2.2) -> None:
+    """Spaces Vertex AI image requests cleanly to prevent burst 429 RESOURCE_EXHAUSTED spikes."""
+    global _LAST_VERTEX_IMG_CALL_TS
+    import time as _time
+
+    with _VERTEX_IMG_PACE_LOCK:
+        now = _time.monotonic()
+        wait = (_LAST_VERTEX_IMG_CALL_TS + min_interval_sec) - now
+        if wait > 0:
+            _time.sleep(wait)
+        _LAST_VERTEX_IMG_CALL_TS = _time.monotonic()
+
+
+def is_python_fallback_plate(image_path: Path) -> bool:
+    """
+    Returns True if `image_path` is a procedural `_render_kinetic_cinematic_plate` placeholder
+    (either tagged with `omni_source=python_studio_plate` OR matching its legacy flat dark
+    radial-circle signature: low image entropy + uniform dark corners).
+    """
+    try:
+        p = Path(image_path)
+        if not p.exists() or p.stat().st_size < 1024:
+            return True
+        with Image.open(p) as im:
+            if str((im.info or {}).get("omni_source", "")).strip().lower() == "python_studio_plate":
+                return True
+            rgb = im.convert("RGB")
+            ent = float(rgb.entropy())
+            if ent >= 6.4:
+                return False
+            # Legacy untagged plate check: uniform dark background corners + low entropy (<6.2)
+            import numpy as _np
+
+            arr = _np.asarray(rgb.resize((160, 90)), dtype=_np.float32)
+            corners = _np.concatenate(
+                [
+                    arr[:12, :12].reshape(-1, 3),
+                    arr[:12, -12:].reshape(-1, 3),
+                    arr[-12:, :12].reshape(-1, 3),
+                    arr[-12:, -12:].reshape(-1, 3),
+                ]
+            )
+            c_mean = corners.mean(axis=0)
+            c_std = float(corners.std())
+            return bool(ent < 6.2 and c_std < 9.5 and c_mean[0] < 60 and c_mean[1] < 60 and c_mean[2] < 65)
+    except Exception:
+        return False
 
 
 def _probe_video_duration_sec(video_path: Path) -> float:
@@ -552,13 +609,20 @@ def generate_scene_keyframe_image(
     use_character_anchor: bool = False,
     project_id: str = "",
     cost_limit_usd: Optional[float] = None,
+    allow_fallback_plate: bool = False,
     config: OmniStudioConfig,
     database: Optional[OmniDatabase] = None,
 ) -> Tuple[Path, str]:
     """
     Step 1 of the Human-in-the-Loop Image-to-Video (I2V) Pipeline:
-    Generates ONE crisp, verified 2D scene keyframe (~$0.05 — 10-15x cheaper than video!)
+    Generates ONE crisp, verified 2D scene keyframe (~$0.03–$0.05 — 10-15x cheaper than video!)
     using Character Identity Reference Lock + Zero-Camera/Anatomy Negative Blacklist.
+
+    Fallback ladder (always real AI visuals, NEVER silent Python code plates unless `allow_fallback_plate=True`):
+      1. Vertex `gemini-3-pro-image` (multimodal ref -> text-only retry)
+      2. Vertex `gemini-nano-banana-2.1` (multimodal ref -> text-only retry)
+      3. Vertex `imagen-3.0-generate-002` (us-central1)
+      4. Vertex `imagen-3.0-fast-generate-001` (us-central1 — lowest-cost fast AI image)
     """
     import time as _time
     from worker import BudgetLimitExceededError
@@ -590,26 +654,42 @@ def generate_scene_keyframe_image(
     )
 
     if not config.has_valid_gemini_key:
-        w, h = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
-        _render_kinetic_cinematic_plate(output_png, scene=scene, topic=topic, niche=niche, size=(w, h))
-        return output_png, "python_studio_plate"
+        if allow_fallback_plate:
+            w, h = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
+            _render_kinetic_cinematic_plate(output_png, scene=scene, topic=topic, niche=niche, size=(w, h))
+            return output_png, "python_studio_plate"
+        raise RuntimeError(
+            f"Scene {scene.scene_index:02d}: No valid Gemini / Vertex AI credentials configured; refusing to render a placeholder plate."
+        )
 
     # Hard Daily Budget Check BEFORE calling image API
     _check_daily_budget_or_raise(0.05, cost_limit_usd=cost_limit_usd, database=database)
 
+    last_err = "no image returned"
     v_creds, v_proj = get_vertex_adc_credentials()
     if v_creds is not None and v_proj:
-        for m_kf in ("gemini-3-pro-image", resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")):
+        # Tier 1 & 2: Gemini multimodal image models (global endpoint)
+        gemini_img_models = [
+            "gemini-3-pro-image",
+            resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1"),
+        ]
+        # Deduplicate while preserving order
+        seen_m: set = set()
+        gemini_img_models = [m for m in gemini_img_models if m and not (m in seen_m or seen_m.add(m))]
+
+        for m_kf in gemini_img_models:
+            try_char_ref = has_char_ref
             for attempt in range(1, 4):
                 try:
+                    _pace_vertex_image_call(2.2)
                     client = get_genai_client(config.gemini_api_key, location="global")
                     kf_contents: Any = (
                         [
                             genai_types.Part.from_bytes(data=character_anchor_bytes, mime_type="image/png"),
                             kf_ref_prompt,
                         ]
-                        if (has_char_ref and character_anchor_bytes)
-                        else kf_prompt
+                        if (try_char_ref and character_anchor_bytes)
+                        else (f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt)
                     )
                     resp = client.models.generate_content(
                         model=m_kf,
@@ -622,17 +702,71 @@ def generate_scene_keyframe_image(
                     for cand in getattr(resp, "candidates", []) or []:
                         for part in getattr(getattr(cand, "content", None), "parts", []) or []:
                             if getattr(part, "inline_data", None) and part.inline_data.data:
-                                output_png.write_bytes(bytes(part.inline_data.data))
-                                _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
-                                ref_suffix = ",ref_lock" if has_char_ref else ""
-                                return output_png, f"vertex_keyframe({m_kf}{ref_suffix})"
+                                raw_bytes = bytes(part.inline_data.data)
+                                if len(raw_bytes) > 8192:
+                                    output_png.write_bytes(raw_bytes)
+                                    _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
+                                    ref_suffix = ",ref_lock" if try_char_ref else ""
+                                    return output_png, f"vertex_keyframe({m_kf}{ref_suffix})"
+                    # Empty response (e.g. ref-image safety filter) -> retry once text-only
+                    last_err = f"{m_kf} returned empty image"
+                    if try_char_ref:
+                        try_char_ref = False
+                        continue
+                    if attempt < 3:
+                        _time.sleep(4.0 * attempt)
+                        continue
+                    break
                 except BudgetLimitExceededError:
                     raise
                 except Exception as kf_exc:
-                    if any(t in str(kf_exc).lower() for t in ("429", "resource_exhausted", "503", "timeout")) and attempt < 3:
-                        _time.sleep(3.0 * attempt)
+                    last_err = f"{m_kf}: {kf_exc}"
+                    err_low = str(kf_exc).lower()
+                    if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout", "unavailable")) and attempt < 3:
+                        _time.sleep([5.0, 12.0, 24.0][min(attempt - 1, 2)])
+                        continue
+                    if try_char_ref and attempt < 3:
+                        logger.info("Scene %d keyframe (%s) retrying text-only after error: %s", scene.scene_index, m_kf, kf_exc)
+                        try_char_ref = False
                         continue
                     logger.info("Scene %d keyframe (%s) skipped: %s", scene.scene_index, m_kf, kf_exc)
+                    break
+
+        # Tier 3 & 4: Lower-cost Vertex Imagen 3 fallbacks (us-central1 — real AI stills, never code plates!)
+        imagen_prompt = f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt
+        for m_im, est_cost in (("imagen-3.0-generate-002", 0.04), ("imagen-3.0-fast-generate-001", 0.02)):
+            for attempt in range(1, 3):
+                try:
+                    _pace_vertex_image_call(2.2)
+                    v_us = get_genai_client(config.gemini_api_key, location="us-central1")
+                    im_resp = v_us.models.generate_images(
+                        model=m_im,
+                        prompt=imagen_prompt[:1800],
+                        config=genai_types.GenerateImagesConfig(
+                            number_of_images=1,
+                            aspect_ratio=aspect_ratio,
+                            output_mime_type="image/png",
+                            person_generation="allow_adult",
+                        ),
+                    )
+                    gen_imgs = getattr(im_resp, "generated_images", None) or []
+                    if gen_imgs and getattr(gen_imgs[0], "image", None) and getattr(gen_imgs[0].image, "image_bytes", None):
+                        raw_bytes = bytes(gen_imgs[0].image.image_bytes)
+                        if len(raw_bytes) > 8192:
+                            output_png.write_bytes(raw_bytes)
+                            _record_paid_api_spend(project_id, "scene_keyframe", est_cost, model=m_im, database=database)
+                            return output_png, f"vertex_imagen({m_im})"
+                    last_err = f"{m_im} returned no image"
+                    break
+                except BudgetLimitExceededError:
+                    raise
+                except Exception as im_exc:
+                    last_err = f"{m_im}: {im_exc}"
+                    err_low = str(im_exc).lower()
+                    if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout")) and attempt < 2:
+                        _time.sleep(8.0)
+                        continue
+                    logger.info("Scene %d Imagen fallback (%s) skipped: %s", scene.scene_index, m_im, im_exc)
                     break
     else:
         try:
@@ -662,11 +796,21 @@ def generate_scene_keyframe_image(
         except BudgetLimitExceededError:
             raise
         except Exception as exc:
-            logger.info("Scene %d AI keyframe fell back to studio plate: %s", scene.scene_index, exc)
+            last_err = str(exc)
+            logger.info("Scene %d AI keyframe failed: %s", scene.scene_index, exc)
 
-    w, h = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
-    _render_kinetic_cinematic_plate(output_png, scene=scene, topic=topic, niche=niche, size=(w, h))
-    return output_png, "python_studio_plate"
+    if allow_fallback_plate:
+        w, h = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
+        _render_kinetic_cinematic_plate(output_png, scene=scene, topic=topic, niche=niche, size=(w, h))
+        return output_png, "python_studio_plate"
+
+    # Never leave a stale placeholder plate masquerading as a verified keyframe!
+    if output_png.exists() and is_python_fallback_plate(output_png):
+        output_png.unlink(missing_ok=True)
+    raise RuntimeError(
+        f"Scene {scene.scene_index:02d} AI frame generation failed across all models ({last_err}). "
+        "No placeholder plate was written — retry missing frames to complete."
+    )
 
 
 def run_agent3_keyframe_preview_batch(
@@ -732,51 +876,77 @@ def run_agent3_keyframe_preview_batch(
     has_explicit_flags = any(bool(s.features_main_character) for s in scenes)
 
     results: Dict[int, str] = {}
+    failed_indices: List[int] = []
 
     def _gen_one(sc: SceneClipSpec) -> Tuple[int, str]:
         if sc.asset_mode == "custom_upload" and sc.custom_asset_path and Path(sc.custom_asset_path).exists():
             return sc.scene_index, "custom_upload"
         kf_path = clips_16_dir / f"scene_{sc.scene_index:03d}_keyframe.png"
-        if not regenerate_existing and kf_path.exists() and kf_path.stat().st_size > 16384:
+        if (
+            not regenerate_existing
+            and kf_path.exists()
+            and kf_path.stat().st_size > 16384
+            and not is_python_fallback_plate(kf_path)
+        ):
             return sc.scene_index, "cached_keyframe"
         use_char = bool(
             character_anchor_bytes
             and _scene_mentions_character(sc, char_kws, has_explicit_flags=has_explicit_flags)
         )
-        _, tag = generate_scene_keyframe_image(
-            sc,
-            kf_path,
-            topic=agent1.topic,
-            niche=agent1.niche,
-            aspect_ratio="16:9",
-            cinema_preset=cinema_preset,
-            character_anchor_bytes=character_anchor_bytes,
-            character_bible=effective_bible,
-            use_character_anchor=use_char,
-            project_id=project_id,
-            cost_limit_usd=cost_limit_usd,
-            config=cfg,
-            database=database,
-        )
-        return sc.scene_index, tag
+        try:
+            _, tag = generate_scene_keyframe_image(
+                sc,
+                kf_path,
+                topic=agent1.topic,
+                niche=agent1.niche,
+                aspect_ratio="16:9",
+                cinema_preset=cinema_preset,
+                character_anchor_bytes=character_anchor_bytes,
+                character_bible=effective_bible,
+                use_character_anchor=use_char,
+                project_id=project_id,
+                cost_limit_usd=cost_limit_usd,
+                allow_fallback_plate=False,
+                config=cfg,
+                database=database,
+            )
+            return sc.scene_index, tag
+        except BudgetLimitExceededError:
+            raise
+        except Exception as sc_exc:
+            logger.warning("Scene %02d preview frame failed (no plate written): %s", sc.scene_index, sc_exc)
+            return sc.scene_index, f"failed:{sc_exc}"
 
     done_cnt = 0
+    # Run with clean pacing (2 workers gated by _pace_vertex_image_call) to avoid 429 bursts
     with ThreadPoolExecutor(max_workers=2) as pool:
         futs = [pool.submit(_gen_one, sc) for sc in scenes]
         for fut in as_completed(futs):
             s_idx, tag = fut.result()
             results[s_idx] = tag
+            if tag.startswith("failed:"):
+                failed_indices.append(s_idx)
             done_cnt += 1
             pct = int((done_cnt / float(max(1, total))) * 100)
+            if done_cnt < total:
+                msg = f"Preview frame {done_cnt}/{total} processed ({pct}%)" + (f" · {len(failed_indices)} retrying needed" if failed_indices else "")
+                st_str = "running"
+            elif failed_indices:
+                fail_list = ", ".join(f"S{i:02d}" for i in sorted(failed_indices))
+                msg = f"⚠️ {total - len(failed_indices)}/{total} real AI frames ready — {len(failed_indices)} failed ({fail_list}). Click 'Generate Missing Preview Frames' to retry."
+                st_str = "completed"
+            else:
+                msg = f"All {total} real AI frames ready for your review ✅"
+                st_str = "completed"
             database.upsert_job(
                 job_id=job_id,
                 project_id=project_id,
                 job_type="frame_preview",
                 scene_index=0,
                 label="2D Frame Preview & Face Lock",
-                status="running" if done_cnt < total else "completed",
+                status=st_str,
                 progress_pct=pct,
-                message=f"Preview frame {done_cnt}/{total} ready ({pct}%)" if done_cnt < total else f"All {total} frames ready for your review ✅",
+                message=msg,
             )
     return results
 
@@ -1097,13 +1267,18 @@ def _generate_ai_scene_visual(
                     logger.info("Scene %d Vertex Veo 3.1 skipped (%s); falling back to AI keyframe.", scene.scene_index, exc)
                     break
 
-    # 4. Photorealistic AI Keyframe Visual (REUSES user-approved preview frame at $0.00 extra cost if present!)
+    # 4. Photorealistic AI Keyframe Visual (REUSES user-approved preview frame at $0.00 extra cost if genuinely AI!)
     frame_png = output_mp4.with_suffix(".png")
     source_tag = "python_studio_plate"
-    if approved_kf_bytes is not None and approved_keyframe_path is not None:
+    is_draft_mode = (render_quality == "fast_studio_preview")
+    if (
+        approved_kf_bytes is not None
+        and approved_keyframe_path is not None
+        and (is_draft_mode or not is_python_fallback_plate(approved_keyframe_path))
+    ):
         frame_png = approved_keyframe_path
         source_tag = "verified_keyframe(reused)"
-    elif render_quality in ("full_omni_video", "ai_keyframes_kenburns") and config.has_valid_gemini_key:
+    elif render_quality in ("full_omni_video", "ai_keyframes_kenburns", "hybrid_cinema") and config.has_valid_gemini_key:
         frame_png, source_tag = generate_scene_keyframe_image(
             scene,
             frame_png,
@@ -1116,12 +1291,18 @@ def _generate_ai_scene_visual(
             use_character_anchor=use_character_anchor,
             project_id=project_id,
             cost_limit_usd=cost_limit_usd,
+            allow_fallback_plate=False,
             config=config,
             database=database,
         )
 
     if not frame_png.exists():
-        _render_kinetic_cinematic_plate(frame_png, scene=scene, topic=topic, niche=niche, size=(w, h))
+        if is_draft_mode:
+            _render_kinetic_cinematic_plate(frame_png, scene=scene, topic=topic, niche=niche, size=(w, h))
+        else:
+            raise RuntimeError(
+                f"Scene {scene.scene_index:02d} has no real AI visual — refusing to silently burn a Python placeholder plate into the final video."
+            )
 
     # Animate smooth broadcast Ken-Burns drift locked to EXACT `n_frames` (zero drift, zero B-frame bleed!)
     vf = (

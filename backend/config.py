@@ -764,27 +764,68 @@ def detect_scene_characters(
     return []
 
 
+def _default_soundscape_lock_for_niche(niche: str) -> str:
+    n = (niche or "").strip().lower()
+    if "religious" in n or "devotional" in n:
+        return (
+            "Consistent sacred acoustic environment across every clip: soft Himalayan evening breeze, "
+            "warm crackling brass diyas, distant subtle temple bell resonance, natural footsteps on stone"
+        )
+    if "history" in n or "geopolitics" in n:
+        return (
+            "Consistent period-authentic documentary ambience across every clip: subtle wind, distant "
+            "torch crackle, natural footsteps, architectural room tone, authentic environmental foley"
+        )
+    if "science" in n or "education" in n or "tech" in n or "ai" in n:
+        return (
+            "Consistent crisp studio-documentary acoustic texture across every clip: subtle clean room "
+            "ambience, soft micro-mechanical/kinetic foley, gentle atmospheric shimmer"
+        )
+    return (
+        "Consistent natural cinematic acoustic ambience across every clip: gentle environmental room tone, "
+        "soft natural breeze, realistic subtle foley matching the on-screen action"
+    )
+
+
 def format_flow_agent_memory_block(
     topic: str,
     niche: str,
     character_bible: str,
     cinema_preset: Optional[str] = None,
     character_anchor_prompt: str = "",
+    *,
+    audio_lock_mode: str = "foley_only",
+    custom_audio_lock: str = "",
+    bgm_style_reference: str = "",
 ) -> str:
     """
     Returns a concise, paste-ready Project Memory block for Google Flow's
     `Agent settings -> Memory -> + Add new` panel so the Flow Agent enforces
-    character lock, visual style, foley-only audio, and negative guardrails automatically.
+    character lock, visual style, consistent soundscape/foley rules, and negative guardrails automatically.
     """
     prof = get_niche_profile(niche)
     preset = get_cinema_preset(cinema_preset)
     chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    foley_palette = (custom_audio_lock or "").strip() or _default_soundscape_lock_for_niche(niche)
+    if audio_lock_mode == "foley_and_bgm":
+        bgm_desc = (bgm_style_reference or "").strip() or "subtle continuous cinematic underscore matching the story mood"
+        audio_rule = (
+            f"AUDIO & SOUNDSCAPE LOCK (KEEP CONSISTENT ACROSS EVERY CLIP): {foley_palette}. "
+            f"Background music mood: soft restrained {bgm_desc} at low volume (zero vocals/lyrics, zero narration/dialogue, "
+            f"avoid abrupt loudness jumps between clips)."
+        )
+    else:
+        audio_rule = (
+            f"SOUNDSCAPE & FOLEY LOCK (KEEP CONSISTENT ACROSS EVERY CLIP): {foley_palette}. "
+            "STRICTLY NO background music track, NO singing, NO speech/narration — keep subtle natural ambient foley only "
+            "so OMNI STUDIO can layer one unbroken seamless BGM track + locked narrator voiceover after sewing."
+        )
 
     lines: List[str] = [
         f"PROJECT: {topic} ({niche})",
         f"VISUAL STYLE: 16:9 widescreen theatrical cinema, {preset['camera_rig']}. {prof['visual_style']}.",
-        "VIDEO DEFAULTS: Use Omni 1.2 Flash (8s, 16:9 landscape, 1 output/scene) for character-referenced scenes for best face consistency, and Veo 3.1 or Omni 1.2 Flash (8s, 16:9, 1 output/scene) for scenery scenes. Single unbroken continuous shot (no scene cuts, no split screens, no UI overlays).",
-        "AUDIO STYLE: Subtle natural environmental ambience only (no music track or narration — OMNI STUDIO adds the locked narrator voiceover & continuous BGM after sewing).",
+        "VIDEO DEFAULTS: Use Veo 3.1 - Lite (8s, 16:9 landscape, 1 output/scene — lowest credit cost: 5 credits/clip) as the default video model; only use Omni 1.2 Flash (360p, 8s, 1 output) if needed for multi-character scenes. Single unbroken continuous shot (no scene cuts, no split screens, no UI overlays).",
+        audio_rule,
         "NAMING & ORDER RULE: Submit clips in strict numerical order (S01, S02, ...). After each batch finishes, rename each clip in the project library to S01, S02, ... if your asset tools allow renaming, AND always reply with a clean numbered list mapping Scene # -> exact Flow clip title so SceneBuilder assembly is instant.",
     ]
     if chars:
@@ -1194,11 +1235,11 @@ def build_flow_agent_copy_blocks(
         )
 
         char_rule = (
-            "Use Omni 1.2 Flash (8s, 16:9, 1 output) for character-referenced scenes and Veo 3.1 or Omni 1.2 Flash for scenery scenes. "
+            "Use Veo 3.1 - Lite (8s, 16:9, 1 output — lowest credit cost) as default for all scenes. "
             "Strictly obey each scene's ATTACH CHARACTERS tag using our saved Characters portraits "
             "(and attach NO character portrait on scenes marked NONE)."
             if chars
-            else "Use Veo 3.1 or Omni 1.2 Flash (8s, 16:9, 1 output) for pure Text-to-Video scenes (no recurring character lock)."
+            else "Use Veo 3.1 - Lite (8s, 16:9, 1 output — lowest credit cost) for pure Text-to-Video scenes (no recurring character lock)."
         )
         b_lines: List[str] = [
             f"PHASE 2 — BATCH {b_num} OF {num_batches} (SCENES {int(first_s):02d}–{int(last_s):02d}) for \"{topic}\":",

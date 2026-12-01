@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.streamlit/secrets.toml
 .venv/
 venv/
 config/google_accounts/*/client_secret.json
@@ -11,4 +12,5 @@ output/
 storage/*.db
 storage/*.db-journal
 storage/*.db-wal
+storage/*.log
 storage/projects/
