@@ -81,6 +81,8 @@ class OmniDatabase:
                     target_channel_title TEXT DEFAULT '',
                     target_playlist_id TEXT DEFAULT '',
                     target_playlist_title TEXT DEFAULT '',
+                    series_id TEXT DEFAULT '',
+                    episode_number INTEGER DEFAULT 0,
                     current_step INTEGER DEFAULT 1,
                     status TEXT DEFAULT 'draft',
                     agent1_json TEXT,
@@ -89,6 +91,17 @@ class OmniDatabase:
                     agent4_json TEXT,
                     youtube_video_id TEXT,
                     youtube_url TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS series (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    premise TEXT DEFAULT '',
+                    sub_niche TEXT NOT NULL,
+                    language_tone TEXT NOT NULL,
+                    bible_json TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -162,12 +175,20 @@ class OmniDatabase:
             )
             # Safe, race-proof, retryable idempotent migration for existing SQLite databases
             existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
-            for col_name in ("target_channel_id", "target_channel_title", "target_playlist_id", "target_playlist_title"):
+            migrations = [
+                ("target_channel_id", "TEXT DEFAULT ''"),
+                ("target_channel_title", "TEXT DEFAULT ''"),
+                ("target_playlist_id", "TEXT DEFAULT ''"),
+                ("target_playlist_title", "TEXT DEFAULT ''"),
+                ("series_id", "TEXT DEFAULT ''"),
+                ("episode_number", "INTEGER DEFAULT 0"),
+            ]
+            for col_name, col_def in migrations:
                 if col_name in existing_cols:
                     continue
                 for attempt in range(6):
                     try:
-                        conn.execute(f"ALTER TABLE projects ADD COLUMN {col_name} TEXT DEFAULT ''")
+                        conn.execute(f"ALTER TABLE projects ADD COLUMN {col_name} {col_def}")
                         existing_cols.add(col_name)
                         break
                     except sqlite3.OperationalError as op_err:
@@ -179,6 +200,124 @@ class OmniDatabase:
                             time.sleep(0.25 * (attempt + 1))
                             continue
                         raise
+
+    # ------------------------------------------------------------------
+    # Series CRUD
+    # ------------------------------------------------------------------
+    def create_series(
+        self,
+        title: str,
+        premise: str,
+        sub_niche: str,
+        language_tone: str,
+        bible_data: Optional[Dict[str, Any]] = None,
+        series_id: Optional[str] = None,
+    ) -> str:
+        sid = series_id or f"ser_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        payload = dict(bible_data) if isinstance(bible_data, dict) else {}
+        if payload:
+            payload["series_id"] = sid
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO series (id, title, premise, sub_niche, language_tone, bible_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    title.strip(),
+                    (premise or "").strip(),
+                    sub_niche.strip(),
+                    language_tone.strip(),
+                    json.dumps(payload, ensure_ascii=False) if payload else None,
+                    now,
+                    now,
+                ),
+            )
+        return sid
+
+    def get_series(self, series_id: str) -> Optional[Dict[str, Any]]:
+        if not series_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            if data.get("bible_json"):
+                try:
+                    data["bible_data"] = json.loads(data["bible_json"])
+                except Exception:
+                    data["bible_data"] = None
+            else:
+                data["bible_data"] = None
+            return data
+
+    def list_series(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, title, premise, sub_niche, language_tone, bible_json, created_at, updated_at
+                FROM series
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                if d.get("bible_json"):
+                    try:
+                        d["bible_data"] = json.loads(d["bible_json"])
+                    except Exception:
+                        d["bible_data"] = None
+                else:
+                    d["bible_data"] = None
+                out.append(d)
+            return out
+
+    def update_series_bible(
+        self,
+        series_id: str,
+        bible_data: Dict[str, Any],
+        *,
+        title: Optional[str] = None,
+        premise: Optional[str] = None,
+    ) -> None:
+        now = _utc_now()
+        fields: List[str] = ["bible_json = ?", "updated_at = ?"]
+        payload = dict(bible_data)
+        payload["series_id"] = series_id
+        values: List[Any] = [json.dumps(payload, ensure_ascii=False), now]
+        if title is not None:
+            fields.append("title = ?")
+            values.append(title.strip())
+        if premise is not None:
+            fields.append("premise = ?")
+            values.append(premise.strip())
+        values.append(series_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE series SET {', '.join(fields)} WHERE id = ?", values)
+
+    def delete_series(self, series_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM series WHERE id = ?", (series_id,))
+
+    def list_series_episodes(self, series_id: str) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, topic, niche, language_tone, target_minutes, series_id, episode_number,
+                       current_step, status, youtube_video_id, youtube_url, created_at, updated_at
+                FROM projects
+                WHERE series_id = ?
+                ORDER BY episode_number ASC, created_at ASC
+                """,
+                (series_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Projects CRUD
@@ -194,6 +333,8 @@ class OmniDatabase:
         target_channel_title: str = "",
         target_playlist_id: str = "",
         target_playlist_title: str = "",
+        series_id: str = "",
+        episode_number: int = 0,
     ) -> str:
         pid = project_id or f"omni_{uuid.uuid4().hex[:10]}"
         now = _utc_now()
@@ -203,8 +344,9 @@ class OmniDatabase:
                 INSERT INTO projects (
                     id, topic, niche, language_tone, target_minutes,
                     target_channel_id, target_channel_title, target_playlist_id, target_playlist_title,
+                    series_id, episode_number,
                     current_step, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'step1_active', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'step1_active', ?, ?)
                 """,
                 (
                     pid,
@@ -216,6 +358,8 @@ class OmniDatabase:
                     (target_channel_title or "").strip(),
                     (target_playlist_id or "").strip(),
                     (target_playlist_title or "").strip(),
+                    (series_id or "").strip(),
+                    int(episode_number or 0),
                     now,
                     now,
                 ),
@@ -255,10 +399,11 @@ class OmniDatabase:
                 INSERT INTO projects (
                     id, topic, niche, language_tone, target_minutes,
                     target_channel_id, target_channel_title, target_playlist_id, target_playlist_title,
+                    series_id, episode_number,
                     current_step, status,
                     agent1_json, agent2_json, agent3_json, agent4_json,
                     youtube_video_id, youtube_url, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     topic=excluded.topic,
                     niche=excluded.niche,
@@ -268,6 +413,8 @@ class OmniDatabase:
                     target_channel_title=excluded.target_channel_title,
                     target_playlist_id=excluded.target_playlist_id,
                     target_playlist_title=excluded.target_playlist_title,
+                    series_id=excluded.series_id,
+                    episode_number=excluded.episode_number,
                     current_step=excluded.current_step,
                     status=excluded.status,
                     agent1_json=excluded.agent1_json,
@@ -288,6 +435,8 @@ class OmniDatabase:
                     str(rec.get("target_channel_title") or ""),
                     str(rec.get("target_playlist_id") or ""),
                     str(rec.get("target_playlist_title") or ""),
+                    str(rec.get("series_id") or ""),
+                    int(rec.get("episode_number") or 0),
                     int(rec.get("current_step") or 1),
                     str(rec.get("status") or "step1_ready"),
                     _to_json_str("agent1_data", "agent1_json"),
@@ -322,7 +471,7 @@ class OmniDatabase:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, topic, niche, language_tone, target_minutes,
+                SELECT id, topic, niche, language_tone, target_minutes, series_id, episode_number,
                        current_step, status, youtube_url, created_at, updated_at
                 FROM projects
                 ORDER BY updated_at DESC
@@ -348,6 +497,8 @@ class OmniDatabase:
         target_channel_title: Optional[str] = None,
         target_playlist_id: Optional[str] = None,
         target_playlist_title: Optional[str] = None,
+        series_id: Optional[str] = None,
+        episode_number: Optional[int] = None,
     ) -> None:
         fields: List[str] = ["updated_at = ?"]
         values: List[Any] = [_utc_now()]
@@ -388,6 +539,12 @@ class OmniDatabase:
         if target_playlist_title is not None:
             fields.append("target_playlist_title = ?")
             values.append(target_playlist_title)
+        if series_id is not None:
+            fields.append("series_id = ?")
+            values.append(series_id)
+        if episode_number is not None:
+            fields.append("episode_number = ?")
+            values.append(int(episode_number))
 
         values.append(project_id)
         with self._connect() as conn:

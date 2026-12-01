@@ -821,6 +821,7 @@ def run_agent3_keyframe_preview_batch(
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
     regenerate_existing: bool = False,
     cost_limit_usd: Optional[float] = None,
+    series_lead_portrait_path: Optional[str] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Dict[int, str]:
@@ -852,12 +853,17 @@ def run_agent3_keyframe_preview_batch(
         message="Locking main character reference portrait...",
     )
 
-    # 1. Generate or reuse Character Reference Portrait (~$0.04 once)
-    character_anchor_bytes: Optional[bytes] = None
+    # 1. Reuse locked Series Lead Portrait if present ($0.00), else generate or reuse Character Reference Portrait (~$0.04 once)
+    from backend.renderers.ai_video import resolve_series_anchor_bytes
+
+    character_anchor_bytes, resolved_series_anchor_p = resolve_series_anchor_bytes(
+        series_lead_portrait_path=series_lead_portrait_path,
+        project_anchor_path=renders_dir / "character_anchor.png" if not regenerate_existing else None,
+    )
     effective_bible = (agent1.character_bible or "").strip()
     anchor_file = renders_dir / "character_anchor.png"
-    had_anchor = anchor_file.exists() and anchor_file.stat().st_size > 16384
-    if cfg.has_valid_gemini_key:
+    had_anchor = (character_anchor_bytes is not None) or (anchor_file.exists() and anchor_file.stat().st_size > 16384)
+    if character_anchor_bytes is None and cfg.has_valid_gemini_key:
         if not had_anchor:
             _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
         anchor_path, effective_bible = _generate_character_anchor_portrait(
@@ -1749,6 +1755,7 @@ def run_agent3_media_pipeline(
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
     flow_mcp_url: str = "",
+    series_lead_portrait_path: Optional[str] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent3Output:
@@ -2086,21 +2093,28 @@ def run_agent3_media_pipeline(
             progress_pct=6,
             message="Locking main character appearance across scenes...",
         )
+        from backend.renderers.ai_video import resolve_series_anchor_bytes
+
         anchor_file = renders_dir / "character_anchor.png"
-        had_anchor = anchor_file.exists() and anchor_file.stat().st_size > 16384
-        if not had_anchor:
-            _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
-        anchor_path, effective_character_bible = _generate_character_anchor_portrait(
-            anchor_file,
-            agent1=agent1,
-            agent2=agent2,
-            reuse_existing=True,
-            config=cfg,
+        character_anchor_bytes, _ = resolve_series_anchor_bytes(
+            series_lead_portrait_path=series_lead_portrait_path,
+            project_anchor_path=anchor_file,
         )
-        if anchor_path and anchor_path.exists():
-            character_anchor_bytes = anchor_path.read_bytes()
+        if character_anchor_bytes is None:
+            had_anchor = anchor_file.exists() and anchor_file.stat().st_size > 16384
             if not had_anchor:
-                _record_paid_api_spend(project_id, "character_anchor", 0.04, model="gemini-3-pro-image", database=database)
+                _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
+            anchor_path, effective_character_bible = _generate_character_anchor_portrait(
+                anchor_file,
+                agent1=agent1,
+                agent2=agent2,
+                reuse_existing=True,
+                config=cfg,
+            )
+            if anchor_path and anchor_path.exists():
+                character_anchor_bytes = anchor_path.read_bytes()
+                if not had_anchor:
+                    _record_paid_api_spend(project_id, "character_anchor", 0.04, model="gemini-3-pro-image", database=database)
         if effective_character_bible:
             character_keywords = _extract_character_keywords(effective_character_bible, agent1.topic)
 

@@ -15,6 +15,35 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ==============================================================================
+# SERIES ENGINE: EPISODIC BIBLE & LOCKED CAST CONTRACTS
+# ==============================================================================
+class SeriesCharacterLock(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    role: str = "Lead Protagonist"
+    visual_description: str
+    portrait_prompt: str = ""
+    portrait_path: str = ""
+    flow_character_synced: bool = False
+
+
+class SeriesBible(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    series_id: str = ""
+    title: str
+    premise: str = ""
+    sub_niche: str = "1920s Crime Saga (Peaky Blinders)"
+    cinema_preset: str = "🎩 Gritty 1920s Noir Crime (Peaky Blinders)"
+    language_tone: str = "Hinglish (Spirited Indian Mentor)"
+    bgm_preset: str = "🤖 Auto-Match Topic & Niche (Smart AI Composer)"
+    world_rules: str = ""
+    characters: List[SeriesCharacterLock] = Field(default_factory=list)
+    episode_summaries: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+# ==============================================================================
 # AGENT 1: SEARCH, SEO & STORYBOARD MANIFEST
 # ==============================================================================
 class CompetitorVideoInsight(BaseModel):
@@ -90,6 +119,11 @@ class Agent1Output(BaseModel):
         default="",
         description="Photorealistic neutral-backdrop studio portrait prompt of the main recurring character used as visual face reference for all scenes.",
     )
+    series_id: str = ""
+    series_title: str = ""
+    episode_number: int = 0
+    previous_episode_recap: str = ""
+    next_episode_cliffhanger: str = ""
 
 
 # ==============================================================================

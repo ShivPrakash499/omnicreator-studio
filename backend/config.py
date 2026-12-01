@@ -109,6 +109,10 @@ SUPPORTED_NICHES: List[str] = [
     "Entertainment & Pop Culture",
     "Science & Space",
     "Health & Psychology",
+    "1920s Crime Saga (Peaky Blinders)",
+    "Prison Escape Thriller (Prison Break)",
+    "Medieval Dynasty & Empire",
+    "Modern Heist & Underworld",
 ]
 
 SUPPORTED_LANGUAGES: List[str] = [
@@ -254,6 +258,54 @@ NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {
         "badge_prefix": "MIND & BODY",
         "preferred_graphics": "data_chart",
     },
+    "1920s Crime Saga (Peaky Blinders)": {
+        "visual_style": (
+            "Gritty 1920s British industrial crime drama cinema aesthetic, rain-slicked cobblestone alleys shrouded in "
+            "coal smoke and cold winter fog, amber gaslight and flickering tavern lanterns, tailored period wool flat caps, "
+            "three-piece tweed waistcoats, pocket watch chains, heavy wool overcoats, steel-blue and tungsten chiaroscuro, "
+            "strictly 1920s era-authentic props and architecture"
+        ),
+        "music_vibe": "Gritty 1920s blues-rock stomp with brooding low cello, raw acoustic guitar bends, heavy boot percussion, strictly instrumental, no vocals",
+        "accent_hex": "#D97706",
+        "secondary_hex": "#94A3B8",
+        "badge_prefix": "CRIME SAGA",
+        "preferred_graphics": "timeline_chart",
+    },
+    "Prison Escape Thriller (Prison Break)": {
+        "visual_style": (
+            "High-stakes gritty prison escape thriller cinema aesthetic, towering brutalist concrete cellblocks, shadowed steel bars, "
+            "rain-lashed perimeter floodlights, claustrophobic maintenance tunnels, hand-drawn structural blueprints, "
+            "rugged faded utility shirts and heavy canvas jackets, icy teal and stark fluorescent rim lighting"
+        ),
+        "music_vibe": "Relentless prison-break thriller pulse with dark ticking percussion, sub-bass tension swells, muted electric guitar, strictly instrumental, no vocals",
+        "accent_hex": "#EF4444",
+        "secondary_hex": "#38BDF8",
+        "badge_prefix": "BREAKOUT",
+        "preferred_graphics": "timeline_chart",
+    },
+    "Medieval Dynasty & Empire": {
+        "visual_style": (
+            "Monumental medieval dark fantasy and dynastic war drama cinema aesthetic, rain-swept stone fortresses, "
+            "torchlit war strategy tables with parchment maps, weathered chainmail, heavy fur-trimmed wool cloaks, "
+            "overcast brooding skies, drifting hearth embers, strictly medieval era-authentic with zero modern objects"
+        ),
+        "music_vibe": "Brooding medieval dynastic orchestral score with solo low cello, iron war drums, solemn brass horns, strictly instrumental, no vocals",
+        "accent_hex": "#B45309",
+        "secondary_hex": "#E2E8F0",
+        "badge_prefix": "DYNASTY",
+        "preferred_graphics": "timeline_chart",
+    },
+    "Modern Heist & Underworld": {
+        "visual_style": (
+            "Sleek prestige neo-noir heist thriller aesthetic, rain-slicked midnight metropolitan streets, fortified underground "
+            "bank vaults, tailored dark charcoal overcoats, sodium-amber and emerald glass reflections, tense shallow depth of field"
+        ),
+        "music_vibe": "Tense modern heist thriller groove with pulsing analog bass, taut muted strings, crisp rim-shot percussion, strictly instrumental, no vocals",
+        "accent_hex": "#10B981",
+        "secondary_hex": "#F59E0B",
+        "badge_prefix": "HEIST FILES",
+        "preferred_graphics": "timeline_chart",
+    },
 }
 
 DEFAULT_NICHE_PROFILE: Dict[str, Any] = NICHE_VISUAL_PROFILES["AI & Future Tech"]
@@ -289,6 +341,18 @@ CINEMA_STYLE_PRESETS: Dict[str, Dict[str, str]] = {
         "lighting_signature": "Radiant golden god-rays, dramatic rim eclipses, shimmering particulate dust and natural light refraction",
         "color_grade": "Awe-inspiring deep indigo shadows, luminous solar gold highlights, expansive theatrical contrast",
         "motion_feel": "Majestic weightless drifting views, soaring aerial sweeps, and graceful slow-motion physics",
+    },
+    "🎩 Gritty 1920s Noir Crime (Peaky Blinders)": {
+        "camera_rig": "Anamorphic 1920s period crime film aesthetic with coarse organic grain, weathered wet textures, and deep atmospheric smoke",
+        "lighting_signature": "Flickering amber gaslight, furnace glow through coal soot, stark window shafts cutting dusty cigar smoke",
+        "color_grade": "Muted steel-slate blues, warm tobacco amber skin tones, crushed soot-black shadows",
+        "motion_feel": "Steely deliberate low-angle slow-motion struts and smoky atmospheric tracking sweeps",
+    },
+    "⛓️ High-Stakes Prison Thriller (Prison Break)": {
+        "camera_rig": "Taut high-contrast thriller film aesthetic with tight claustrophobic framing and razor-sharp gritty texture",
+        "lighting_signature": "Harsh overhead prison corridor fluorescents, sweeping night searchlight beams, cold metallic steel reflections",
+        "color_grade": "Desaturated concrete steel-teal, stark chalky highlights, brooding thriller contrast",
+        "motion_feel": "Urgent tight tracking turns, tense overhead blueprint reveals, and high-pressure close perspectives",
     },
 }
 
@@ -330,6 +394,14 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "High-stakes modern financial documentary score at 100 BPM, crisp minimal grand piano motif, taut rhythmic "
         "pizzicato strings, punchy muted electronic beat, authoritative and energetic corporate storytelling mood, "
         "strictly instrumental, no vocals"
+    ),
+    "🎩 1920s Gritty Crime & Noir Blues (Dark Guitar, Low Cello & Stomp)": (
+        "Brooding 1920s industrial gang crime drama score at 82 BPM, gravelly dark baritone guitar riff, deep resonant "
+        "solo cello drone, heavy rhythmic stomp percussion, smoky vintage noir atmosphere, strictly instrumental, no vocals"
+    ),
+    "⛓️ High-Stakes Prison Escape Tension (Sub-Bass Pulse, Ticks & Dark Strings)": (
+        "Relentless prison breakout thriller score at 112 BPM, taut metallic clockwork ticks, deep sub-bass heartbeat pulse, "
+        "urgent staccato low strings, dark atmospheric tension swells, strictly instrumental, no vocals"
     ),
     "🎵 Upload My Own Custom BGM Track (.mp3 / .wav)": "__CUSTOM_UPLOAD__",
 }
@@ -1556,9 +1628,9 @@ class OmniStudioConfig:
 
     @property
     def likeness_reference_paths(self) -> List[Path]:
-        """Returns user's on-disk likeness references (`image_12.png`, `image_13.png`, `image_14.png`)."""
+        """Returns user's on-disk likeness references (`image_34..36` prioritized, falling back to `image_12..14`)."""
         paths: List[Path] = []
-        for fname in ("image_12.png", "image_13.png", "image_14.png"):
+        for fname in ("image_34.png", "image_35.png", "image_36.png", "image_12.png", "image_13.png", "image_14.png"):
             p = self.likeness_dir / fname
             if p.exists():
                 paths.append(p)
@@ -1566,8 +1638,11 @@ class OmniStudioConfig:
 
     @property
     def thumbnail_style_sample_path(self) -> Optional[Path]:
-        p = self.likeness_dir / "image_11.png"
-        return p if p.exists() else None
+        for fname in ("image_37.png", "image_11.png"):
+            p = self.likeness_dir / fname
+            if p.exists():
+                return p
+        return None
 
 
 _VERTEX_ADC_CACHE: Dict[str, Any] = {"checked": False, "creds": None, "project": ""}

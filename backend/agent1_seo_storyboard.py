@@ -156,6 +156,7 @@ def _build_dynamic_baseline_storyboard(
     target_duration_minutes: float,
     competitors: List[CompetitorVideoInsight],
     autocomplete_kws: List[str],
+    series_context: Optional[Dict[str, Any]] = None,
 ) -> Agent1Output:
     """
     Constructs a 100% generic, niche-adapted baseline `Agent1Output` for ANY topic & niche,
@@ -365,6 +366,54 @@ def _build_dynamic_baseline_storyboard(
     short_words = [w for w in topic.split() if len(w) > 2][:3]
     thumb_headline = (" ".join(short_words).upper() + " TRUTH!") if short_words else "THE HIDDEN TRUTH!"
 
+    ser_id = str((series_context or {}).get("series_id") or "").strip()
+    ser_title = str((series_context or {}).get("series_title") or "").strip()
+    ep_num = int((series_context or {}).get("episode_number") or 0)
+    prev_recap = str((series_context or {}).get("previous_episode_recap") or "").strip()
+    prev_cliff = str((series_context or {}).get("previous_cliffhanger") or "").strip()
+    locked_cb = str((series_context or {}).get("character_bible") or "").strip()
+    locked_anchor = str((series_context or {}).get("character_anchor_prompt") or "").strip()
+    lead_name = str((series_context or {}).get("lead_character_name") or "").strip()
+
+    next_cliff = ""
+    if ser_id:
+        ep_tag = f"Episode {ep_num:02d}" if ep_num > 0 else "New Episode"
+        titles = [
+            f"{ser_title} Ep {ep_num:02d}: {topic}"[:95],
+            f"{topic} | {ser_title} ({ep_tag})"[:95],
+            f"{lead_name or 'He'} Walked Into a Trap! ({ser_title} Ep {ep_num:02d})"[:95],
+        ]
+        if is_hinglish:
+            hook_script = (
+                f"{lead_name or 'Uska'} saamrajya girne hi wala tha... lekin is tabahi ke peeche woh ek sauda tha "
+                f"jisne sab kuch badal diya! {topic} ki asli shuruwat wahin se hoti hai jahan kisi ko shaq tak nahi tha."
+            )
+            next_cliff = (
+                f"Agli subah ek band lifafa uski table par milta hai — usmein likhe teen naam sab kuch palat denge. "
+                f"Episode {ep_num + 1:02d} miss mat karna!"
+            )
+            outro_cta = f"{next_cliff} Comment mein batao aapko kis par sabse bada shaq hai aur subscribe zaroor karo!"
+        elif is_hindi:
+            hook_script = (
+                f"{lead_name or 'उसका'} पूरा साम्राज्य ढहने की कगार पर था... लेकिन इस साज़िश की जड़ उस एक सौदे में थी "
+                f"जिसने सब कुछ बदल दिया! {topic} की असली कहानी यहीं से शुरू होती है।"
+            )
+            next_cliff = (
+                f"अंधेरी रात में दरवाज़े पर एक अनजान दस्तक होती है — और आने वाला व्यक्ति पूरे खेल को पलटने वाला है। "
+                f"एपिसोड {ep_num + 1:02d} के लिए जुड़े रहिए!"
+            )
+            outro_cta = f"{next_cliff} कमेंट में अपनी थ्योरी लिखिए और चैनल को सब्सक्राइब कीजिए!"
+        else:
+            hook_script = (
+                f"{lead_name or 'His'} empire stood seconds from collapse... yet to understand how it fell, "
+                f"we have to rewind to the midnight deal behind {topic} that nobody saw coming."
+            )
+            next_cliff = (
+                f"Before dawn breaks, an unmarked ledger slides under the door — bearing one signature that changes everything. "
+                f"Episode {ep_num + 1:02d} begins right where the betrayal lands!"
+            )
+            outro_cta = f"{next_cliff} Drop your theory in the comments and subscribe before the next episode drops!"
+
     return Agent1Output(
         topic=topic,
         niche=niche,
@@ -398,6 +447,13 @@ def _build_dynamic_baseline_storyboard(
             f"Dramatic photorealistic centerpiece subject bathed in volumetric rim lighting, cinematic depth of field, "
             f"and glowing atmospheric accents representing '{topic}' ({prof['visual_style']})"
         ),
+        character_bible=locked_cb,
+        character_anchor_prompt=locked_anchor,
+        series_id=ser_id,
+        series_title=ser_title,
+        episode_number=ep_num,
+        previous_episode_recap=prev_cliff or prev_recap,
+        next_episode_cliffhanger=next_cliff,
     )
 
 
@@ -407,6 +463,7 @@ def run_agent1_seo_and_storyboard(
     language_tone: str,
     *,
     target_duration_minutes: float = 6.0,
+    series_context: Optional[Dict[str, Any]] = None,
     config: Optional[OmniStudioConfig] = None,
 ) -> Agent1Output:
     """
@@ -416,7 +473,13 @@ def run_agent1_seo_and_storyboard(
     competitors = scan_youtube_top_videos(topic, niche, api_key=cfg.youtube_api_key, max_results=6)
     autocomplete_kws = fetch_youtube_autocomplete_keywords(topic, niche)
     baseline = _build_dynamic_baseline_storyboard(
-        topic, niche, language_tone, target_duration_minutes, competitors, autocomplete_kws
+        topic,
+        niche,
+        language_tone,
+        target_duration_minutes,
+        competitors,
+        autocomplete_kws,
+        series_context=series_context,
     )
 
     if not cfg.has_valid_gemini_key:
@@ -429,6 +492,17 @@ def run_agent1_seo_and_storyboard(
             {"title": c.title, "channel": c.channel_title, "views": c.view_count}
             for c in competitors[:6]
         ]
+        series_block = ""
+        if series_context and series_context.get("series_id"):
+            series_block = (
+                f"\n=== EPISODIC SERIES CONTINUITY ENGINE ===\n"
+                f"Series Title: {series_context.get('series_title', '')} | Episode #{int(series_context.get('episode_number') or 1):02d}\n"
+                f"World Rules & Era Lock: {series_context.get('world_rules', '')}\n"
+                f"Locked Cast (MUST keep EXACT names, ages, faces & wardrobe):\n{series_context.get('character_bible', '')}\n"
+                f"Previous Episode Recap / Cliffhanger to Continue From: {series_context.get('previous_cliffhanger') or series_context.get('previous_episode_recap') or 'Series Premiere — establish high-stakes conflict immediately.'}\n"
+                f"- COLD OPEN RULE: Invert the timeline in Beat 1 (0:00–0:45)! Open mid-climax or high-tension crisis featuring {series_context.get('lead_character_name') or 'the lead'} before flashing back.\n"
+                f"- CLIFFHANGER RULE: End `outro_cta_script` and fill `next_episode_cliffhanger` with a suspenseful unresolved twist previewing Episode #{int(series_context.get('episode_number') or 1) + 1:02d}.\n"
+            )
         prompt = (
             f"You are Agent 1 (Search, SEO & High-Retention Storyboard Director) inside OMNI STUDIO.\n"
             f"Target Topic: {topic}\n"
@@ -437,7 +511,8 @@ def run_agent1_seo_and_storyboard(
             f"Target Video Duration: {target_duration_minutes:.1f} minutes ({int(target_duration_minutes * 60)} seconds)\n"
             f"Niche Visual Aesthetic: {prof['visual_style']}\n"
             f"Top YouTube Videos Discovered via API: {json.dumps(comp_summary, ensure_ascii=False)}\n"
-            f"YouTube Autocomplete Keywords: {autocomplete_kws[:15]}\n\n"
+            f"YouTube Autocomplete Keywords: {autocomplete_kws[:15]}\n"
+            f"{series_block}\n"
             f"INSTRUCTIONS:\n"
             f"1. Research current facts, high-retention hooks, and common viewer questions for '{topic}' using Google Search.\n"
             f"2. Write 3 genuinely irresistible, SEO-rich high-CTR YouTube titles (< 70 chars each) and set `selected_title`.\n"
@@ -490,6 +565,17 @@ def run_agent1_seo_and_storyboard(
             parsed["niche"] = niche
             parsed["language_tone"] = language_tone
             parsed["target_duration_minutes"] = target_duration_minutes
+            if series_context and series_context.get("series_id"):
+                parsed["series_id"] = str(series_context["series_id"])
+                parsed["series_title"] = str(series_context.get("series_title") or "")
+                parsed["episode_number"] = int(series_context.get("episode_number") or 1)
+                parsed["previous_episode_recap"] = str(
+                    series_context.get("previous_cliffhanger") or series_context.get("previous_episode_recap") or ""
+                )
+                if series_context.get("character_bible"):
+                    parsed["character_bible"] = str(series_context["character_bible"])
+                if series_context.get("character_anchor_prompt"):
+                    parsed["character_anchor_prompt"] = str(series_context["character_anchor_prompt"])
             # Guarantee >= 20 tags
             if len(parsed.get("tags", [])) < 20:
                 parsed["tags"] = list(dict.fromkeys(list(parsed.get("tags", [])) + baseline.tags))[:26]

@@ -101,7 +101,21 @@ from backend.zero_cost_studio import (
     extract_viral_shorts_from_long_video,
     run_zero_cost_stock_batch,
 )
-from backend.schemas import Agent1Output, Agent2Output, Agent3Output, Agent4Output, SceneClipSpec
+from backend.schemas import (
+    Agent1Output,
+    Agent2Output,
+    Agent3Output,
+    Agent4Output,
+    SceneClipSpec,
+    SeriesBible,
+    SeriesCharacterLock,
+)
+from backend.series_engine import (
+    build_series_episode_context,
+    generate_locked_character_portrait,
+    generate_series_bible_and_cast,
+    record_episode_continuity,
+)
 from render_engine.thumbnail_studio import generate_high_ctr_thumbnail
 from storage.cloud_sync import (
     ensure_project_renders_local,
@@ -693,6 +707,9 @@ def _init_session_state() -> None:
         "omni_channel_title": "",
         "omni_playlist_id": "NONE",
         "omni_playlist_title": "(No Playlist)",
+        "omni_creation_mode": "standalone",
+        "omni_series_id": "",
+        "omni_episode_number": 1,
         "newly_connected_secret_toml": "",
         "agent1_output": None,      # Dict matching Agent1Output
         "agent2_output": None,      # Dict matching Agent2Output
@@ -708,6 +725,19 @@ def _init_session_state() -> None:
             st.session_state[k] = v
 
 
+def _get_active_series_context(a1_obj: Optional[Agent1Output] = None) -> Optional[Dict[str, Any]]:
+    """Loads Series continuity & locked lead portrait path when the active project belongs to a Series."""
+    sid = (a1_obj.series_id if a1_obj else "") or st.session_state.get("omni_series_id", "")
+    if not sid:
+        return None
+    s_rec = db.get_series(sid)
+    if not s_rec or not s_rec.get("bible_data"):
+        return None
+    bible = SeriesBible.model_validate(s_rec["bible_data"])
+    ep_num = (a1_obj.episode_number if (a1_obj and a1_obj.episode_number) else int(st.session_state.get("omni_episode_number") or 1))
+    return build_series_episode_context(bible, ep_num)
+
+
 def _clear_step1_widget_keys() -> None:
     """Clears cached Step 1 form widget state when switching/regenerating a project."""
     for k in list(st.session_state.keys()):
@@ -721,6 +751,7 @@ def _reset_workspace() -> None:
         "omni_step",
         "omni_project_id",
         "omni_topic",
+        "omni_episode_number",
         "agent1_output",
         "agent2_output",
         "agent3_output",
@@ -757,6 +788,14 @@ def _load_project_into_session(project_id: str) -> None:
     st.session_state["agent2_output"] = proj.get("agent2_data")
     st.session_state["agent3_output"] = proj.get("agent3_data")
     st.session_state["agent4_output"] = proj.get("agent4_data")
+    if proj.get("series_id"):
+        st.session_state["omni_creation_mode"] = "series"
+        st.session_state["omni_series_id"] = str(proj.get("series_id") or "")
+        st.session_state["omni_episode_number"] = max(1, int(proj.get("episode_number") or 1))
+    else:
+        st.session_state["omni_creation_mode"] = "standalone"
+        st.session_state["omni_series_id"] = ""
+        st.session_state["omni_episode_number"] = 1
     st.session_state["omni_step"] = max(0, min(4, int(proj.get("current_step") or 1)))
     st.session_state["publish_balloons_shown"] = False
     # Restore finished video/thumbnail from Google Cloud Storage on-demand if missing locally
@@ -1171,7 +1210,12 @@ st.markdown(
         f'<span class="omni-chip">📺 {active_ch_lbl}</span>'
         f'<span class="omni-chip">📂 {active_pl_lbl}</span>'
         f'<span class="omni-chip">🔗 {len(all_connected_channels)} Channel(s) Connected</span>'
-        '</div>'
+        + (
+            f'<span class="omni-chip">🎞️ Series Ep {int(st.session_state.get("omni_episode_number") or 1):02d}</span>'
+            if st.session_state.get("omni_series_id")
+            else ""
+        )
+        + '</div>'
         '</div>'
     ),
     unsafe_allow_html=True,
@@ -1428,6 +1472,394 @@ def _render_zero_cost_visual_builder(
     return attached_cnt
 
 
+def _render_series_engine_hub() -> None:
+    """
+    Renders the OMNI STUDIO: THE SERIES ENGINE creation & continuity studio inside Step 1:
+    - Series Selector / New Series Generator (on-the-fly World Rules + 2–4 Locked Cast Members)
+    - On-the-Fly Reference Portrait Generator (0-Credit Flow Nano Banana 2.1, Vertex, or Custom Upload)
+    - Episode Builder & Previous-Episode Cliffhanger Continuity Tracker
+    """
+    all_series = db.list_series(limit=50)
+    cur_sid = st.session_state.get("omni_series_id", "")
+
+    with st.container(border=True):
+        st.markdown("#### 🎞️ Series Bible & World Architect")
+        series_opts: Dict[str, str] = {"➕ Create a New Episodic Series...": "__NEW__"}
+        for s_rec in all_series:
+            eps_cnt = len(db.list_series_episodes(s_rec["id"]))
+            lbl = f"📺 {s_rec['title']} ({s_rec['sub_niche'].split('(')[0].strip()} · {eps_cnt} Ep)"
+            series_opts[lbl] = s_rec["id"]
+
+        opt_labels = list(series_opts.keys())
+        sel_idx = 0
+        for idx_o, lbl_o in enumerate(opt_labels):
+            if series_opts[lbl_o] == cur_sid:
+                sel_idx = idx_o
+                break
+
+        picked_ser_lbl = st.selectbox(
+            "Select Existing Series or Create New:",
+            options=opt_labels,
+            index=sel_idx,
+            key="series_selector_pick",
+        )
+        picked_sid = series_opts[picked_ser_lbl]
+        if picked_sid != "__NEW__" and picked_sid != cur_sid:
+            st.session_state["omni_series_id"] = picked_sid
+            st.rerun()
+
+        if picked_sid == "__NEW__":
+            st.session_state["omni_series_id"] = ""
+            st.caption("Quick-fill a gritty series preset or type your own premise below:")
+            qp_cols = st.columns(2)
+            _series_presets = [
+                (
+                    "🎩 1920s Crime Saga (Peaky Blinders Style)",
+                    "The Iron Crown Syndicate",
+                    "1920s Birmingham docklands crime empire battling corrupt inspectors, underground bookmakers, and betrayal from within.",
+                    "1920s Crime Saga (Peaky Blinders)",
+                    "🎩 Gritty 1920s Noir Crime (Peaky Blinders)",
+                    "🎩 1920s Gritty Crime & Noir Blues (Dark Guitar, Low Cello & Stomp)",
+                ),
+                (
+                    "⛓️ Prison Escape Thriller (Prison Break Style)",
+                    "Blackstone Penitentiary: Zero Hour",
+                    "A brilliant structural engineer gets intentionally incarcerated to break his wrongly framed ally out before execution day.",
+                    "Prison Escape Thriller (Prison Break)",
+                    "⛓️ High-Stakes Prison Thriller (Prison Break)",
+                    "⛓️ High-Stakes Prison Escape Tension (Sub-Bass Pulse, Ticks & Dark Strings)",
+                ),
+            ]
+            for qp_i, (b_lbl, p_title, p_prem, p_niche, p_cin, p_bgm) in enumerate(_series_presets):
+                with qp_cols[qp_i % 2]:
+                    if st.button(b_lbl, use_container_width=True, key=f"series_quick_preset_{qp_i}"):
+                        st.session_state["series_new_title"] = p_title
+                        st.session_state["series_new_premise"] = p_prem
+                        st.session_state["series_new_niche"] = p_niche
+                        st.session_state["series_new_cinema"] = p_cin
+                        st.session_state["series_new_bgm"] = p_bgm
+                        st.rerun()
+
+            s_title_in = st.text_input(
+                "Series Title:",
+                placeholder="e.g., The Midnight Syndicate of 1925, Cellblock Zero...",
+                key="series_new_title",
+            )
+            s_prem_in = st.text_area(
+                "Series Premise & World Conflict:",
+                height=72,
+                placeholder="Core stakes, era, setting, and what drives every episode...",
+                key="series_new_premise",
+            )
+            sc_1, sc_2, sc_3 = st.columns([1.2, 1.2, 0.8])
+            with sc_1:
+                series_niche_opts = list(SUPPORTED_NICHES)
+                default_sn_idx = (
+                    series_niche_opts.index("1920s Crime Saga (Peaky Blinders)")
+                    if "1920s Crime Saga (Peaky Blinders)" in series_niche_opts
+                    else 0
+                )
+                s_niche_in = st.selectbox(
+                    "Sub-Niche / Genre:",
+                    options=series_niche_opts,
+                    index=default_sn_idx,
+                    key="series_new_niche",
+                )
+            with sc_2:
+                s_lang_in = st.selectbox(
+                    "Voice Language & Tone:",
+                    options=SUPPORTED_LANGUAGES,
+                    index=0,
+                    key="series_new_lang",
+                )
+            with sc_3:
+                s_cast_cnt = st.number_input(
+                    "Cast Size:",
+                    min_value=2,
+                    max_value=4,
+                    value=3,
+                    step=1,
+                    key="series_new_cast_cnt",
+                )
+            sc_4, sc_5 = st.columns(2)
+            with sc_4:
+                cin_opts = list(CINEMA_STYLE_PRESETS.keys())
+                default_cin_idx = (
+                    cin_opts.index("🎩 Gritty 1920s Noir Crime (Peaky Blinders)")
+                    if "🎩 Gritty 1920s Noir Crime (Peaky Blinders)" in cin_opts
+                    else 0
+                )
+                s_cin_in = st.selectbox(
+                    "Cinema Look Preset:",
+                    options=cin_opts,
+                    index=default_cin_idx,
+                    key="series_new_cinema",
+                )
+            with sc_5:
+                s_bgm_in = st.selectbox(
+                    "Series Score Style:",
+                    options=list(BGM_SCORE_PRESETS.keys()),
+                    index=0,
+                    key="series_new_bgm",
+                )
+
+            if st.button("✨ Generate Series Bible & Cast On-the-Fly", type="primary", use_container_width=True, key="series_btn_create"):
+                if not s_title_in.strip():
+                    st.warning("Enter a Series Title first.")
+                else:
+                    with st.status(f"🎭 Creating '{s_title_in.strip()}' Bible & Cast...", expanded=True) as ser_st:
+                        new_sid = db.create_series(
+                            s_title_in.strip(),
+                            s_prem_in.strip(),
+                            s_niche_in,
+                            s_lang_in,
+                        )
+                        bible_obj = generate_series_bible_and_cast(
+                            title=s_title_in.strip(),
+                            premise=s_prem_in.strip(),
+                            sub_niche=s_niche_in,
+                            language_tone=s_lang_in,
+                            cinema_preset=s_cin_in,
+                            bgm_preset=s_bgm_in,
+                            num_characters=int(s_cast_cnt),
+                            series_id=new_sid,
+                            config=cfg,
+                        )
+                        db.update_series_bible(new_sid, bible_obj.model_dump())
+                        st.session_state["omni_series_id"] = new_sid
+                        st.session_state["omni_niche"] = s_niche_in
+                        st.session_state["omni_language"] = s_lang_in
+                        st.session_state["omni_cinema_preset"] = s_cin_in
+                        st.session_state["omni_bgm_preset"] = s_bgm_in
+                        ser_st.update(label=f"✅ '{bible_obj.title}' & {len(bible_obj.characters)} Locked Characters Ready!", state="complete", expanded=False)
+                    st.rerun()
+            return
+
+    # Existing Series Selected -> Cast Lock Studio + Episode Continuity Builder
+    ser_rec = db.get_series(picked_sid)
+    if not ser_rec or not ser_rec.get("bible_data"):
+        st.warning("Could not load Series Bible.")
+        return
+
+    bible = SeriesBible.model_validate(ser_rec["bible_data"])
+    series_dir = cfg.projects_dir / "series" / sanitize_slug(picked_sid, 24)
+    series_dir.mkdir(parents=True, exist_ok=True)
+    mcp_url_ser = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+
+    with st.expander(f"🎭 On-the-Fly Cast Lock Studio · {bible.title} ({len(bible.characters)} Characters)", expanded=True):
+        st.caption(
+            "Lock each character's look & generate their reference portrait **once on the fly** ($0 via Flow Nano Banana 2.1 or Vertex). "
+            "Every future Episode automatically reuses these locked faces & wardrobe!"
+        )
+        ed_world_rules = st.text_area(
+            "🌍 Series World & Era Rules Lock:",
+            value=bible.world_rules,
+            height=70,
+            key=f"series_world_{picked_sid}",
+        )
+
+        edited_chars: List[SeriesCharacterLock] = []
+        for row_s in range(0, len(bible.characters), 2):
+            c_cols = st.columns(2)
+            for col_off, ch_obj in enumerate(bible.characters[row_s : row_s + 2]):
+                ch_i = row_s + col_off
+                with c_cols[col_off]:
+                    with st.container(border=True):
+                        p_exists = bool((ch_obj.portrait_path or "").strip()) and Path(ch_obj.portrait_path).exists()
+                        badge_txt = "🔒 Portrait Locked" if p_exists else "📝 Text Lock Ready"
+                        st.markdown(f"**{ch_obj.name}** · `{ch_obj.role}` · {badge_txt}")
+                        if p_exists:
+                            st.image(str(ch_obj.portrait_path), width=220)
+
+                        new_ch_name = st.text_input("Name:", value=ch_obj.name, key=f"series_ch_name_{picked_sid}_{ch_i}")
+                        new_ch_role = st.text_input("Role:", value=ch_obj.role, key=f"series_ch_role_{picked_sid}_{ch_i}")
+                        new_ch_desc = st.text_area(
+                            "Immutable Appearance & Wardrobe Lock:",
+                            value=ch_obj.visual_description,
+                            height=88,
+                            key=f"series_ch_desc_{picked_sid}_{ch_i}",
+                        )
+                        new_ch_obj = SeriesCharacterLock(
+                            name=new_ch_name.strip() or ch_obj.name,
+                            role=new_ch_role.strip() or ch_obj.role,
+                            visual_description=new_ch_desc.strip() or ch_obj.visual_description,
+                            portrait_prompt=ch_obj.portrait_prompt,
+                            portrait_path=ch_obj.portrait_path,
+                            flow_character_synced=ch_obj.flow_character_synced,
+                        )
+
+                        pb_1, pb_2 = st.columns(2)
+                        with pb_1:
+                            if st.button("🍌 Flow Portrait (0 cr)", use_container_width=True, key=f"series_gen_flow_{picked_sid}_{ch_i}"):
+                                try:
+                                    with st.spinner(f"Generating 0-cr portrait for {new_ch_obj.name}..."):
+                                        out_png, _ = generate_locked_character_portrait(
+                                            new_ch_obj,
+                                            series_dir,
+                                            mode="flow_0cr",
+                                            flow_mcp_url=mcp_url_ser,
+                                            config=cfg,
+                                        )
+                                    new_ch_obj.portrait_path = str(out_png)
+                                    bible.characters[ch_i] = new_ch_obj
+                                    bible.world_rules = ed_world_rules.strip()
+                                    db.update_series_bible(picked_sid, bible.model_dump())
+                                    st.toast(f"Locked portrait ready for {new_ch_obj.name}!", icon="🔒")
+                                    st.rerun()
+                                except Exception as p_exc:
+                                    st.error(f"Flow portrait skipped: {p_exc}")
+                        with pb_2:
+                            if st.button("☁️ Vertex Portrait", use_container_width=True, key=f"series_gen_vtx_{picked_sid}_{ch_i}"):
+                                try:
+                                    with st.spinner(f"Generating Vertex portrait for {new_ch_obj.name}..."):
+                                        out_png, _ = generate_locked_character_portrait(
+                                            new_ch_obj,
+                                            series_dir,
+                                            mode="vertex",
+                                            config=cfg,
+                                        )
+                                    new_ch_obj.portrait_path = str(out_png)
+                                    bible.characters[ch_i] = new_ch_obj
+                                    bible.world_rules = ed_world_rules.strip()
+                                    db.update_series_bible(picked_sid, bible.model_dump())
+                                    st.toast(f"Locked portrait ready for {new_ch_obj.name}!", icon="🔒")
+                                    st.rerun()
+                                except Exception as p_exc:
+                                    st.error(f"Vertex portrait skipped: {p_exc}")
+
+                        up_char_img = st.file_uploader(
+                            "📁 Upload Custom Portrait (.png/.jpg):",
+                            type=["png", "jpg", "jpeg", "webp"],
+                            key=f"series_up_port_{picked_sid}_{ch_i}",
+                        )
+                        if up_char_img is not None:
+                            cast_dir = series_dir / "cast"
+                            cast_dir.mkdir(parents=True, exist_ok=True)
+                            dst_cp = cast_dir / f"{sanitize_slug(new_ch_obj.name, 32)}_custom.png"
+                            dst_cp.write_bytes(up_char_img.getvalue())
+                            new_ch_obj.portrait_path = str(dst_cp)
+                            bible.characters[ch_i] = new_ch_obj
+                            db.update_series_bible(picked_sid, bible.model_dump())
+                            st.rerun()
+
+                        edited_chars.append(new_ch_obj)
+
+        if st.button("🔒 Save & Lock Cast & World Rules", use_container_width=True, key=f"series_save_cast_{picked_sid}"):
+            bible.world_rules = ed_world_rules.strip()
+            bible.characters = edited_chars
+            db.update_series_bible(picked_sid, bible.model_dump())
+            st.success("✅ Series Cast & World Rules saved and locked!")
+
+    # Episode Builder & Continuity Tracker
+    past_eps = db.list_series_episodes(picked_sid)
+    next_ep_default = (max((int(e.get("episode_number") or 0) for e in past_eps), default=0) + 1)
+    with st.container(border=True):
+        st.markdown(f"#### 📺 Episode Builder · {bible.title}")
+        if past_eps:
+            with st.expander(f"📚 Previously Created Episodes ({len(past_eps)})", expanded=False):
+                for ep_r in past_eps:
+                    ec1, ec2 = st.columns([3.0, 1.0])
+                    with ec1:
+                        st.markdown(f"**Ep {int(ep_r.get('episode_number') or 0):02d}:** {ep_r['topic']} · `{_friendly_project_status(ep_r.get('status') or '')}`")
+                    with ec2:
+                        if st.button("Load ➡️", use_container_width=True, key=f"series_load_ep_{ep_r['id']}"):
+                            _load_project_into_session(ep_r["id"])
+                            st.rerun()
+
+        ep_c1, ep_c2, ep_c3 = st.columns([0.8, 2.2, 0.9])
+        with ep_c1:
+            ep_num_in = st.number_input(
+                "Episode #:",
+                min_value=1,
+                max_value=999,
+                value=next_ep_default,
+                step=1,
+                key=f"series_ep_num_{picked_sid}",
+            )
+        with ep_c2:
+            ep_topic_in = st.text_input(
+                "Episode Premise / Title Concept:",
+                placeholder="e.g., The Midnight Arms Deal at Garrison Tavern, Breaking the Infirmary Vent...",
+                key=f"series_ep_topic_{picked_sid}",
+            )
+        with ep_c3:
+            ep_dur_in = st.slider(
+                "Length (min):",
+                min_value=1.0,
+                max_value=8.0,
+                value=6.0,
+                step=0.5,
+                key=f"series_ep_dur_{picked_sid}",
+            )
+
+        ep_ctx_preview = build_series_episode_context(bible, int(ep_num_in))
+        default_prev_cliff = ep_ctx_preview.get("previous_cliffhanger") or ep_ctx_preview.get("previous_episode_recap") or ""
+        ep_prev_cliff_in = st.text_area(
+            "⏮️ Previous Episode Cliffhanger / Recap (Auto-Loaded for Continuity):",
+            value=default_prev_cliff,
+            height=68,
+            placeholder="Episode 1 premiere — leave blank or summarize opening conflict.",
+            key=f"series_ep_prev_{picked_sid}_{int(ep_num_in)}",
+        )
+
+        if st.button("✨ Generate Episode Plan & Storyboard", type="primary", use_container_width=True, key=f"series_btn_gen_ep_{picked_sid}"):
+            if not ep_topic_in.strip():
+                st.warning("Enter an Episode Premise / Title Concept above first.")
+            else:
+                ser_ctx = build_series_episode_context(bible, int(ep_num_in))
+                if ep_prev_cliff_in.strip():
+                    ser_ctx["previous_cliffhanger"] = ep_prev_cliff_in.strip()
+                    ser_ctx["previous_episode_recap"] = ep_prev_cliff_in.strip()
+
+                st.session_state["omni_topic"] = ep_topic_in.strip()
+                st.session_state["omni_niche"] = bible.sub_niche if bible.sub_niche in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+                st.session_state["omni_language"] = bible.language_tone if bible.language_tone in SUPPORTED_LANGUAGES else SUPPORTED_LANGUAGES[0]
+                st.session_state["omni_cinema_preset"] = bible.cinema_preset if bible.cinema_preset in CINEMA_STYLE_PRESETS else DEFAULT_CINEMA_PRESET
+                st.session_state["omni_bgm_preset"] = bible.bgm_preset if bible.bgm_preset in BGM_SCORE_PRESETS else DEFAULT_BGM_PRESET
+                st.session_state["omni_target_minutes"] = float(ep_dur_in)
+                st.session_state["omni_episode_number"] = int(ep_num_in)
+
+                with st.status(f"🎞️ Scripting {bible.title} · Episode {int(ep_num_in):02d}...", expanded=True) as ep_st:
+                    st.write("🔍 Crafting inverted cold open, retention beats & cliffhanger with locked cast...")
+                    a1_ep = run_agent1_seo_and_storyboard(
+                        topic=ep_topic_in.strip(),
+                        niche=st.session_state["omni_niche"],
+                        language_tone=st.session_state["omni_language"],
+                        target_duration_minutes=float(ep_dur_in),
+                        series_context=ser_ctx,
+                        config=cfg,
+                    )
+                    new_ep_pid = db.create_project(
+                        ep_topic_in.strip(),
+                        st.session_state["omni_niche"],
+                        st.session_state["omni_language"],
+                        float(ep_dur_in),
+                        target_channel_id=st.session_state.get("omni_channel_id", ""),
+                        target_channel_title=st.session_state.get("omni_channel_title", ""),
+                        target_playlist_id=st.session_state.get("omni_playlist_id", "NONE"),
+                        target_playlist_title=st.session_state.get("omni_playlist_title", "(No Playlist)"),
+                        series_id=picked_sid,
+                        episode_number=int(ep_num_in),
+                    )
+                    db.update_project_stage(
+                        new_ep_pid,
+                        current_step=1,
+                        status="step1_ready",
+                        agent1_data=a1_ep.model_dump(),
+                        series_id=picked_sid,
+                        episode_number=int(ep_num_in),
+                    )
+                    record_episode_continuity(db, picked_sid, int(ep_num_in), new_ep_pid, a1_ep)
+                    st.session_state["omni_project_id"] = new_ep_pid
+                    st.session_state["agent1_output"] = a1_ep.model_dump()
+                    _clear_step1_widget_keys()
+                    st.session_state["agent2_output"] = None
+                    st.session_state["agent3_output"] = None
+                    st.session_state["agent4_output"] = None
+                    ep_st.update(label=f"✅ Episode {int(ep_num_in):02d} Storyboard Ready!", state="complete", expanded=False)
+                st.rerun()
+
+
 # ==============================================================================
 # PRE-STEP (STEP 0) — CHANNEL & PLAYLIST SELECTOR
 # ==============================================================================
@@ -1611,169 +2043,190 @@ elif step == 1:
         unsafe_allow_html=True,
     )
 
-    has_existing_plan = bool(st.session_state.get("agent1_output"))
-    with st.expander(
-        "🎨 Studio Templates — Pick a Format to Auto-Configure Niche, Voice & Cinema Style",
-        expanded=not has_existing_plan,
-    ):
-        for row_start in range(0, len(STUDIO_TEMPLATES), 3):
-            t_cols = st.columns(3)
-            for col, tpl in zip(t_cols, STUDIO_TEMPLATES[row_start : row_start + 3]):
-                with col:
-                    img_uri = _load_ui_asset_b64(tpl["image"])
-                    img_tag = f'<img src="{img_uri}" alt="{tpl["title"]}" />' if img_uri else ""
-                    st.markdown(
-                        (
-                            '<div class="omni-tpl-card">'
-                            '<div class="omni-tpl-media">'
-                            f'{img_tag}'
-                            '<div class="omni-tpl-overlay"></div>'
-                            f'<span class="omni-tpl-badge">{tpl["badge"]}</span>'
-                            f'<span class="omni-tpl-len">{tpl["length_lbl"]}</span>'
-                            '</div>'
-                            '<div class="omni-tpl-body">'
-                            f'<div class="omni-tpl-title">{tpl["title"]}</div>'
-                            f'<div class="omni-tpl-desc">{tpl["desc"]}</div>'
-                            '</div>'
-                            '</div>'
-                        ),
-                        unsafe_allow_html=True,
-                    )
-                    if st.button(
-                        f"Use {tpl['title'].split(' ')[0]} Template →",
-                        key=f"use_tpl_{tpl['id']}",
-                        use_container_width=True,
-                    ):
-                        if tpl["niche"] in SUPPORTED_NICHES:
-                            st.session_state["omni_niche"] = tpl["niche"]
-                            st.session_state["input_niche_field"] = tpl["niche"]
-                        if tpl["language"] in SUPPORTED_LANGUAGES:
-                            st.session_state["omni_language"] = tpl["language"]
-                            st.session_state["input_lang_field"] = tpl["language"]
-                        st.session_state["omni_target_minutes"] = float(tpl["minutes"])
-                        st.session_state["input_dur_field"] = float(tpl["minutes"])
-                        if tpl["cinema"] in CINEMA_STYLE_PRESETS:
-                            st.session_state["omni_cinema_preset"] = tpl["cinema"]
-                        if not (st.session_state.get("omni_topic") or "").strip():
-                            st.session_state["omni_topic"] = tpl["sample_topic"]
-                            st.session_state["input_topic_field"] = tpl["sample_topic"]
-                        st.toast(f"Applied '{tpl['title']}' studio template!", icon="✨")
-                        st.rerun()
-
-    st.markdown(
-        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>HOW IT WORKS · STEP 01</div>'
-        '<h2 class="omni-section-h2">Topic, Titles &amp; Storyboard Plan<span class="accent-dot">.</span></h2>',
-        unsafe_allow_html=True,
+    mode_opts = ["standalone", "series"]
+    cur_cm = st.session_state.get("omni_creation_mode", "standalone")
+    picked_cm = st.radio(
+        "🎬 Studio Mode:",
+        options=mode_opts,
+        index=mode_opts.index(cur_cm) if cur_cm in mode_opts else 0,
+        format_func=lambda m: (
+            "🎬 Standalone Video (Single Topic)"
+            if m == "standalone"
+            else "🎞️ Series Engine (Multi-Episode Saga · Locked Cast & Cliffhangers)"
+        ),
+        horizontal=True,
+        key="s1_creation_mode_radio",
     )
+    st.session_state["omni_creation_mode"] = picked_cm
 
-    with st.container(border=True):
-        topic_val = st.text_input(
-            "🎯 Video Topic:",
-            value=st.session_state["omni_topic"],
-            placeholder="e.g., Khatu Shyam Baba ka Rahasya, How Electric Cars Work, Top 10 AI Tools...",
-            key="input_topic_field",
+    if picked_cm == "series":
+        _render_series_engine_hub()
+    else:
+        has_existing_plan = bool(st.session_state.get("agent1_output"))
+        with st.expander(
+            "🎨 Studio Templates — Pick a Format to Auto-Configure Niche, Voice & Cinema Style",
+            expanded=not has_existing_plan,
+        ):
+            for row_start in range(0, len(STUDIO_TEMPLATES), 3):
+                t_cols = st.columns(3)
+                for col, tpl in zip(t_cols, STUDIO_TEMPLATES[row_start : row_start + 3]):
+                    with col:
+                        img_uri = _load_ui_asset_b64(tpl["image"])
+                        img_tag = f'<img src="{img_uri}" alt="{tpl["title"]}" />' if img_uri else ""
+                        st.markdown(
+                            (
+                                '<div class="omni-tpl-card">'
+                                '<div class="omni-tpl-media">'
+                                f'{img_tag}'
+                                '<div class="omni-tpl-overlay"></div>'
+                                f'<span class="omni-tpl-badge">{tpl["badge"]}</span>'
+                                f'<span class="omni-tpl-len">{tpl["length_lbl"]}</span>'
+                                '</div>'
+                                '<div class="omni-tpl-body">'
+                                f'<div class="omni-tpl-title">{tpl["title"]}</div>'
+                                f'<div class="omni-tpl-desc">{tpl["desc"]}</div>'
+                                '</div>'
+                                '</div>'
+                            ),
+                            unsafe_allow_html=True,
+                        )
+                        if st.button(
+                            f"Use {tpl['title'].split(' ')[0]} Template →",
+                            key=f"use_tpl_{tpl['id']}",
+                            use_container_width=True,
+                        ):
+                            if tpl["niche"] in SUPPORTED_NICHES:
+                                st.session_state["omni_niche"] = tpl["niche"]
+                                st.session_state["input_niche_field"] = tpl["niche"]
+                            if tpl["language"] in SUPPORTED_LANGUAGES:
+                                st.session_state["omni_language"] = tpl["language"]
+                                st.session_state["input_lang_field"] = tpl["language"]
+                            st.session_state["omni_target_minutes"] = float(tpl["minutes"])
+                            st.session_state["input_dur_field"] = float(tpl["minutes"])
+                            if tpl["cinema"] in CINEMA_STYLE_PRESETS:
+                                st.session_state["omni_cinema_preset"] = tpl["cinema"]
+                            if not (st.session_state.get("omni_topic") or "").strip():
+                                st.session_state["omni_topic"] = tpl["sample_topic"]
+                                st.session_state["input_topic_field"] = tpl["sample_topic"]
+                            st.toast(f"Applied '{tpl['title']}' studio template!", icon="✨")
+                            st.rerun()
+
+        st.markdown(
+            '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>HOW IT WORKS · STEP 01</div>'
+            '<h2 class="omni-section-h2">Topic, Titles &amp; Storyboard Plan<span class="accent-dot">.</span></h2>',
+            unsafe_allow_html=True,
         )
-        c1, c2, c3 = st.columns([1.2, 1.3, 0.9])
-        with c1:
-            niche_val = st.selectbox(
-                "🧭 Category:",
-                options=SUPPORTED_NICHES,
-                index=SUPPORTED_NICHES.index(st.session_state["omni_niche"])
-                if st.session_state["omni_niche"] in SUPPORTED_NICHES
-                else 0,
-                key="input_niche_field",
+
+        with st.container(border=True):
+            topic_val = st.text_input(
+                "🎯 Video Topic:",
+                value=st.session_state["omni_topic"],
+                placeholder="e.g., Khatu Shyam Baba ka Rahasya, How Electric Cars Work, Top 10 AI Tools...",
+                key="input_topic_field",
             )
-        with c2:
-            lang_val = st.selectbox(
-                "🗣️ Language & Voice Style:",
-                options=SUPPORTED_LANGUAGES,
-                index=SUPPORTED_LANGUAGES.index(st.session_state["omni_language"])
-                if st.session_state["omni_language"] in SUPPORTED_LANGUAGES
-                else 0,
-                key="input_lang_field",
-            )
-        with c3:
-            dur_val = st.slider(
-                "⏱️ Target Length (min):",
-                min_value=1.0,
-                max_value=8.0,
-                value=float(st.session_state["omni_target_minutes"]),
-                step=0.5,
-                help="Longer videos automatically include more visual scenes for smooth pacing.",
-                key="input_dur_field",
-            )
-
-        bgm_presets_s1 = list(BGM_SCORE_PRESETS.keys())
-        cur_bgm_s1 = st.session_state.get("omni_bgm_preset", DEFAULT_BGM_PRESET)
-        bgm_val_s1 = st.selectbox(
-            "🎼 Background Music Style:",
-            options=bgm_presets_s1,
-            index=bgm_presets_s1.index(cur_bgm_s1) if cur_bgm_s1 in bgm_presets_s1 else 0,
-            help="Auto-Match picks music tailored to your topic and category, or choose any style (or upload your own track in Video Studio).",
-            key="input_bgm_preset_s1",
-        )
-        st.session_state["omni_bgm_preset"] = bgm_val_s1
-
-        run_a1 = st.button(
-            "✨ Create Video Plan, Titles & Storyboard",
-            type="primary",
-            use_container_width=True,
-        )
-
-    if run_a1:
-        if not topic_val.strip():
-            st.warning("Enter a video topic above to get started.")
-        else:
-            st.session_state["omni_topic"] = topic_val.strip()
-            st.session_state["omni_niche"] = niche_val
-            st.session_state["omni_language"] = lang_val
-            st.session_state["omni_target_minutes"] = float(dur_val)
-
-            with st.status(f"✨ Creating video plan for '{topic_val.strip()}'...", expanded=True) as plan_status:
-                st.write("🔍 Researching trending titles, audience questions & keywords...")
-                a1_obj = run_agent1_seo_and_storyboard(
-                    topic=topic_val.strip(),
-                    niche=niche_val,
-                    language_tone=lang_val,
-                    target_duration_minutes=float(dur_val),
-                    config=cfg,
+            c1, c2, c3 = st.columns([1.2, 1.3, 0.9])
+            with c1:
+                niche_val = st.selectbox(
+                    "🧭 Category:",
+                    options=SUPPORTED_NICHES,
+                    index=SUPPORTED_NICHES.index(st.session_state["omni_niche"])
+                    if st.session_state["omni_niche"] in SUPPORTED_NICHES
+                    else 0,
+                    key="input_niche_field",
                 )
-                st.write("📝 Saving titles, hooks & chapter storyboard to your workspace...")
-                pid = st.session_state.get("omni_project_id")
-                existing_proj_s1 = db.get_project(pid) if pid else None
-                # Start a fresh project record if the user entered a brand-new topic (never overwrite an older video!)
-                if not pid or (
-                    existing_proj_s1
-                    and sanitize_slug(existing_proj_s1.get("topic") or "") != sanitize_slug(topic_val.strip())
-                ):
-                    pid = db.create_project(
-                        topic_val.strip(),
-                        niche_val,
-                        lang_val,
-                        float(dur_val),
+            with c2:
+                lang_val = st.selectbox(
+                    "🗣️ Language & Voice Style:",
+                    options=SUPPORTED_LANGUAGES,
+                    index=SUPPORTED_LANGUAGES.index(st.session_state["omni_language"])
+                    if st.session_state["omni_language"] in SUPPORTED_LANGUAGES
+                    else 0,
+                    key="input_lang_field",
+                )
+            with c3:
+                dur_val = st.slider(
+                    "⏱️ Target Length (min):",
+                    min_value=1.0,
+                    max_value=8.0,
+                    value=float(st.session_state["omni_target_minutes"]),
+                    step=0.5,
+                    help="Longer videos automatically include more visual scenes for smooth pacing.",
+                    key="input_dur_field",
+                )
+
+            bgm_presets_s1 = list(BGM_SCORE_PRESETS.keys())
+            cur_bgm_s1 = st.session_state.get("omni_bgm_preset", DEFAULT_BGM_PRESET)
+            bgm_val_s1 = st.selectbox(
+                "🎼 Background Music Style:",
+                options=bgm_presets_s1,
+                index=bgm_presets_s1.index(cur_bgm_s1) if cur_bgm_s1 in bgm_presets_s1 else 0,
+                help="Auto-Match picks music tailored to your topic and category, or choose any style (or upload your own track in Video Studio).",
+                key="input_bgm_preset_s1",
+            )
+            st.session_state["omni_bgm_preset"] = bgm_val_s1
+
+            run_a1 = st.button(
+                "✨ Create Video Plan, Titles & Storyboard",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if run_a1:
+            if not topic_val.strip():
+                st.warning("Enter a video topic above to get started.")
+            else:
+                st.session_state["omni_series_id"] = ""
+                st.session_state["omni_episode_number"] = 1
+                st.session_state["omni_topic"] = topic_val.strip()
+                st.session_state["omni_niche"] = niche_val
+                st.session_state["omni_language"] = lang_val
+                st.session_state["omni_target_minutes"] = float(dur_val)
+
+                with st.status(f"✨ Creating video plan for '{topic_val.strip()}'...", expanded=True) as plan_status:
+                    st.write("🔍 Researching trending titles, audience questions & keywords...")
+                    a1_obj = run_agent1_seo_and_storyboard(
+                        topic=topic_val.strip(),
+                        niche=niche_val,
+                        language_tone=lang_val,
+                        target_duration_minutes=float(dur_val),
+                        config=cfg,
+                    )
+                    st.write("📝 Saving titles, hooks & chapter storyboard to your workspace...")
+                    pid = st.session_state.get("omni_project_id")
+                    existing_proj_s1 = db.get_project(pid) if pid else None
+                    # Start a fresh project record if the user entered a brand-new topic (never overwrite an older video!)
+                    if not pid or (
+                        existing_proj_s1
+                        and sanitize_slug(existing_proj_s1.get("topic") or "") != sanitize_slug(topic_val.strip())
+                    ):
+                        pid = db.create_project(
+                            topic_val.strip(),
+                            niche_val,
+                            lang_val,
+                            float(dur_val),
+                            target_channel_id=st.session_state.get("omni_channel_id", ""),
+                            target_channel_title=st.session_state.get("omni_channel_title", ""),
+                            target_playlist_id=st.session_state.get("omni_playlist_id", "NONE"),
+                            target_playlist_title=st.session_state.get("omni_playlist_title", "(No Playlist)"),
+                        )
+                        st.session_state["omni_project_id"] = pid
+                    db.update_project_stage(
+                        pid,
+                        current_step=1,
+                        status="step1_ready",
+                        agent1_data=a1_obj.model_dump(),
                         target_channel_id=st.session_state.get("omni_channel_id", ""),
                         target_channel_title=st.session_state.get("omni_channel_title", ""),
                         target_playlist_id=st.session_state.get("omni_playlist_id", "NONE"),
                         target_playlist_title=st.session_state.get("omni_playlist_title", "(No Playlist)"),
                     )
-                    st.session_state["omni_project_id"] = pid
-                db.update_project_stage(
-                    pid,
-                    current_step=1,
-                    status="step1_ready",
-                    agent1_data=a1_obj.model_dump(),
-                    target_channel_id=st.session_state.get("omni_channel_id", ""),
-                    target_channel_title=st.session_state.get("omni_channel_title", ""),
-                    target_playlist_id=st.session_state.get("omni_playlist_id", "NONE"),
-                    target_playlist_title=st.session_state.get("omni_playlist_title", "(No Playlist)"),
-                )
-                st.session_state["agent1_output"] = a1_obj.model_dump()
-                _clear_step1_widget_keys()
-                st.session_state["agent2_output"] = None
-                st.session_state["agent3_output"] = None
-                st.session_state["agent4_output"] = None
-                plan_status.update(label="✅ Video plan & storyboard ready!", state="complete", expanded=False)
-            st.success("✅ Your titles, description & storyboard are ready below — customize anything you like.")
+                    st.session_state["agent1_output"] = a1_obj.model_dump()
+                    _clear_step1_widget_keys()
+                    st.session_state["agent2_output"] = None
+                    st.session_state["agent3_output"] = None
+                    st.session_state["agent4_output"] = None
+                    plan_status.update(label="✅ Video plan & storyboard ready!", state="complete", expanded=False)
+                st.success("✅ Your titles, description & storyboard are ready below — customize anything you like.")
 
     a1_data = st.session_state.get("agent1_output")
     if a1_data:
@@ -1841,6 +2294,16 @@ elif step == 1:
             edited_hook = st.text_area("⚡ Opening Hook (First 45 Seconds):", value=a1.hook_script_0_45s, height=90, key="a1_hook_edit")
             edited_climax = st.text_area("💡 Big Reveal / Climax:", value=a1.climax_misconception_aha, height=85, key="a1_climax_edit")
             edited_cta = st.text_area("📣 Closing Call-to-Action:", value=a1.outro_cta_script, height=80, key="a1_cta_edit")
+            edited_next_cliff = (
+                st.text_area(
+                    f"🎞️ Next Episode Cliffhanger Teaser (Flows into Ep {max(1, a1.episode_number) + 1:02d}):",
+                    value=a1.next_episode_cliffhanger,
+                    height=74,
+                    key="a1_next_cliff_edit",
+                )
+                if a1.series_id
+                else ""
+            )
             edited_short_hook = st.text_area(
                 "📱 Shorts Cliffhanger Hook (10–20s Teaser to Drive Viewers to Full Video):",
                 value=a1.short_hook_script,
@@ -1912,6 +2375,8 @@ elif step == 1:
             edited_a1_dict["hook_script_0_45s"] = edited_hook.strip() or a1.hook_script_0_45s
             edited_a1_dict["climax_misconception_aha"] = edited_climax.strip() or a1.climax_misconception_aha
             edited_a1_dict["outro_cta_script"] = edited_cta.strip() or a1.outro_cta_script
+            if a1.series_id:
+                edited_a1_dict["next_episode_cliffhanger"] = edited_next_cliff.strip()
             edited_a1_dict["short_hook_script"] = edited_short_hook.strip()
             edited_a1_dict["thumbnail_hook_headline"] = edited_thumb_hl.strip() or a1.thumbnail_hook_headline
             edited_a1_dict["thumbnail_badge_label"] = edited_thumb_badge.strip() or a1.thumbnail_badge_label
@@ -1925,12 +2390,21 @@ elif step == 1:
 
             committed_a1 = Agent1Output.model_validate(edited_a1_dict)
             st.session_state["agent1_output"] = committed_a1.model_dump()
+            if committed_a1.series_id:
+                record_episode_continuity(
+                    db,
+                    committed_a1.series_id,
+                    max(1, committed_a1.episode_number),
+                    st.session_state.get("omni_project_id") or "",
+                    committed_a1,
+                )
 
             with st.status("🎬 Writing scene-by-scene narration & visual shots...", expanded=True) as sc_status:
                 st.write("✍️ Expanding your storyboard into paced cinema scenes...")
                 a2_obj = run_agent2_scene_scripting(
                     committed_a1,
                     cinema_preset=st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
+                    series_context=_get_active_series_context(committed_a1),
                     config=cfg,
                 )
                 st.write("☁️ Saving scenes to your Cloud Studio workspace...")
@@ -2031,9 +2505,11 @@ elif step == 2:
             if st.button("🔄 Regenerate Scenes", use_container_width=True):
                 with st.status("🔄 Rebuilding scenes from your storyboard...", expanded=True) as rg_st:
                     st.write("✍️ Drafting fresh narration and camera direction...")
+                    cur_a1_s2_rg = Agent1Output.model_validate(a1_data)
                     fresh_a2 = run_agent2_scene_scripting(
-                        Agent1Output.model_validate(a1_data),
+                        cur_a1_s2_rg,
                         cinema_preset=sel_preset_s2,
+                        series_context=_get_active_series_context(cur_a1_s2_rg),
                         config=cfg,
                     )
                     st.session_state["agent2_output"] = fresh_a2.model_dump()
@@ -2753,6 +3229,8 @@ elif step == 3:
         a2 = Agent2Output.model_validate(a2_data)
         render_task_key = f"render_{pid}"
         zc_task_key_s3 = f"zero_cost_vis_{pid}"
+        active_series_ctx_s3 = _get_active_series_context(a1)
+        series_lead_portrait_s3: Optional[str] = (active_series_ctx_s3 or {}).get("lead_portrait_path") or None
 
         fresh_proj = db.get_project(pid)
         if fresh_proj and fresh_proj.get("agent3_data"):
@@ -2998,6 +3476,7 @@ elif step == 3:
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                             "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
+                            "series_lead_portrait_path": series_lead_portrait_s3,
                             "config": cfg,
                             "db": db,
                         },
@@ -3308,6 +3787,7 @@ elif step == 3:
                                     "custom_short_video_paths": [str(p) for p in saved_custom_shorts] if saved_custom_shorts else None,
                                     "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                                     "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
+                                    "series_lead_portrait_path": series_lead_portrait_s3,
                                     "config": cfg,
                                     "db": db,
                                 },
@@ -3494,6 +3974,7 @@ elif step == 3:
                                     "cinema_preset": cinema_preset_s3,
                                     "regenerate_existing": bool(regen_all_frames),
                                     "cost_limit_usd": active_daily_limit,
+                                    "series_lead_portrait_path": series_lead_portrait_s3,
                                     "config": cfg,
                                     "db": db,
                                 },
@@ -3751,6 +4232,7 @@ elif step == 3:
                             "use_ai_thumbnail": (render_quality != "fast_studio_preview"),
                             "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
                             "cost_limit_usd": active_daily_limit,
+                            "series_lead_portrait_path": series_lead_portrait_s3,
                             "config": cfg,
                             "db": db,
                         },

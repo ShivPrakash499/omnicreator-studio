@@ -192,6 +192,7 @@ def run_agent2_scene_scripting(
     *,
     target_scene_count: Optional[int] = None,
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
+    series_context: Optional[Dict[str, Any]] = None,
     config: Optional[OmniStudioConfig] = None,
 ) -> Agent2Output:
     """
@@ -205,6 +206,19 @@ def run_agent2_scene_scripting(
     desired_count = target_scene_count or max(12, min(50, computed_scenes))
 
     baseline = _expand_deterministic_scenes(agent1, desired_count, cinema_preset=cinema_preset)
+    is_series_mode = bool(agent1.series_id or (series_context and series_context.get("series_id")))
+    world_rules = str((series_context or {}).get("world_rules") or "").strip()
+
+    if is_series_mode:
+        from backend.renderers.ai_video import sanitize_and_lock_series_visual_prompt
+
+        for sc_b in baseline.scenes:
+            sc_b.visual_prompt_veo_omni = sanitize_and_lock_series_visual_prompt(
+                sc_b.visual_prompt_veo_omni,
+                character_bible=agent1.character_bible,
+                world_rules=world_rules,
+                period_era=agent1.niche,
+            )
 
     if not cfg.has_valid_gemini_key:
         return baseline
@@ -252,7 +266,13 @@ def run_agent2_scene_scripting(
             prompt = (
                 f"You are Agent 2 — an Award-Winning Film Director & Vocal Scriptwriter inside OMNI STUDIO.\n"
                 f"Topic: {agent1.topic} | Niche: {agent1.niche} | Language & Tone: {agent1.language_tone}\n"
-                f"Cinema Look Preset: {cinema_preset}\n"
+                + (
+                    f"Series Mode: {agent1.series_title or (series_context or {}).get('series_title', '')} · Episode #{agent1.episode_number or (series_context or {}).get('episode_number', 1)}\n"
+                    f"World & Period Lock: {world_rules}\n"
+                    if is_series_mode
+                    else ""
+                )
+                + f"Cinema Look Preset: {cinema_preset}\n"
                 f"  - Visual Aesthetic: {preset['camera_rig']}\n"
                 f"  - Lighting Signature: {preset['lighting_signature']}\n"
                 f"  - Color Grade: {preset['color_grade']}\n"
@@ -323,6 +343,15 @@ def run_agent2_scene_scripting(
                 duration_sec=sc.duration_sec,
                 scene_index=idx,
             )
+            if is_series_mode:
+                from backend.renderers.ai_video import sanitize_and_lock_series_visual_prompt
+
+                sc.visual_prompt_veo_omni = sanitize_and_lock_series_visual_prompt(
+                    sc.visual_prompt_veo_omni,
+                    character_bible=agent1.character_bible,
+                    world_rules=world_rules,
+                    period_era=agent1.niche,
+                )
         chapters_md = _compute_chapters_markdown(enriched_scenes)
         return Agent2Output(
             topic=agent1.topic,
