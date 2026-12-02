@@ -194,6 +194,16 @@ try:
 except Exception:
     pass
 
+
+def _safe_file_size(p: Optional[Any]) -> int:
+    """Safely returns byte size of a path or 0 if deleted/replaced concurrently."""
+    if not p:
+        return 0
+    try:
+        return Path(p).stat().st_size
+    except OSError:
+        return 0
+
 # ==============================================================================
 # PAGE CONFIG & AITUBER-INSPIRED OBSIDIAN + EMERALD-TEAL STUDIO STYLING
 # ==============================================================================
@@ -1346,8 +1356,7 @@ def _render_zero_cost_visual_builder(
         for s in a2.scenes
         if s.asset_mode == "custom_upload"
         and bool((s.custom_asset_path or "").strip())
-        and Path(str(s.custom_asset_path)).exists()
-        and Path(str(s.custom_asset_path)).stat().st_size > 16384
+        and _safe_file_size(str(s.custom_asset_path)) > 16384
     )
     missing_cnt = max(0, len(a2.scenes) - attached_cnt)
 
@@ -3452,12 +3461,12 @@ elif step == 3:
         t16_saved_p = flow_custom_dir / "flow_thumb_16x9.png"
         t9_saved_p = flow_custom_dir / "flow_thumb_9x16.png"
         saved_custom_shorts = sorted(
-            [p for p in flow_custom_dir.glob("flow_short_9x16_*.mp4") if p.stat().st_size > 16384]
+            [p for p in flow_custom_dir.glob("flow_short_9x16_*.mp4") if _safe_file_size(p) > 16384]
         )
 
-        has_sewn_ready = sewn_saved_p.exists() and sewn_saved_p.stat().st_size > 16384
-        has_t16_ready = t16_saved_p.exists() and t16_saved_p.stat().st_size > 2048
-        has_t9_ready = t9_saved_p.exists() and t9_saved_p.stat().st_size > 2048
+        has_sewn_ready = _safe_file_size(sewn_saved_p) > 16384
+        has_t16_ready = _safe_file_size(t16_saved_p) > 2048
+        has_t9_ready = _safe_file_size(t9_saved_p) > 2048
 
         active_daily_limit = float(worker.get_daily_cost_limit_usd())
         studio_tabs = st.tabs([
@@ -3573,7 +3582,7 @@ elif step == 3:
                 a3_cur_os = st.session_state.get("agent3_output") or {}
                 rendered_16_p = Path(a3_cur_os.get("video_16x9_path", "")) if a3_cur_os.get("video_16x9_path") else None
                 os_sources: Dict[str, Optional[Path]] = {}
-                if rendered_16_p and rendered_16_p.exists() and rendered_16_p.stat().st_size > 16384:
+                if _safe_file_size(rendered_16_p) > 16384:
                     os_sources["🎞️ Current Rendered 16:9 Video"] = rendered_16_p
                 if has_sewn_ready:
                     os_sources["⚡ Uploaded / Sewn Google Flow 16:9 Video"] = sewn_saved_p
@@ -3715,7 +3724,7 @@ elif step == 3:
                         _gc_up.collect()
                         st.rerun()
                     if has_sewn_ready:
-                        mb_sz = sewn_saved_p.stat().st_size / (1024 * 1024)
+                        mb_sz = _safe_file_size(sewn_saved_p) / (1024 * 1024)
                         st.success(f"✅ Sewn 16:9 video saved ({mb_sz:.1f} MB)")
                     with st.expander("🔗 Or import via Google Drive / Direct URL (>400 MB)", expanded=False):
                         gdrive_vid_url = st.text_input(
@@ -3749,7 +3758,7 @@ elif step == 3:
                                             for _chunk in _r_gd.iter_content(chunk_size=1024 * 1024):
                                                 if _chunk:
                                                     _out_gd.write(_chunk)
-                                st.success(f"✅ Imported ({sewn_saved_p.stat().st_size / (1024 * 1024):.1f} MB)!")
+                                st.success(f"✅ Imported ({_safe_file_size(sewn_saved_p) / (1024 * 1024):.1f} MB)!")
                                 st.rerun()
                             except Exception as _gd_exc:
                                 st.error(f"Could not import link: {_gd_exc}")
@@ -3778,7 +3787,7 @@ elif step == 3:
                         _gc_s9.collect()
                         st.rerun()
                     if saved_custom_shorts:
-                        tot_s9_mb = sum(p.stat().st_size for p in saved_custom_shorts) / (1024 * 1024)
+                        tot_s9_mb = sum(_safe_file_size(p) for p in saved_custom_shorts) / (1024 * 1024)
                         st.success(f"✅ {len(saved_custom_shorts)} native 9:16 Short clip(s) saved ({tot_s9_mb:.1f} MB)")
                     else:
                         st.caption("Leave blank to auto-build the 10–20s vertical Hook Short from your 16:9 video.")
@@ -3887,7 +3896,7 @@ elif step == 3:
         # ==============================================================
         with studio_tabs[2]:
             cached_vis_count = (
-                len([fp for fp in proj_clips_dir.glob("scene_*_vis.mp4") if fp.stat().st_size > 16384])
+                len([fp for fp in proj_clips_dir.glob("scene_*_vis.mp4") if _safe_file_size(fp) > 16384])
                 if proj_clips_dir.exists()
                 else 0
             )
@@ -3898,7 +3907,7 @@ elif step == 3:
                     if sc_chk.asset_mode == "custom_upload" and bool((sc_chk.custom_asset_path or "").strip()):
                         continue
                     kfp = proj_clips_dir / f"scene_{sc_chk.scene_index:03d}_keyframe.png"
-                    if kfp.exists() and kfp.stat().st_size > 16384:
+                    if _safe_file_size(kfp) > 16384:
                         if is_python_fallback_plate(kfp):
                             placeholder_kf_indices.add(sc_chk.scene_index)
                         else:
@@ -4114,7 +4123,7 @@ elif step == 3:
                                         st.markdown(f"**Scene {sc_g.scene_index:02d}** · {sc_g.chapter_label[:26]}")
                                         if sc_g.scene_index in placeholder_kf_indices:
                                             st.error("⚠️ Placeholder plate — needs AI retry")
-                                        elif kfp_g.exists() and kfp_g.stat().st_size > 16384:
+                                        elif _safe_file_size(kfp_g) > 16384:
                                             st.image(str(kfp_g), use_container_width=True)
                                         else:
                                             st.info("Not generated yet")
@@ -4821,7 +4830,7 @@ elif step == 4:
             # Discover all available 9:16 Shorts: Default Hook Short + OpenShorts + Custom Upload
             short_candidates: List[Dict[str, Any]] = []
             default_short_p = Path(a3.video_9x16_shorts_path) if a3.video_9x16_shorts_path else None
-            if default_short_p and default_short_p.exists() and default_short_p.stat().st_size > 16384:
+            if _safe_file_size(default_short_p) > 16384:
                 short_candidates.append(
                     {
                         "label": f"🎯 Default Hook Short ({a3.shorts_duration_sec:.1f}s)",
@@ -4849,7 +4858,7 @@ elif step == 4:
 
             if openshorts_dir_s4.exists():
                 for idx_os_f, os_mp4 in enumerate(sorted(openshorts_dir_s4.glob("openshort_*.mp4")), start=1):
-                    if os_mp4.stat().st_size <= 16384:
+                    if _safe_file_size(os_mp4) <= 16384:
                         continue
                     meta = os_manifest_by_name.get(os_mp4.name, {})
                     raw_lbl = str(meta.get("title") or f"Viral Short #{idx_os_f:02d}").strip()
@@ -4867,7 +4876,7 @@ elif step == 4:
                     )
 
             custom_up_short_p = Path(a3.project_dir) / "custom_assets" / "custom_publish_short_9x16.mp4"
-            has_custom_up_short = custom_up_short_p.exists() and custom_up_short_p.stat().st_size > 16384
+            has_custom_up_short = _safe_file_size(custom_up_short_p) > 16384
             short_candidates.append(
                 {
                     "label": "📁 Upload Custom 9:16 Short (.mp4 / .mov)" + (" — ✅ Ready" if has_custom_up_short else ""),
@@ -4930,12 +4939,12 @@ elif step == 4:
                     custom_up_short_p.parent.mkdir(parents=True, exist_ok=True)
                     custom_up_short_p.write_bytes(up_pub_short.getvalue())
                     picked_short_obj["path"] = custom_up_short_p
-                    st.success(f"✅ Custom Short uploaded ({custom_up_short_p.stat().st_size / (1024 * 1024):.1f} MB)!")
+                    st.success(f"✅ Custom Short uploaded ({_safe_file_size(custom_up_short_p) / (1024 * 1024):.1f} MB)!")
 
             chosen_short_path: Optional[Path] = picked_short_obj.get("path")
             short_dur_str = str(picked_short_obj.get("dur_label") or short_dur_str)
 
-            if chosen_short_path and chosen_short_path.exists() and chosen_short_path.stat().st_size > 16384:
+            if _safe_file_size(chosen_short_path) > 16384:
                 with st.expander(f"👁️ Preview Selected Short ({picked_short_lbl})", expanded=False):
                     _, pv_mid, _ = st.columns([1.0, 1.1, 1.0])
                     with pv_mid:
