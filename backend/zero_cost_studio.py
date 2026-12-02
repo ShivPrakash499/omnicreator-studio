@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import imageio_ffmpeg
 import requests
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter
 
 from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec
 from render_engine.subtitle_engine import TimedWord, extract_scene_word_timestamps, write_active_highlight_ass_file
@@ -62,7 +62,161 @@ _NICHE_STOCK_FALLBACKS: Dict[str, str] = {
     "Entertainment & Pop Culture": "concert stage spotlight crowd",
     "Science & Space": "galaxy nebula stars cosmos",
     "Health & Psychology": "meditation calm nature sunrise",
+    "1920s Crime Saga (Peaky Blinders)": "1920s vintage cobblestone street",
+    "Prison Escape Thriller (Prison Break)": "prison iron bars corridor",
+    "Medieval Dynasty & Empire": "medieval stone castle fortress",
+    "Modern Heist & Underworld": "night city alley noir",
 }
+
+_HINDI_AND_ENTITY_SUBJECT_MAP: List[Tuple[Tuple[str, ...], str]] = [
+    (("पंचमुखी हनुमान", "panchmukhi hanuman", "panchamukhi hanuman", "पांच मुखों", "पञ्चमुखी"), "Panchmukhi Hanuman"),
+    (("हनुमान", "बजरंगबली", "मारुति", "अंजनी", "hanuman", "bajrangbali", "anjaneya"), "Lord Hanuman"),
+    (("अहिरावण", "ahiravan", "पाताल लोक", "patal lok", "patal"), "Patal Lok temple"),
+    (("महादेव", "शिव", "भोलेनाथ", "केदारनाथ", "shiva", "mahadev", "shankar"), "Lord Shiva"),
+    (("कृष्ण", "kanha", "govind", "krishna"), "Lord Krishna"),
+    (("राम", "श्री राम", "ramayana", "ayodhya", "rama"), "Lord Rama"),
+    (("गणेश", "ganpati", "ganesha"), "Lord Ganesha"),
+    (("दुर्गा", "durga", "माता रानी"), "Goddess Durga"),
+    (("काली", "mahakali", "kali"), "Goddess Kali"),
+    (("विष्णु", "नारायण", "vishnu", "narayana"), "Lord Vishnu"),
+    (("ब्रह्मा", "brahma"), "Lord Brahma"),
+    (("शनि", "shani"), "Shani Dev"),
+    (("लक्ष्मी", "lakshmi"), "Goddess Lakshmi"),
+    (("सरस्वती", "saraswati"), "Goddess Saraswati"),
+    (("महाभारत", "mahabharata", "kurukshetra"), "Mahabharata"),
+    (("रामायण", "ramayan"), "Ramayana"),
+    (("केदारनाथ", "kedarnath"), "Kedarnath temple"),
+    (("काशी", "वाराणसी", "varanasi", "kashi"), "Varanasi ghats temple"),
+    (("मंदिर", "temple", "mandir", "गरुड़", "गदा", "diya", "lamps"), "ancient hindu temple"),
+    (("गुफा", "cave", "tunnel"), "ancient stone cave"),
+    (("peaky", "1920", "birmingham", "tweed", "flat cap"), "1920s vintage street"),
+    (("prison", "cellblock", "penitentiary", "bars", "jail"), "prison cell bars"),
+]
+
+_GENERIC_NATURE_NOISE_TAGS = {
+    "tree", "trees", "leaf", "leaves", "pine", "forest", "woods", "grass", "flower",
+    "flowers", "plant", "foliage", "meadow", "branch", "moss", "fern", "mountain",
+    "mountains", "hill", "hills", "valley", "hiking", "trail", "woodland", "shrub",
+}
+
+
+def _extract_mapped_entities(text: str) -> List[str]:
+    low = (text or "").lower()
+    if not low.strip():
+        return []
+    found: List[str] = []
+    for triggers, eng_label in _HINDI_AND_ENTITY_SUBJECT_MAP:
+        if any(t in low for t in triggers):
+            if eng_label not in found:
+                found.append(eng_label)
+    return found
+
+
+def suggest_stock_subject_lock(
+    agent1: Optional[Agent1Output],
+    agent2: Optional[Agent2Output] = None,
+) -> str:
+    """
+    Detects the core recurring deity/character/entity (English or Hindi Devanagari) from
+    Storyboard & Script so `$0` Free Stock locks onto relevant character artwork & temples.
+    """
+    chunks: List[str] = []
+    if agent1 is not None:
+        chunks.extend([
+            agent1.topic or "",
+            agent1.selected_title or "",
+            agent1.thumbnail_badge_label or "",
+            agent1.thumbnail_graphic_concept or "",
+            agent1.character_bible or "",
+        ])
+    if agent2 is not None:
+        chunks.append(agent2.topic or "")
+        for sc in (agent2.scenes or [])[:8]:
+            chunks.append(sc.chapter_label or "")
+            chunks.append(sc.visual_prompt_veo_omni or "")
+
+    entities = _extract_mapped_entities(" ".join(chunks))
+    # Prefer specific deities/characters over generic environment tags when both exist
+    specific = [e for e in entities if e not in ("ancient hindu temple", "ancient stone cave", "Patal Lok temple")]
+    chosen = (specific or entities)[:2]
+    return ", ".join(chosen)
+
+
+def _split_subject_lock_phrases(subject_lock: str) -> List[str]:
+    parts = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"[,;/|\n]+", subject_lock or "")]
+    return [p for p in parts if len(p) >= 2]
+
+
+def _pixabay_hit_is_relevant(
+    tags_str: str,
+    query: str,
+    subject_tokens: Sequence[str],
+) -> bool:
+    """
+    Rejects off-topic Pixabay hits (e.g., random pine forests/leaves returned on broad keyword
+    matches when we are specifically searching for a named character/deity or temple).
+    """
+    if not subject_tokens:
+        return True
+    tags_tokens = {
+        tok.lower()
+        for tok in re.findall(r"[A-Za-z][A-Za-z0-9]{1,}", tags_str or "")
+    }
+    if not tags_tokens:
+        return False
+
+    q_tokens = {
+        tok.lower()
+        for tok in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", query or "")
+        if tok.lower() not in {"lord", "goddess", "ancient", "hindu", "indian"}
+    }
+    subj_set = {
+        t.lower()
+        for t in subject_tokens
+        if len(t) >= 3 and t.lower() not in {"lord", "goddess", "ancient", "hindu", "indian"}
+    }
+    needed = subj_set | q_tokens
+
+    # Exact token overlap with the locked subject or meaningful query noun
+    if needed and (tags_tokens & needed):
+        return True
+
+    # Reject pure nature scenery hits unless the query itself explicitly asked for nature
+    nature_allowed = bool(needed & _GENERIC_NATURE_NOISE_TAGS)
+    if not nature_allowed and tags_tokens.issubset(_GENERIC_NATURE_NOISE_TAGS | {"nature", "landscape", "green", "sky", "clouds", "sunset"}):
+        return False
+
+    return False
+
+
+def _frame_image_to_16x9_if_needed(path: Path, aspect_ratio: str) -> None:
+    """
+    Frames tall/square portrait artwork (common on Wikimedia Commons idols & murals)
+    onto a crisp 1920x1080 blurred-self canvas so heads/crowns are never cropped out.
+    """
+    if aspect_ratio != "16:9":
+        return
+    try:
+        with Image.open(path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            if w <= 0 or h <= 0 or (w / float(h)) >= 1.25:
+                return
+            bg = rgb.resize((1920, 1080), Image.Resampling.LANCZOS)
+            bg = bg.filter(ImageFilter.GaussianBlur(radius=32))
+            bg = ImageEnhance.Brightness(bg).enhance(0.38)
+            scale = min(1760.0 / float(w), 1020.0 / float(h))
+            nw = max(2, int(round(w * scale)))
+            nh = max(2, int(round(h * scale)))
+            fg = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+            ox = (1920 - nw) // 2
+            oy = (1080 - nh) // 2
+            bg.paste(fg, (ox, oy))
+            fmt = "PNG" if path.suffix.lower() == ".png" else "JPEG"
+            save_kw = {"format": fmt} if fmt == "PNG" else {"format": "JPEG", "quality": 92}
+            bg.save(path, **save_kw)
+    except Exception as exc:
+        logger.debug("16:9 portrait framing skipped for %s: %s", path.name, exc)
 
 
 def _clean_english_tokens(text: str) -> List[str]:
@@ -84,10 +238,14 @@ def extract_stock_search_queries(
     *,
     topic: str = "",
     niche: str = "",
+    subject_lock: str = "",
+    character_bible: str = "",
 ) -> List[str]:
     """
-    Pure-Python keyword extractor (zero LLM calls) returning 3 ranked English queries
-    suitable for Pexels, Pixabay, Wikimedia Commons, and Openverse.
+    Pure-Python keyword extractor (zero LLM calls) returning ranked English queries
+    suitable for Wikimedia Commons, Openverse, Pixabay, and Pexels.
+    When `subject_lock` (or character entities) are present, prioritizes character/deity
+    artwork/temple queries rotated by `scene_index` so every scene stays on-subject.
     """
     prompt_tokens = _clean_english_tokens(scene.visual_prompt_veo_omni or "")
     chapter_tokens = _clean_english_tokens(scene.chapter_label or "")
@@ -109,8 +267,55 @@ def extract_stock_search_queries(
         " ".join(topic_tokens[:3]).strip() if topic_tokens else "dramatic nature landscape"
     )
 
+    locked_phrases = _split_subject_lock_phrases(subject_lock)
+    entity_matches = _extract_mapped_entities(
+        " ".join([
+            topic or "",
+            character_bible or "",
+            scene.chapter_label or "",
+            scene.voiceover_text or "",
+            scene.visual_prompt_veo_omni or "",
+        ])
+    )
+
     queries: List[str] = []
-    for q in (q1, q2, q3):
+    if locked_phrases:
+        lead = locked_phrases[0]
+        alt = locked_phrases[1] if len(locked_phrases) > 1 else lead
+        variants = [
+            lead,
+            alt,
+            f"{lead} statue",
+            f"{alt} painting",
+            f"{lead} temple",
+            f"{alt} idol",
+            f"{lead} murti",
+            "ancient hindu temple oil lamps" if "Religious" in (niche or "") else q3,
+        ]
+        # Dedup variants preserving order
+        dedup_vars: List[str] = []
+        for v in variants:
+            v_cln = re.sub(r"\s+", " ", v).strip()
+            if v_cln and v_cln not in dedup_vars:
+                dedup_vars.append(v_cln)
+        # Rotate slightly by scene index so every scene gets diverse yet on-character shots
+        if len(dedup_vars) > 1:
+            rot = (max(1, int(scene.scene_index)) - 1) % min(len(dedup_vars), 5)
+            dedup_vars = dedup_vars[rot:] + dedup_vars[:rot]
+        for q in dedup_vars + [q1, q2, q3]:
+            cleaned = re.sub(r"\s+", " ", q).strip()
+            if cleaned and cleaned not in queries:
+                queries.append(cleaned)
+        return queries[:8]
+
+    # When no explicit subject_lock is passed, preserve prompt-first q1 when English prompt tokens exist,
+    # while inserting mapped Hindi/entity subjects immediately after (or first if prompt has no English nouns).
+    candidate_list = (
+        [q1] + entity_matches + [q2, q3]
+        if q1
+        else entity_matches + [q2, q3]
+    )
+    for q in candidate_list:
         cleaned = re.sub(r"\s+", " ", q).strip()
         if cleaned and cleaned not in queries:
             queries.append(cleaned)
@@ -213,6 +418,7 @@ def _try_pixabay_video(
     *,
     api_key: str,
     used_asset_ids: set,
+    subject_tokens: Sequence[str] = (),
 ) -> Optional[Tuple[Path, str]]:
     if not api_key:
         return None
@@ -220,7 +426,7 @@ def _try_pixabay_video(
         resp = requests.get(
             "https://pixabay.com/api/videos/",
             headers=_HTTP_HEADERS,
-            params={"key": api_key, "q": query, "per_page": 8, "safesearch": "true"},
+            params={"key": api_key, "q": query, "per_page": 12, "safesearch": "true"},
             timeout=15,
         )
         resp.raise_for_status()
@@ -232,6 +438,8 @@ def _try_pixabay_video(
     for h in hits:
         vid_id = f"pixabay_vid:{h.get('id')}"
         if vid_id in used_asset_ids:
+            continue
+        if not _pixabay_hit_is_relevant(str(h.get("tags") or ""), query, subject_tokens):
             continue
         vids = h.get("videos") or {}
         for tier in ("medium", "large", "small"):
@@ -296,6 +504,7 @@ def _try_pixabay_photo(
     aspect_ratio: str,
     api_key: str,
     used_asset_ids: set,
+    subject_tokens: Sequence[str] = (),
 ) -> Optional[Tuple[Path, str]]:
     if not api_key:
         return None
@@ -307,9 +516,9 @@ def _try_pixabay_photo(
             params={
                 "key": api_key,
                 "q": query,
-                "image_type": "photo",
+                "image_type": "all",
                 "orientation": orientation,
-                "per_page": 8,
+                "per_page": 12,
                 "safesearch": "true",
             },
             timeout=15,
@@ -323,6 +532,8 @@ def _try_pixabay_photo(
     for h in hits:
         ph_id = f"pixabay_img:{h.get('id')}"
         if ph_id in used_asset_ids:
+            continue
+        if not _pixabay_hit_is_relevant(str(h.get("tags") or ""), query, subject_tokens):
             continue
         img_url = h.get("largeImageURL") or h.get("fullHDURL") or h.get("webformatURL")
         if not img_url:
@@ -342,6 +553,7 @@ def _try_wikimedia_commons(
     *,
     aspect_ratio: str,
     used_asset_ids: set,
+    allow_portrait: bool = False,
 ) -> Optional[Tuple[Path, str]]:
     try:
         resp = requests.get(
@@ -352,7 +564,7 @@ def _try_wikimedia_commons(
                 "generator": "search",
                 "gsrsearch": query,
                 "gsrnamespace": 6,
-                "gsrlimit": 12,
+                "gsrlimit": 30,
                 "prop": "imageinfo",
                 "iiprop": "url|size|mime",
                 "iiurlwidth": 1920,
@@ -366,6 +578,7 @@ def _try_wikimedia_commons(
         logger.debug("Wikimedia search skipped (%s): %s", query, exc)
         return None
 
+    candidates: List[Tuple[int, str, str, str]] = []
     for page_id, page in pages.items():
         infos = page.get("imageinfo") or []
         if not infos:
@@ -376,19 +589,30 @@ def _try_wikimedia_commons(
             continue
         w = int(info.get("width") or 0)
         h = int(info.get("height") or 0)
-        if w < 900 or h < 500:
-            continue
-        if aspect_ratio == "16:9" and w < h * 1.1:
-            continue
+        if allow_portrait:
+            if w < 700 or h < 700:
+                continue
+        else:
+            if w < 900 or h < 500:
+                continue
+            if aspect_ratio == "16:9" and w < h * 1.1:
+                continue
         asset_id = f"wikimedia:{page_id}"
         if asset_id in used_asset_ids:
             continue
         url = info.get("thumburl") or info.get("url")
         if not url:
             continue
+        is_landscape_rank = 0 if (w >= h * 1.1) else 1
         ext = ".png" if mime == "image/png" else ".jpg"
+        candidates.append((is_landscape_rank, asset_id, str(url), ext))
+
+    candidates.sort(key=lambda x: x[0])
+    for _, asset_id, url, ext in candidates:
         dst = output_dir / f"scene_{scene.scene_index:03d}_stock_wikimedia{ext}"
-        if _download_binary(str(url), dst, max_bytes=15 * 1024 * 1024) and _verify_image_file(dst):
+        if _download_binary(url, dst, max_bytes=15 * 1024 * 1024) and _verify_image_file(dst, min_w=700, min_h=500):
+            if allow_portrait:
+                _frame_image_to_16x9_if_needed(dst, aspect_ratio)
             used_asset_ids.add(asset_id)
             return dst, f"wikimedia_commons({query})"
         dst.unlink(missing_ok=True)
@@ -402,10 +626,11 @@ def _try_openverse_image(
     *,
     aspect_ratio: str,
     used_asset_ids: set,
+    allow_portrait: bool = False,
 ) -> Optional[Tuple[Path, str]]:
     try:
-        params: Dict[str, Any] = {"q": query, "page_size": 10}
-        if aspect_ratio == "16:9":
+        params: Dict[str, Any] = {"q": query, "page_size": 25}
+        if aspect_ratio == "16:9" and not allow_portrait:
             params["aspect_ratio"] = "wide"
         resp = requests.get(
             "https://api.openverse.org/v1/images/",
@@ -425,13 +650,19 @@ def _try_openverse_image(
             continue
         w = int(r.get("width") or 0)
         h = int(r.get("height") or 0)
-        if w and h and (w < 850 or h < 480):
-            continue
+        if w and h:
+            if allow_portrait:
+                if w < 700 or h < 700:
+                    continue
+            elif w < 850 or h < 480:
+                continue
         url = r.get("url")
         if not url:
             continue
         dst = output_dir / f"scene_{scene.scene_index:03d}_stock_openverse.jpg"
-        if _download_binary(str(url), dst, max_bytes=15 * 1024 * 1024) and _verify_image_file(dst):
+        if _download_binary(str(url), dst, max_bytes=15 * 1024 * 1024) and _verify_image_file(dst, min_w=700, min_h=480):
+            if allow_portrait:
+                _frame_image_to_16x9_if_needed(dst, aspect_ratio)
             used_asset_ids.add(oid)
             return dst, f"openverse_image({query})"
         dst.unlink(missing_ok=True)
@@ -448,46 +679,105 @@ def fetch_free_stock_for_scene(
     prefer_video: bool = True,
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
+    subject_lock: str = "",
+    character_bible: str = "",
     used_asset_ids: Optional[set] = None,
 ) -> Tuple[Path, str]:
     """
-    Fetches one genuine photographic photo or HD stock video clip for `$0.00` without
-    calling any paid API and without ever creating Python geometric placeholder plates.
+    Fetches one genuine photographic photo, deity/character artwork, or HD stock video clip
+    for `$0.00` without calling any paid API and without ever creating Python placeholder plates.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     used = used_asset_ids if used_asset_ids is not None else set()
-    queries = extract_stock_search_queries(scene, topic=topic, niche=niche)
+    queries = extract_stock_search_queries(
+        scene,
+        topic=topic,
+        niche=niche,
+        subject_lock=subject_lock,
+        character_bible=character_bible,
+    )
 
-    for q in queries:
-        if prefer_video:
-            res = _try_pexels_video(q, scene, output_dir, aspect_ratio=aspect_ratio, api_key=pexels_api_key, used_asset_ids=used)
+    locked_phrases = _split_subject_lock_phrases(subject_lock)
+    mapped_entities = _extract_mapped_entities(
+        " ".join([topic or "", character_bible or "", scene.chapter_label or ""])
+    )
+    has_character_focus = bool(locked_phrases) or bool(mapped_entities)
+    subject_tokens = tuple(
+        re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", " ".join(locked_phrases + mapped_entities))
+    )
+
+    if has_character_focus:
+        # Query-by-query character/artwork search so Wikimedia/Openverse character matches
+        # beat generic off-topic Pixabay background videos, while still enforcing Pixabay tag filtering.
+        for q in queries:
+            res = _try_pixabay_photo(
+                q, scene, output_dir, aspect_ratio=aspect_ratio,
+                api_key=pixabay_api_key, used_asset_ids=used, subject_tokens=subject_tokens,
+            )
             if res:
                 return res
-            res = _try_pixabay_video(q, scene, output_dir, api_key=pixabay_api_key, used_asset_ids=used)
+            res = _try_wikimedia_commons(
+                q, scene, output_dir, aspect_ratio=aspect_ratio,
+                used_asset_ids=used, allow_portrait=True,
+            )
+            if res:
+                return res
+            res = _try_openverse_image(
+                q, scene, output_dir, aspect_ratio=aspect_ratio,
+                used_asset_ids=used, allow_portrait=True,
+            )
+            if res:
+                return res
+            if prefer_video:
+                res = _try_pixabay_video(
+                    q, scene, output_dir, api_key=pixabay_api_key,
+                    used_asset_ids=used, subject_tokens=subject_tokens,
+                )
+                if res:
+                    return res
+                res = _try_pexels_video(
+                    q, scene, output_dir, aspect_ratio=aspect_ratio,
+                    api_key=pexels_api_key, used_asset_ids=used,
+                )
+                if res:
+                    return res
+            res = _try_pexels_photo(
+                q, scene, output_dir, aspect_ratio=aspect_ratio,
+                api_key=pexels_api_key, used_asset_ids=used,
+            )
+            if res:
+                return res
+    else:
+        for q in queries:
+            if prefer_video:
+                res = _try_pexels_video(q, scene, output_dir, aspect_ratio=aspect_ratio, api_key=pexels_api_key, used_asset_ids=used)
+                if res:
+                    return res
+                res = _try_pixabay_video(q, scene, output_dir, api_key=pixabay_api_key, used_asset_ids=used, subject_tokens=subject_tokens)
+                if res:
+                    return res
+
+            res = _try_pexels_photo(q, scene, output_dir, aspect_ratio=aspect_ratio, api_key=pexels_api_key, used_asset_ids=used)
+            if res:
+                return res
+            res = _try_pixabay_photo(q, scene, output_dir, aspect_ratio=aspect_ratio, api_key=pixabay_api_key, used_asset_ids=used, subject_tokens=subject_tokens)
             if res:
                 return res
 
-        res = _try_pexels_photo(q, scene, output_dir, aspect_ratio=aspect_ratio, api_key=pexels_api_key, used_asset_ids=used)
-        if res:
-            return res
-        res = _try_pixabay_photo(q, scene, output_dir, aspect_ratio=aspect_ratio, api_key=pixabay_api_key, used_asset_ids=used)
-        if res:
-            return res
-
-    # Zero-key photographic fallbacks
-    for q in queries:
-        res = _try_wikimedia_commons(q, scene, output_dir, aspect_ratio=aspect_ratio, used_asset_ids=used)
-        if res:
-            return res
-    for q in queries:
-        res = _try_openverse_image(q, scene, output_dir, aspect_ratio=aspect_ratio, used_asset_ids=used)
-        if res:
-            return res
+        # Zero-key photographic fallbacks
+        for q in queries:
+            res = _try_wikimedia_commons(q, scene, output_dir, aspect_ratio=aspect_ratio, used_asset_ids=used)
+            if res:
+                return res
+        for q in queries:
+            res = _try_openverse_image(q, scene, output_dir, aspect_ratio=aspect_ratio, used_asset_ids=used)
+            if res:
+                return res
 
     raise RuntimeError(
         f"Scene {scene.scene_index:02d} ($0 Stock Fetcher): No matching free HD stock clip or photo found for "
-        f"queries {queries}. Add a free Pexels/Pixabay API key or upload/generate via Flow Nano Banana 2.1."
+        f"queries {queries}. Add a free Pixabay/Pexels key, adjust Character Lock, or generate via Flow Nano Banana 2.1."
     )
 
 
@@ -505,6 +795,7 @@ def run_zero_cost_stock_batch(
     scene_end: Optional[int] = None,
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
+    subject_lock: str = "",
 ) -> Dict[str, Any]:
     """
     Background worker batch that fills selected/missing scenes with `$0` free stock videos/photos,
@@ -513,6 +804,7 @@ def run_zero_cost_stock_batch(
     custom_dir = Path(custom_dir)
     custom_dir.mkdir(parents=True, exist_ok=True)
     end_s = int(scene_end) if scene_end is not None else len(agent2.scenes)
+    effective_subject = (subject_lock or "").strip() or suggest_stock_subject_lock(agent1, agent2)
 
     def _report(pct: int, msg: str) -> None:
         if db is not None:
@@ -572,6 +864,8 @@ def run_zero_cost_stock_batch(
                 prefer_video=prefer_video,
                 pexels_api_key=pexels_api_key,
                 pixabay_api_key=pixabay_api_key,
+                subject_lock=effective_subject,
+                character_bible=agent1.character_bible,
                 used_asset_ids=used_ids,
             )
             pos = scenes_by_idx.get(int(sc.scene_index))
@@ -586,7 +880,8 @@ def run_zero_cost_stock_batch(
             summary["scenes_failed"].append({"scene_index": int(sc.scene_index), "error": str(exc)})
 
     summary["updated_agent2"] = upd_a2
-    _report(99, f"$0 visuals ready: {len(summary['scenes_attached'])}/{total} scenes attached!")
+    subj_note = f" (Subject: {effective_subject})" if effective_subject else ""
+    _report(99, f"$0 visuals ready: {len(summary['scenes_attached'])}/{total} scenes attached{subj_note}!")
     return summary
 
 

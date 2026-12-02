@@ -1909,8 +1909,9 @@ def run_agent3_media_pipeline(
             )
         ]
         if missing_for_stock:
-            from backend.zero_cost_studio import fetch_free_stock_for_scene
+            from backend.zero_cost_studio import fetch_free_stock_for_scene, suggest_stock_subject_lock
 
+            auto_subject_lock = suggest_stock_subject_lock(agent1, agent2)
             custom_assets_dir = proj_dir / "custom_assets"
             custom_assets_dir.mkdir(parents=True, exist_ok=True)
             upd_a2_stock = agent2.model_dump()
@@ -1935,6 +1936,8 @@ def run_agent3_media_pipeline(
                     prefer_video=True,
                     pexels_api_key=pexels_api_key,
                     pixabay_api_key=pixabay_api_key,
+                    subject_lock=auto_subject_lock,
+                    character_bible=agent1.character_bible,
                     used_asset_ids=used_stock_ids,
                 )
                 sc_m.asset_mode = "custom_upload"
@@ -1967,10 +1970,21 @@ def run_agent3_media_pipeline(
     zero_cost_backdrop: Optional[Path] = None
     if is_zero_cost_mode and not (custom_t16 and custom_t16.exists()):
         first_real_asset: Optional[Path] = None
-        for sc_bd in scenes:
-            if sc_bd.custom_asset_path and Path(sc_bd.custom_asset_path).exists() and Path(sc_bd.custom_asset_path).stat().st_size > 16384:
-                first_real_asset = Path(sc_bd.custom_asset_path)
-                break
+        valid_assets = [
+            sc_bd
+            for sc_bd in scenes
+            if sc_bd.custom_asset_path and Path(sc_bd.custom_asset_path).exists() and Path(sc_bd.custom_asset_path).stat().st_size > 16384
+        ]
+        # Prefer a hero scene featuring the main character (and prefer crisp image artwork first)
+        prioritized_assets = sorted(
+            valid_assets,
+            key=lambda s: (
+                0 if getattr(s, "features_main_character", False) else 1,
+                0 if Path(str(s.custom_asset_path)).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else 1,
+            ),
+        )
+        if prioritized_assets:
+            first_real_asset = Path(str(prioritized_assets[0].custom_asset_path))
         if first_real_asset is None and using_sewn_master and sewn_p is not None:
             first_real_asset = sewn_p
         if first_real_asset is not None:

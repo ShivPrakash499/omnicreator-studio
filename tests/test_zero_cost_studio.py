@@ -23,6 +23,7 @@ from backend.zero_cost_studio import (
     extract_stock_search_queries,
     extract_viral_shorts_from_long_video,
     fetch_free_stock_for_scene,
+    suggest_stock_subject_lock,
 )
 from render_engine.thumbnail_studio import generate_high_ctr_thumbnail
 
@@ -469,6 +470,106 @@ class ZeroCostStudioTests(unittest.TestCase):
             text=True,
         )
         self.assertIn("1080x1920", probe.stderr)
+
+    def test_hindi_hanuman_subject_lock_and_character_first_queries(self) -> None:
+        a1, a2 = _make_sample_agents()
+        a1_hi = a1.model_copy(
+            update={
+                "topic": "पांच मुखों का रहस्य: पंचमुखी हनुमान",
+                "selected_title": "पाताल लोक में पंचमुखी हनुमान का विराट अवतार",
+                "thumbnail_badge_label": "PANCHMUKHI HANUMAN",
+                "thumbnail_graphic_concept": "Five-faced Panchmukhi Hanuman in glowing Patal Lok cave temple",
+                "character_bible": "Panchmukhi Hanuman: five-faced divine warrior with golden crown and mace.",
+            }
+        )
+        subj = suggest_stock_subject_lock(a1_hi, a2)
+        self.assertIn("Panchmukhi Hanuman", subj)
+        self.assertIn("Hanuman", subj)
+
+        q_s1 = extract_stock_search_queries(
+            a2.scenes[0],
+            topic=a1_hi.topic,
+            niche=a1_hi.niche,
+            subject_lock=subj,
+            character_bible=a1_hi.character_bible,
+        )
+        q_s2 = extract_stock_search_queries(
+            a2.scenes[1],
+            topic=a1_hi.topic,
+            niche=a1_hi.niche,
+            subject_lock=subj,
+            character_bible=a1_hi.character_bible,
+        )
+        self.assertTrue(any("hanuman" in q.lower() for q in q_s1[:2]))
+        self.assertNotEqual(q_s1[0], q_s2[0])
+
+    def test_pixabay_relevance_filter_rejects_unrelated_nature_and_frames_portrait_wikimedia(self) -> None:
+        sc = SceneClipSpec(
+            scene_index=1,
+            chapter_label="पाताल लोक के पाँच रहस्यमयी दीपक",
+            visual_prompt_veo_omni="Cinematic view of Panchmukhi Hanuman inside glowing cave temple",
+            voiceover_text="पाताल लोक में अहिरावण के सामने पंचमुखी हनुमान प्रकट हुए।",
+            features_main_character=True,
+        )
+        # Portrait Wikimedia artwork (900x1200) -> should be accepted & auto-framed to 1920x1080!
+        portrait_jpg = _make_valid_jpeg_bytes((190, 95, 25), (900, 1200))
+
+        def fake_get(url: str, **kwargs: Any) -> _MockHTTPResponse:
+            if "pixabay.com/api/" in url:
+                # Pixabay returns an unrelated pine forest / mountain clip -> must be rejected by relevance guard!
+                return _MockHTTPResponse(
+                    json_data={
+                        "hits": [
+                            {
+                                "id": 999,
+                                "tags": "forest, pine trees, green leaves, mountain",
+                                "largeImageURL": "https://cdn.example/forest.jpg",
+                                "videos": {"medium": {"url": "https://cdn.example/forest.mp4", "size": 50000}},
+                            }
+                        ]
+                    }
+                )
+            if "commons.wikimedia.org" in url:
+                return _MockHTTPResponse(
+                    json_data={
+                        "query": {
+                            "pages": {
+                                "777": {
+                                    "imageinfo": [
+                                        {
+                                            "mime": "image/jpeg",
+                                            "width": 900,
+                                            "height": 1200,
+                                            "thumburl": "https://upload.example/hanuman_777.jpg",
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                )
+            if "upload.example/hanuman_777.jpg" in url:
+                return _MockHTTPResponse(raw_bytes=portrait_jpg)
+            return _MockHTTPResponse(json_data={})
+
+        used_ids: set = set()
+        with patch("backend.zero_cost_studio.requests.get", side_effect=fake_get):
+            out_p, src = fetch_free_stock_for_scene(
+                sc,
+                self.root,
+                topic="पांच मुखों का रहस्य",
+                niche="Religious & Devotional",
+                prefer_video=True,
+                pixabay_api_key="test-pixabay-key",
+                subject_lock="Panchmukhi Hanuman, Lord Hanuman",
+                used_asset_ids=used_ids,
+            )
+        self.assertTrue(out_p.exists())
+        self.assertIn("wikimedia_commons", src)
+        self.assertNotIn("pixabay_img:999", used_ids)
+        self.assertNotIn("pixabay_vid:999", used_ids)
+        with Image.open(out_p) as framed:
+            self.assertEqual(framed.size, (1920, 1080))
 
 
 if __name__ == "__main__":

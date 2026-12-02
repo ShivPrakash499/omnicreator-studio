@@ -163,6 +163,7 @@ from backend.flow_mcp_bridge import (
 from backend.zero_cost_studio import (
     extract_viral_shorts_from_long_video,
     run_zero_cost_stock_batch,
+    suggest_stock_subject_lock,
 )
 from backend.schemas import (
     Agent1Output,
@@ -1468,7 +1469,7 @@ def _render_zero_cost_visual_builder(
             st.caption(" · ".join(src_badges))
 
             with st.expander("🔑 Optional Free Pexels / Pixabay API Keys", expanded=False):
-                st.caption("Free developer keys at `pexels.com/api` and `pixabay.com/api/docs` unlock 1080p HD MP4 stock videos (without keys, Wikimedia + Openverse photos still work at $0!).")
+                st.caption("Pixabay (`pixabay.com/api/docs`) + Wikimedia Commons + Openverse work at $0 even while Pexels new-key issuance is paused (add Pexels too if you have an existing key).")
                 in_px = st.text_input("Pexels API Key:", value=px_key, type="password", key=f"{key_prefix}in_pexels_{pid}")
                 in_pb = st.text_input("Pixabay API Key:", value=pb_key, type="password", key=f"{key_prefix}in_pixabay_{pid}")
                 if st.button("💾 Save Stock Keys", use_container_width=True, key=f"{key_prefix}btn_save_stock_keys_{pid}"):
@@ -1477,6 +1478,12 @@ def _render_zero_cost_visual_builder(
                     st.success("✅ Saved free stock API keys locally!")
                     st.rerun()
 
+            stock_subject_lock = st.text_input(
+                "🎯 Character / Subject Lock (keeps visuals on-topic):",
+                value=suggest_stock_subject_lock(a1, a2),
+                placeholder="e.g. Panchmukhi Hanuman, Lord Hanuman",
+                key=f"{key_prefix}zc_stock_subject_{pid}",
+            )
             stock_pref = st.selectbox(
                 "Media Type:",
                 options=["video_and_photo", "photo_only"],
@@ -1486,8 +1493,13 @@ def _render_zero_cost_visual_builder(
             )
             stock_skip = st.checkbox("⏭️ Skip scenes that already have visuals", value=True, key=f"{key_prefix}zc_stock_skip_{pid}")
 
+            fetch_btn_label = (
+                f"🎬 Fetch Free Visuals ({missing_cnt} Missing Scenes · $0)"
+                if stock_skip
+                else f"🎬 Re-Fetch All {len(a2.scenes)} Scenes ($0)"
+            )
             if st.button(
-                f"🎬 Fetch Free Visuals ({missing_cnt} Missing Scenes · $0)",
+                fetch_btn_label,
                 type="secondary" if mcp_info.get("reachable") else "primary",
                 use_container_width=True,
                 disabled=is_zc_running,
@@ -1510,6 +1522,7 @@ def _render_zero_cost_visual_builder(
                         "skip_attached_scenes": bool(stock_skip),
                         "pexels_api_key": px_key,
                         "pixabay_api_key": pb_key,
+                        "subject_lock": stock_subject_lock,
                     },
                     estimated_cost_usd=0.0,
                 )
