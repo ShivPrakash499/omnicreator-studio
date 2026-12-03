@@ -1,4 +1,5 @@
 ffmpeg
+nodejs
 fonts-dejavu-core
 fonts-lohit-deva
 fonts-noto-core

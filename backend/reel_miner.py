@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -208,6 +209,14 @@ def download_youtube_video_for_mining(
     canonical_url = f"https://www.youtube.com/watch?v={vid}"
     out_tmpl = str(output_dir / f"yt_{vid}.%(ext)s")
 
+    js_runtimes: Dict[str, Dict[str, Any]] = {}
+    node_bin = shutil.which("node") or shutil.which("nodejs")
+    deno_bin = shutil.which("deno")
+    if node_bin:
+        js_runtimes["node"] = {"path": node_bin}
+    if deno_bin:
+        js_runtimes["deno"] = {"path": deno_bin}
+
     ydl_opts: Dict[str, Any] = {
         "format": (
             f"bestvideo[height<={int(max_height)}][ext=mp4]+bestaudio[ext=m4a]/"
@@ -225,7 +234,11 @@ def download_youtube_video_for_mining(
         "writesubtitles": False,
         "writeautomaticsub": False,
         "retries": 2,
+        "fragment_retries": 3,
+        "extractor_retries": 2,
     }
+    if js_runtimes:
+        ydl_opts["js_runtimes"] = js_runtimes
     if cookies_txt_path and Path(cookies_txt_path).exists():
         ydl_opts["cookiefile"] = str(cookies_txt_path)
 
