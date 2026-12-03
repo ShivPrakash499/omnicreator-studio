@@ -220,10 +220,10 @@ def download_youtube_video_for_mining(
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
-        "writesubtitles": True,
-        "writeautomaticsub": True,
-        "subtitleslangs": ["hi", "en", "en-IN"],
-        "subtitlesformat": "vtt",
+        # Never embed subtitle fetching into the main video download so HTTP 429 on
+        # timedtext captions never aborts downloading the MP4 itself.
+        "writesubtitles": False,
+        "writeautomaticsub": False,
         "retries": 2,
     }
     if cookies_txt_path and Path(cookies_txt_path).exists():
@@ -273,6 +273,43 @@ def download_youtube_video_for_mining(
         "subtitle_vtt_path": str(sub_vtt) if sub_vtt else "",
         "webpage_url": canonical_url,
     }
+
+
+def _try_download_subtitles_vtt_nonfatal(
+    canonical_url: str,
+    output_dir: Path,
+    vid: str,
+    *,
+    cookies_txt_path: Optional[Path] = None,
+) -> Optional[Path]:
+    """
+    Best-effort WebVTT subtitle download kept strictly separate from video download so
+    YouTube timedtext HTTP 429 rate-limits return `None` instead of crashing Reel extraction.
+    """
+    try:
+        import yt_dlp  # type: ignore
+
+        sub_opts: Dict[str, Any] = {
+            "skip_download": True,
+            "outtmpl": str(output_dir / f"yt_{vid}.%(ext)s"),
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": ["hi", "en"],
+            "subtitlesformat": "vtt",
+            "ignoreerrors": True,
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+        }
+        if cookies_txt_path and Path(cookies_txt_path).exists():
+            sub_opts["cookiefile"] = str(cookies_txt_path)
+        with yt_dlp.YoutubeDL(sub_opts) as ydl:
+            ydl.extract_info(canonical_url, download=True)
+    except Exception as exc:
+        logger.debug("Non-fatal subtitle VTT fetch skipped for %s: %s", vid, exc)
+
+    vtt_files = sorted(output_dir.glob(f"yt_{vid}*.vtt"))
+    return vtt_files[0] if vtt_files else None
 
 
 def _non_overlapping_top(
@@ -529,6 +566,18 @@ def mine_viral_reels_from_youtube(
         dl["video_id"],
         fallback_vtt_path=vtt_p,
     )
+    if not transcript_segs:
+        vtt_fallback = _try_download_subtitles_vtt_nonfatal(
+            dl["webpage_url"],
+            cache_dir,
+            dl["video_id"],
+            cookies_txt_path=cookies_txt_path,
+        )
+        if vtt_fallback:
+            transcript_segs = fetch_youtube_transcript_segments(
+                dl["video_id"],
+                fallback_vtt_path=vtt_fallback,
+            )
 
     windows, scoring_mode = score_and_select_viral_windows(
         total_dur=total_dur,

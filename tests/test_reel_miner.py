@@ -13,6 +13,7 @@ import imageio_ffmpeg
 
 from backend.config import OmniStudioConfig
 from backend.reel_miner import (
+    download_youtube_video_for_mining,
     extract_youtube_video_id_from_url,
     mine_viral_reels_from_youtube,
     parse_vtt_to_transcript_segments,
@@ -166,6 +167,77 @@ class ReelMinerTests(unittest.TestCase):
             self.assertGreater(clip_p.stat().st_size, 16384)
             probe = subprocess.run([ffmpeg_exe, "-i", str(clip_p)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertIn("1080x1920", probe.stderr)
+
+    def test_subtitle_429_does_not_abort_video_download_or_mining(self) -> None:
+        captured_opts: dict = {}
+        dl_dir = self.root / "dl_429"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        fake_vid = dl_dir / "yt_8z8rbI7xBlE.mp4"
+        subprocess.run(
+            [
+                ffmpeg_exe,
+                "-y",
+                "-f", "lavfi", "-i", "testsrc=duration=22:size=640x360:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=22",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+                str(fake_vid),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        class _FakeYDL:
+            def __init__(self, opts):
+                captured_opts.update(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                if captured_opts.get("skip_download"):
+                    raise RuntimeError("HTTP Error 429: Too Many Requests")
+                return {
+                    "title": "Devotional Katha",
+                    "channel": "Channel",
+                    "duration": 22.0,
+                    "chapters": [],
+                    "heatmap": [{"start_time": 2.0, "end_time": 10.0, "value": 0.9}],
+                }
+
+        with patch("yt_dlp.YoutubeDL", _FakeYDL):
+            dl_res = download_youtube_video_for_mining(
+                "https://www.youtube.com/watch?v=8z8rbI7xBlE",
+                dl_dir,
+            )
+        self.assertFalse(captured_opts.get("writesubtitles"))
+        self.assertFalse(captured_opts.get("writeautomaticsub"))
+        self.assertEqual(dl_res["video_id"], "8z8rbI7xBlE")
+
+        # Simulate end-to-end mining when both transcript API and optional subtitle VTT fail with 429
+        out_dir = self.root / "mined_429"
+        with (
+            patch("backend.reel_miner.download_youtube_video_for_mining", return_value=dl_res),
+            patch("backend.reel_miner.fetch_youtube_transcript_segments", return_value=[]),
+            patch("backend.reel_miner._try_download_subtitles_vtt_nonfatal", return_value=None),
+        ):
+            res = mine_viral_reels_from_youtube(
+                "https://www.youtube.com/watch?v=8z8rbI7xBlE",
+                out_dir,
+                num_reels=2,
+                clip_duration_sec=10.0,
+                framing_mode="blur_pillar",
+                burn_captions=True,
+                use_ai_scoring=False,
+            )
+        self.assertEqual(res["transcript_count"], 0)
+        self.assertEqual(len(res["clips"]), 2)
+        self.assertTrue(Path(res["clips"][0]["path"]).exists())
 
 
 if __name__ == "__main__":
