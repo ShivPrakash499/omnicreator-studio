@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -210,18 +211,20 @@ def download_youtube_video_for_mining(
     out_tmpl = str(output_dir / f"yt_{vid}.%(ext)s")
 
     js_runtimes: Dict[str, Dict[str, Any]] = {}
+    venv_deno = Path(sys.executable).parent / "deno"
+    deno_bin = str(venv_deno) if venv_deno.exists() else shutil.which("deno")
     node_bin = shutil.which("node") or shutil.which("nodejs")
-    deno_bin = shutil.which("deno")
-    if node_bin:
-        js_runtimes["node"] = {"path": node_bin}
     if deno_bin:
         js_runtimes["deno"] = {"path": deno_bin}
+    if node_bin:
+        js_runtimes["node"] = {"path": node_bin}
 
     ydl_opts: Dict[str, Any] = {
         "format": (
-            f"bestvideo[height<={int(max_height)}][ext=mp4]+bestaudio[ext=m4a]/"
-            f"best[height<={int(max_height)}][ext=mp4]/"
-            f"best[height<={int(max_height)}]/best"
+            f"bestvideo*[height<={int(max_height)}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"bestvideo*[height<={int(max_height)}]+bestaudio/"
+            f"best[height<={int(max_height)}]/"
+            f"bestvideo*+bestaudio/best"
         ),
         "outtmpl": out_tmpl,
         "merge_output_format": "mp4",
@@ -236,6 +239,7 @@ def download_youtube_video_for_mining(
         "retries": 2,
         "fragment_retries": 3,
         "extractor_retries": 2,
+        "remote_components": ["ejs:github"],
     }
     if js_runtimes:
         ydl_opts["js_runtimes"] = js_runtimes

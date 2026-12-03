@@ -14,6 +14,7 @@ google-auth-oauthlib>=1.2.0
 google-api-python-client>=2.140.0
 matplotlib>=3.8.0
 yt-dlp[default]>=2025.1.15
+deno>=2.3.0
 youtube-transcript-api>=0.6.3
 # Optional high-performance local extras (auto-detected with graceful fallbacks):
 # seaborn>=0.13.0
