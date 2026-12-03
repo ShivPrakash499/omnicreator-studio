@@ -937,6 +937,59 @@ def _select_highlight_windows(
     return picked[:num_shorts]
 
 
+def _build_timed_words_from_transcript_window(
+    transcript_segments: Sequence[Dict[str, Any]],
+    start_sec: float,
+    duration_sec: float,
+    *,
+    scene_id: int = 1,
+) -> List[TimedWord]:
+    """
+    Converts timestamped transcript segments overlapping `[start_sec, start_sec + duration_sec]`
+    into clip-local `TimedWord` entries synchronized to the cut 9:16 Short.
+    """
+    win_start = float(start_sec)
+    win_end = win_start + max(1.0, float(duration_sec))
+    words: List[TimedWord] = []
+
+    for seg in transcript_segments:
+        txt = re.sub(r"\s+", " ", str(seg.get("text") or "")).strip()
+        if not txt:
+            continue
+        s0 = float(seg.get("start") or 0.0)
+        s_dur = max(0.3, float(seg.get("duration") or 2.0))
+        s1 = s0 + s_dur
+        if s1 <= win_start or s0 >= win_end:
+            continue
+
+        clamped_start = max(win_start, s0) - win_start
+        clamped_end = min(win_end - 0.04, s1) - win_start
+        if clamped_end <= clamped_start + 0.08:
+            clamped_end = min(duration_sec - 0.04, clamped_start + 0.35)
+        tokens = [t for t in txt.split(" ") if t.strip()]
+        if not tokens:
+            continue
+
+        total_chars = max(1, sum(max(1, len(t)) for t in tokens))
+        cursor = clamped_start
+        span = max(0.2, clamped_end - clamped_start)
+        for idx_t, tok in enumerate(tokens):
+            weight = max(1, len(tok)) / float(total_chars)
+            w_dur = span * weight
+            w_end = clamped_end if idx_t == len(tokens) - 1 else min(clamped_end, cursor + w_dur)
+            words.append(
+                TimedWord(
+                    word=tok,
+                    start_sec=round(max(0.0, cursor), 3),
+                    end_sec=round(max(cursor + 0.06, w_end), 3),
+                    scene_id=scene_id,
+                )
+            )
+            cursor = w_end
+
+    return words
+
+
 def extract_viral_shorts_from_long_video(
     source_video_path: Path,
     output_dir: Path,
@@ -947,11 +1000,15 @@ def extract_viral_shorts_from_long_video(
     framing_mode: str = "center_crop",
     burn_captions: bool = True,
     fps: int = 24,
+    custom_windows: Optional[List[Dict[str, Any]]] = None,
+    transcript_segments: Optional[List[Dict[str, Any]]] = None,
+    source_metadata: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     OpenShorts-style `$0` local FFmpeg clipper converting a 16:9 long-form video into
     1–5 vertical `1080x1920` (9:16) YouTube Shorts/Reels clips.
-    Supports `center_crop` and `blur_pillar` framing modes + optional `.ass` captions.
+    Supports optional `custom_windows` (e.g. AI/heatmap Viral Reel Miner moments),
+    synced `transcript_segments` captions, and `center_crop` / `blur_pillar` framing.
     """
     src = Path(source_video_path)
     if not src.exists() or src.stat().st_size < 16384:
@@ -963,7 +1020,32 @@ def extract_viral_shorts_from_long_video(
     if total_dur < 6.0:
         raise RuntimeError(f"Source video too short ({total_dur:.1f}s) for Shorts extraction.")
 
-    windows = _select_highlight_windows(total_dur, num_shorts, clip_duration_sec, agent2=agent2)
+    window_specs: List[Dict[str, Any]] = []
+    if custom_windows:
+        for idx_w, cw in enumerate(custom_windows[:5], start=1):
+            st_w = max(0.0, min(max(0.0, total_dur - 8.0), float(cw.get("start_sec") or 0.0)))
+            d_w = max(8.0, min(total_dur - st_w, float(cw.get("duration_sec") or clip_duration_sec)))
+            window_specs.append(
+                {
+                    "start_sec": round(st_w, 2),
+                    "duration_sec": round(d_w, 2),
+                    "title": str(cw.get("title") or f"Viral Moment #{idx_w}").strip(),
+                    "viral_score": int(cw.get("viral_score") or 85),
+                    "hook_reason": str(cw.get("hook_reason") or "").strip(),
+                }
+            )
+    if not window_specs:
+        for st_s, dur_s, lbl in _select_highlight_windows(total_dur, num_shorts, clip_duration_sec, agent2=agent2):
+            window_specs.append(
+                {
+                    "start_sec": st_s,
+                    "duration_sec": dur_s,
+                    "title": lbl,
+                    "viral_score": 82,
+                    "hook_reason": "",
+                }
+            )
+
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     results: List[Dict[str, Any]] = []
 
@@ -978,26 +1060,39 @@ def extract_viral_shorts_from_long_video(
             s_t1 = (acc / est_tot) * total_dur
             scene_spans.append((s_t0, s_t1, sc))
 
-    for idx, (start_s, dur_s, lbl) in enumerate(windows, start=1):
+    for idx, win in enumerate(window_specs, start=1):
+        start_s = float(win["start_sec"])
+        dur_s = float(win["duration_sec"])
+        lbl = str(win["title"] or f"Highlight #{idx}")
         out_mp4 = output_dir / f"openshort_{idx:02d}.mp4"
         ass_path: Optional[Path] = None
-        if burn_captions and scene_spans:
-            win_end = start_s + dur_s
-            snippet_parts = [
-                sc.voiceover_text.strip()
-                for (t0, t1, sc) in scene_spans
-                if t1 > start_s and t0 < win_end and (sc.voiceover_text or "").strip()
-            ]
-            if snippet_parts:
-                ass_path = output_dir / f"_openshort_{idx:02d}.ass"
-                words: List[TimedWord] = extract_scene_word_timestamps(
-                    src,
-                    " ".join(snippet_parts[:3]),
-                    scene_start_offset_sec=0.0,
-                    scene_duration_sec=dur_s,
+        if burn_captions:
+            words: List[TimedWord] = []
+            if transcript_segments:
+                words = _build_timed_words_from_transcript_window(
+                    transcript_segments,
+                    start_s,
+                    dur_s,
                     scene_id=idx,
-                    use_cloud_transcribe=False,
                 )
+            elif scene_spans:
+                win_end = start_s + dur_s
+                snippet_parts = [
+                    sc.voiceover_text.strip()
+                    for (t0, t1, sc) in scene_spans
+                    if t1 > start_s and t0 < win_end and (sc.voiceover_text or "").strip()
+                ]
+                if snippet_parts:
+                    words = extract_scene_word_timestamps(
+                        src,
+                        " ".join(snippet_parts[:3]),
+                        scene_start_offset_sec=0.0,
+                        scene_duration_sec=dur_s,
+                        scene_id=idx,
+                        use_cloud_transcribe=False,
+                    )
+            if words:
+                ass_path = output_dir / f"_openshort_{idx:02d}.ass"
                 write_active_highlight_ass_file(words, ass_path, aspect_ratio="9:16")
 
         if framing_mode == "blur_pillar":
@@ -1049,14 +1144,19 @@ def extract_viral_shorts_from_long_video(
         subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if ass_path and ass_path.exists():
             ass_path.unlink(missing_ok=True)
-        results.append(
-            {
-                "path": str(out_mp4),
-                "title": f"Short #{idx:02d} — {lbl}",
-                "start_sec": start_s,
-                "duration_sec": dur_s,
-            }
-        )
+        entry: Dict[str, Any] = {
+            "path": str(out_mp4),
+            "title": f"Short #{idx:02d} — {lbl}",
+            "start_sec": start_s,
+            "duration_sec": dur_s,
+            "viral_score": int(win.get("viral_score") or 82),
+            "hook_reason": str(win.get("hook_reason") or "").strip(),
+        }
+        if source_metadata:
+            entry["source_video_id"] = str(source_metadata.get("video_id") or "")
+            entry["source_title"] = str(source_metadata.get("title") or "")
+            entry["source_url"] = str(source_metadata.get("webpage_url") or "")
+        results.append(entry)
 
     try:
         (output_dir / "openshorts_manifest.json").write_text(

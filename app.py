@@ -43,6 +43,7 @@ _LOCAL_RELOAD_ORDER = (
     "storage.cloud_sync",
     "backend.flow_mcp_bridge",
     "backend.zero_cost_studio",
+    "backend.reel_miner",
     "backend.series_engine",
     "render_engine.audio_mixer",
     "render_engine.thumbnail_studio",
@@ -165,6 +166,10 @@ from backend.zero_cost_studio import (
     run_zero_cost_stock_batch,
     suggest_stock_subject_lock,
 )
+from backend.reel_miner import (
+    extract_youtube_video_id_from_url,
+    mine_viral_reels_from_youtube,
+)
 from backend.schemas import (
     Agent1Output,
     Agent2Output,
@@ -173,6 +178,7 @@ from backend.schemas import (
     SceneClipSpec,
     SeriesBible,
     SeriesCharacterLock,
+    StoryboardBeat,
 )
 from backend.series_engine import (
     build_series_episode_context,
@@ -1562,6 +1568,312 @@ def _render_zero_cost_visual_builder(
     return attached_cnt
 
 
+def _render_viral_reel_miner_youtube_ui(
+    *,
+    out_dir: Path,
+    flow_custom_dir: Path,
+    key_prefix: str,
+    pid: str,
+    cfg: OmniStudioConfig,
+    a2: Optional[Agent2Output] = None,
+    rendered_16_p: Optional[Path] = None,
+    has_sewn_ready: bool = False,
+    sewn_saved_p: Optional[Path] = None,
+    any_busy: bool = False,
+    allow_send_to_publish: bool = False,
+) -> None:
+    """
+    Shared Viral Reel Miner & OpenShorts Auto-Clipper UI supporting:
+    - Any public YouTube Video URL (AI Gemini + Most-Replayed Heatmap + Synced Transcript Captions)
+    - Local/Rendered/Flow/Uploaded 16:9 MP4 videos
+    """
+    flow_custom_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    src_options: Dict[str, Any] = {}
+    if allow_send_to_publish:
+        src_options["🔗 YouTube Video URL (Mine Viral Reels)"] = "youtube_url"
+    if _safe_file_size(rendered_16_p) > 16384:
+        src_options["🎞️ Current Rendered 16:9 Video"] = rendered_16_p
+    if has_sewn_ready and sewn_saved_p is not None:
+        src_options["⚡ Uploaded / Sewn Google Flow 16:9 Video"] = sewn_saved_p
+    if not allow_send_to_publish:
+        src_options["🔗 YouTube Video URL (Mine Viral Reels)"] = "youtube_url"
+    src_options["📁 Upload Any Long Video (.mp4 / .mov)"] = "upload_mp4"
+
+    os_src_choice = st.selectbox(
+        "Source Video:",
+        options=list(src_options.keys()),
+        index=0,
+        key=f"{key_prefix}os_src_sel_{pid}",
+    )
+    picked_val = src_options[os_src_choice]
+    is_yt_mode = (picked_val == "youtube_url")
+    chosen_long_path: Optional[Path] = None
+    yt_url_input = ""
+    cookies_saved_path: Optional[Path] = None
+
+    if is_yt_mode:
+        yt_url_input = st.text_input(
+            "🔗 Paste YouTube Video URL:",
+            value=st.session_state.get(f"{key_prefix}yt_url_val_{pid}", ""),
+            placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/...",
+            key=f"{key_prefix}yt_url_in_{pid}",
+        ).strip()
+        if yt_url_input:
+            st.session_state[f"{key_prefix}yt_url_val_{pid}"] = yt_url_input
+        with st.expander("🍪 Optional YouTube cookies.txt (if server IP requests sign-in)", expanded=False):
+            st.caption("Public videos normally work without cookies. Only upload your browser `cookies.txt` (Netscape format) if YouTube asks a cloud server IP to sign in.")
+            up_ck = st.file_uploader(
+                "Upload cookies.txt:",
+                type=["txt"],
+                key=f"{key_prefix}yt_cookies_{pid}",
+            )
+            ck_dst = flow_custom_dir / "yt_miner_cookies.txt"
+            if up_ck is not None:
+                ck_dst.write_bytes(up_ck.getvalue())
+                cookies_saved_path = ck_dst
+                st.success("✅ Saved cookies.txt for Reel Miner.")
+            elif _safe_file_size(ck_dst) > 10:
+                cookies_saved_path = ck_dst
+                st.caption("✅ Saved `cookies.txt` active.")
+    elif picked_val == "upload_mp4":
+        up_os_vid = st.file_uploader(
+            "Upload 16:9 Video for Auto-Clipping:",
+            type=["mp4", "mov", "mkv", "webm"],
+            key=f"{key_prefix}os_up_long_{pid}",
+        )
+        tmp_os_in = flow_custom_dir / "openshorts_source_16x9.mp4"
+        if up_os_vid is not None:
+            tmp_os_in.write_bytes(up_os_vid.getvalue())
+            chosen_long_path = tmp_os_in
+        elif _safe_file_size(tmp_os_in) > 16384:
+            chosen_long_path = tmp_os_in
+    else:
+        chosen_long_path = Path(picked_val)
+
+    os_c1, os_c2, os_c3 = st.columns(3)
+    with os_c1:
+        os_num = st.number_input("# of Reels:", min_value=1, max_value=5, value=3, step=1, key=f"{key_prefix}os_num_{pid}")
+    with os_c2:
+        os_dur = st.number_input("Clip Sec:", min_value=12, max_value=55, value=30 if is_yt_mode else 25, step=5, key=f"{key_prefix}os_dur_{pid}")
+    with os_c3:
+        os_frame = st.selectbox(
+            "9:16 Framing:",
+            options=["center_crop", "blur_pillar"],
+            index=0,
+            format_func=lambda f: "📱 Smart Center Crop" if f == "center_crop" else "🎬 Blurred Cinema Pillar",
+            key=f"{key_prefix}os_frame_{pid}",
+        )
+
+    opt_c1, opt_c2 = st.columns(2)
+    with opt_c1:
+        os_burn_cap = st.checkbox("💬 Burn synced word-highlight captions", value=True, key=f"{key_prefix}os_cap_{pid}")
+    with opt_c2:
+        os_ai_score = st.checkbox(
+            "🧠 AI Viral Hook Scoring (Gemini + Heatmap)",
+            value=bool(cfg.has_valid_gemini_key),
+            disabled=not is_yt_mode,
+            key=f"{key_prefix}os_ai_{pid}",
+        )
+
+    can_run = (bool(yt_url_input) if is_yt_mode else (chosen_long_path is not None)) and not any_busy
+    btn_lbl = "⛏️ Mine Viral 9:16 Reels from YouTube ($0)" if is_yt_mode else "✂️ Extract Viral 9:16 Shorts ($0)"
+    if st.button(
+        btn_lbl,
+        type="primary",
+        use_container_width=True,
+        disabled=not can_run,
+        key=f"{key_prefix}btn_run_openshorts_{pid}",
+    ):
+        spinner_msg = (
+            "Downloading YouTube video, fetching transcript & mining top viral 9:16 Reels..."
+            if is_yt_mode
+            else "Cutting viral 9:16 Shorts locally with FFmpeg ($0)..."
+        )
+        with st.spinner(spinner_msg):
+            try:
+                if is_yt_mode:
+                    extract_youtube_video_id_from_url(yt_url_input)
+                    res_yt = mine_viral_reels_from_youtube(
+                        yt_url_input,
+                        out_dir,
+                        num_reels=int(os_num),
+                        clip_duration_sec=float(os_dur),
+                        framing_mode=os_frame,
+                        burn_captions=bool(os_burn_cap),
+                        use_ai_scoring=bool(os_ai_score),
+                        cookies_txt_path=cookies_saved_path,
+                        fps=cfg.fps,
+                        config=cfg,
+                    )
+                    clips_meta = res_yt.get("clips") or []
+                    st.session_state[f"openshorts_res_{pid}"] = clips_meta
+                    st.session_state[f"{key_prefix}yt_meta_{pid}"] = {
+                        "video_id": res_yt.get("video_id", ""),
+                        "source_title": res_yt.get("source_title", ""),
+                        "webpage_url": res_yt.get("webpage_url", yt_url_input),
+                        "channel": res_yt.get("channel", ""),
+                        "duration_sec": float(res_yt.get("duration_sec") or 0.0),
+                        "transcript_count": int(res_yt.get("transcript_count") or 0),
+                        "scoring_mode": res_yt.get("scoring_mode", "heuristic_0cr"),
+                    }
+                    st.success(
+                        f"✅ Mined {len(clips_meta)} viral 9:16 Reel(s) from **{res_yt.get('source_title', 'YouTube')}** "
+                        f"({res_yt.get('scoring_mode', '0-cost')}, {res_yt.get('transcript_count', 0)} caption segments)!"
+                    )
+                else:
+                    clips_meta = extract_viral_shorts_from_long_video(
+                        Path(chosen_long_path),
+                        out_dir,
+                        agent2=a2 if (rendered_16_p is not None and chosen_long_path == rendered_16_p) else None,
+                        num_shorts=int(os_num),
+                        clip_duration_sec=float(os_dur),
+                        framing_mode=os_frame,
+                        burn_captions=bool(os_burn_cap),
+                        fps=cfg.fps,
+                    )
+                    st.session_state[f"openshorts_res_{pid}"] = clips_meta
+                    st.success(f"✅ Extracted {len(clips_meta)} viral 9:16 Short(s) for $0!")
+            except Exception as os_exc:
+                st.error(f"Viral Reel Miner error: {os_exc}")
+
+    # Load from disk manifest if session state wasn't populated yet
+    os_saved = st.session_state.get(f"openshorts_res_{pid}") or []
+    if not os_saved and (out_dir / "openshorts_manifest.json").exists():
+        try:
+            loaded_m = json.loads((out_dir / "openshorts_manifest.json").read_text(encoding="utf-8"))
+            if isinstance(loaded_m, list):
+                os_saved = [x for x in loaded_m if isinstance(x, dict) and _safe_file_size(x.get("path")) > 16384]
+        except Exception:
+            os_saved = []
+
+    if os_saved:
+        os_cols = st.columns(min(3, len(os_saved)))
+        for i_os, item_os in enumerate(os_saved):
+            p_os = Path(str(item_os.get("path") or ""))
+            if _safe_file_size(p_os) <= 16384:
+                continue
+            with os_cols[i_os % len(os_cols)]:
+                score_val = item_os.get("viral_score")
+                score_badge = f" · 🔥 {score_val}/100" if score_val else ""
+                st.markdown(f"**{item_os.get('title', f'Reel #{i_os + 1}')}** ({float(item_os.get('duration_sec') or 0):.0f}s{score_badge})")
+                if item_os.get("hook_reason"):
+                    st.caption(f"🎯 {item_os['hook_reason']} · ⏱️ {float(item_os.get('start_sec') or 0):.0f}s")
+                st.video(str(p_os))
+                st.download_button(
+                    f"⬇️ Download Reel #{i_os + 1}",
+                    data=lambda fp=str(p_os): Path(fp).read_bytes(),
+                    file_name=p_os.name,
+                    mime="video/mp4",
+                    use_container_width=True,
+                    key=f"{key_prefix}dl_openshort_{pid}_{i_os}",
+                )
+
+        if allow_send_to_publish and st.button(
+            "🚀 Send Mined Reels to Step 4 (Publish on YouTube)",
+            type="secondary",
+            use_container_width=True,
+            key=f"{key_prefix}send_to_step4_{pid}",
+        ):
+            yt_meta = st.session_state.get(f"{key_prefix}yt_meta_{pid}") or {}
+            src_title = str(yt_meta.get("source_title") or "Viral YouTube Reels").strip()
+            src_url = str(yt_meta.get("webpage_url") or os_saved[0].get("source_url") or "").strip()
+            src_vid_id = str(yt_meta.get("video_id") or os_saved[0].get("source_video_id") or "").strip()
+            pub_proj_dir = out_dir.parent.parent
+            pub_renders_dir = out_dir.parent
+            pub_renders_dir.mkdir(parents=True, exist_ok=True)
+            thumb_p = pub_renders_dir / "thumbnail_16x9.png"
+            # Generate/extract a real thumbnail frame from the first mined clip or source video
+            if _safe_file_size(thumb_p) <= 2048:
+                try:
+                    import imageio_ffmpeg as _iio_rm
+                    import subprocess as _sub_rm
+
+                    frame_src = Path(str(os_saved[0]["path"]))
+                    _sub_rm.run(
+                        [_iio_rm.get_ffmpeg_exe(), "-y", "-ss", "1.0", "-i", str(frame_src), "-frames:v", "1", str(thumb_p)],
+                        check=True,
+                        stdout=_sub_rm.PIPE,
+                        stderr=_sub_rm.PIPE,
+                    )
+                except Exception:
+                    from PIL import Image as _PILImg
+
+                    _PILImg.new("RGB", (1280, 720), (14, 18, 28)).save(thumb_p, format="PNG")
+
+            cached_long = out_dir / "_yt_source_cache" / f"yt_{src_vid_id}.mp4" if src_vid_id else Path("")
+            long_path_str = str(cached_long) if _safe_file_size(cached_long) > 16384 else str(os_saved[0]["path"])
+
+            dummy_beats = [
+                StoryboardBeat(
+                    beat_id=bi,
+                    phase="Visual_Hook_0_45s" if bi == 1 else ("Climax_Aha" if bi == 4 else ("Outro_CTA" if bi == 5 else "Core_Act")),
+                    beat_title=f"Viral Beat {bi}",
+                    start_sec=(bi - 1) * 10.0,
+                    duration_sec=10.0,
+                    narrative_summary=f"Extracted viral segment {bi} from {src_title}.",
+                    visual_direction="Vertical 9:16 highlight cut with active captions.",
+                )
+                for bi in range(1, 6)
+            ]
+            rm_a1 = Agent1Output(
+                topic=src_title,
+                niche="Stories & Mysteries",
+                language_tone="Hinglish (Spirited Indian Mentor)",
+                target_duration_minutes=max(1.0, min(12.0, round(float(yt_meta.get("duration_sec") or 60.0) / 60.0, 1))),
+                title_options=[
+                    f"{src_title[:84]} #Shorts",
+                    f"Viral Moment: {src_title[:75]} #Shorts",
+                    f"Watch This Part! {src_title[:74]} #Shorts",
+                ],
+                selected_title=src_title[:95],
+                seo_description=f"Viral highlights mined from {src_title}.\n\nSource Video: {src_url}" if src_url else src_title,
+                tags=[f"shorts_{ti}" for ti in range(1, 21)],
+                storyboard_beats=dummy_beats,
+                hook_script_0_45s=str(os_saved[0].get("title") or src_title),
+                climax_misconception_aha=src_title,
+                outro_cta_script="Watch the full video via the link below!",
+                short_hook_script=str(os_saved[0].get("title") or src_title),
+            )
+            rm_a3 = Agent3Output(
+                project_dir=str(pub_proj_dir),
+                video_16x9_path=long_path_str,
+                video_9x16_shorts_path=str(os_saved[0]["path"]),
+                thumbnail_16x9_path=str(thumb_p),
+                ass_subtitles_16x9_path="",
+                ass_subtitles_9x16_path="",
+                bgm_stem_path="",
+                final_duration_sec=float(yt_meta.get("duration_sec") or float(os_saved[0].get("duration_sec") or 30.0)),
+                shorts_duration_sec=float(os_saved[0].get("duration_sec") or 30.0),
+                short_hook_script=str(os_saved[0].get("title") or src_title),
+                scene_count_rendered=len(os_saved),
+                exact_chapters_text="",
+                generation_mode="youtube_reel_miner_0cr",
+            )
+            target_pid = db.create_project(
+                topic=f"Reel Miner: {src_title[:65]}",
+                niche="Stories & Mysteries",
+                language_tone="Hinglish (Spirited Indian Mentor)",
+                target_minutes=1.0,
+            )
+            db.update_project_stage(
+                target_pid,
+                current_step=4,
+                status="rendered",
+                agent1_data=rm_a1.model_dump(),
+                agent3_data=rm_a3.model_dump(),
+            )
+            st.session_state["omni_project_id"] = target_pid
+            st.session_state["agent1_output"] = rm_a1.model_dump()
+            st.session_state["agent3_output"] = rm_a3.model_dump()
+            st.session_state[f"openshorts_res_{target_pid}"] = os_saved
+            if src_url:
+                st.session_state[f"pub_short_long_url_{target_pid}"] = src_url
+            st.session_state["omni_step"] = 4
+            st.rerun()
+
+
 def _render_series_engine_hub() -> None:
     """
     Renders the OMNI STUDIO: THE SERIES ENGINE creation & continuity studio inside Step 1:
@@ -2133,7 +2445,7 @@ elif step == 1:
         unsafe_allow_html=True,
     )
 
-    mode_opts = ["standalone", "series"]
+    mode_opts = ["standalone", "series", "reel_miner"]
     cur_cm = st.session_state.get("omni_creation_mode", "standalone")
     picked_cm = st.radio(
         "🎬 Studio Mode:",
@@ -2142,12 +2454,36 @@ elif step == 1:
         format_func=lambda m: (
             "🎬 Standalone Video (Single Topic)"
             if m == "standalone"
-            else "🎞️ Series Engine (Multi-Episode Saga · Locked Cast & Cliffhangers)"
+            else (
+                "🎞️ Series Engine (Multi-Episode Saga · Locked Cast & Cliffhangers)"
+                if m == "series"
+                else "⛏️ Viral Reel Miner (YouTube URL → 9:16 Reels · $0)"
+            )
         ),
         horizontal=True,
         key="s1_creation_mode_radio",
     )
     st.session_state["omni_creation_mode"] = picked_cm
+
+    if picked_cm == "reel_miner":
+        rm_pid = st.session_state.get("omni_project_id") or "reel_miner_workspace"
+        rm_proj_dir = cfg.projects_dir / f"{sanitize_slug(rm_pid)}_reel_miner"
+        with st.container(border=True):
+            st.markdown("#### ⛏️ YouTube Viral Reel Miner ($0 Local FFmpeg + AI / Heatmap Hook Finder)")
+            st.caption(
+                "Paste any public YouTube video link to download it, score the highest-retention moments "
+                "(using Gemini + YouTube Most-Replayed heatmap + transcript hooks), and export 9:16 vertical Reels with synced captions."
+            )
+            _render_viral_reel_miner_youtube_ui(
+                out_dir=rm_proj_dir / "renders" / "openshorts",
+                flow_custom_dir=rm_proj_dir / "custom_assets",
+                key_prefix="s1_rm_",
+                pid=rm_pid,
+                cfg=cfg,
+                any_busy=False,
+                allow_send_to_publish=True,
+            )
+        st.stop()
 
     if picked_cm == "series":
         _render_series_engine_hub()
@@ -3577,95 +3913,23 @@ elif step == 3:
                         st.toast("Started $0 Creation video render!", icon="🆓")
                         st.rerun()
 
-            with st.expander("✂️ OpenShorts Auto-Clipper (Long Video → Multiple Viral 9:16 Shorts · $0 Local FFmpeg)", expanded=False):
-                st.caption("Split any 16:9 long video into 1–5 ready-to-upload vertical `1080x1920` YouTube Shorts at $0 cost using local FFmpeg.")
+            with st.expander("✂️ Viral Reel Miner & OpenShorts Auto-Clipper (YouTube URL or Long Video → 9:16 Reels · $0)", expanded=False):
+                st.caption("Extract 1–5 vertical `1080x1920` viral Reels from a YouTube URL or any 16:9 long video at $0 cost with synced captions.")
                 a3_cur_os = st.session_state.get("agent3_output") or {}
                 rendered_16_p = Path(a3_cur_os.get("video_16x9_path", "")) if a3_cur_os.get("video_16x9_path") else None
-                os_sources: Dict[str, Optional[Path]] = {}
-                if _safe_file_size(rendered_16_p) > 16384:
-                    os_sources["🎞️ Current Rendered 16:9 Video"] = rendered_16_p
-                if has_sewn_ready:
-                    os_sources["⚡ Uploaded / Sewn Google Flow 16:9 Video"] = sewn_saved_p
-                os_sources["📁 Upload Any Long Video (.mp4 / .mov)"] = None
-
-                os_src_choice = st.selectbox(
-                    "Source 16:9 Video:",
-                    options=list(os_sources.keys()),
-                    index=0,
-                    key=f"os_src_sel_{pid}",
+                _render_viral_reel_miner_youtube_ui(
+                    out_dir=proj_dir_s3 / "renders" / "openshorts",
+                    flow_custom_dir=flow_custom_dir,
+                    key_prefix="s3_os_",
+                    pid=pid,
+                    cfg=cfg,
+                    a2=a2,
+                    rendered_16_p=rendered_16_p,
+                    has_sewn_ready=has_sewn_ready,
+                    sewn_saved_p=sewn_saved_p,
+                    any_busy=any_busy,
+                    allow_send_to_publish=False,
                 )
-                chosen_long_path = os_sources[os_src_choice]
-                if chosen_long_path is None:
-                    up_os_vid = st.file_uploader(
-                        "Upload 16:9 Video for Auto-Clipping:",
-                        type=["mp4", "mov", "mkv", "webm"],
-                        key=f"os_up_long_{pid}",
-                    )
-                    if up_os_vid is not None:
-                        tmp_os_in = flow_custom_dir / "openshorts_source_16x9.mp4"
-                        tmp_os_in.write_bytes(up_os_vid.getvalue())
-                        chosen_long_path = tmp_os_in
-                    elif (flow_custom_dir / "openshorts_source_16x9.mp4").exists():
-                        chosen_long_path = flow_custom_dir / "openshorts_source_16x9.mp4"
-
-                os_c1, os_c2, os_c3 = st.columns(3)
-                with os_c1:
-                    os_num = st.number_input("# of Shorts:", min_value=1, max_value=5, value=3, step=1, key=f"os_num_{pid}")
-                with os_c2:
-                    os_dur = st.number_input("Clip Sec:", min_value=12, max_value=55, value=25, step=5, key=f"os_dur_{pid}")
-                with os_c3:
-                    os_frame = st.selectbox(
-                        "9:16 Framing:",
-                        options=["center_crop", "blur_pillar"],
-                        index=0,
-                        format_func=lambda f: "📱 Smart Center Crop" if f == "center_crop" else "🎬 Blurred Cinema Pillar",
-                        key=f"os_frame_{pid}",
-                    )
-                os_burn_cap = st.checkbox("💬 Burn highlight captions (when script matches)", value=True, key=f"os_cap_{pid}")
-
-                if st.button(
-                    "✂️ Extract Viral 9:16 Shorts ($0)",
-                    type="primary",
-                    use_container_width=True,
-                    disabled=any_busy or chosen_long_path is None,
-                    key=f"btn_run_openshorts_{pid}",
-                ):
-                    with st.spinner("Cutting viral 9:16 Shorts locally with FFmpeg ($0)..."):
-                        try:
-                            os_out_dir = proj_dir_s3 / "renders" / "openshorts"
-                            clips_meta = extract_viral_shorts_from_long_video(
-                                Path(chosen_long_path),
-                                os_out_dir,
-                                agent2=a2 if chosen_long_path == rendered_16_p else None,
-                                num_shorts=int(os_num),
-                                clip_duration_sec=float(os_dur),
-                                framing_mode=os_frame,
-                                burn_captions=bool(os_burn_cap),
-                                fps=cfg.fps,
-                            )
-                            st.session_state[f"openshorts_res_{pid}"] = clips_meta
-                            st.success(f"✅ Extracted {len(clips_meta)} viral 9:16 Short(s) for $0!")
-                        except Exception as os_exc:
-                            st.error(f"OpenShorts clipper error: {os_exc}")
-
-                os_saved = st.session_state.get(f"openshorts_res_{pid}") or []
-                if os_saved:
-                    os_cols = st.columns(min(3, len(os_saved)))
-                    for i_os, item_os in enumerate(os_saved):
-                        p_os = Path(item_os["path"])
-                        if not p_os.exists():
-                            continue
-                        with os_cols[i_os % len(os_cols)]:
-                            st.markdown(f"**{item_os['title']}** ({item_os['duration_sec']:.0f}s)")
-                            st.video(str(p_os))
-                            st.download_button(
-                                f"⬇️ Download Short #{i_os + 1}",
-                                data=lambda fp=str(p_os): Path(fp).read_bytes(),
-                                file_name=p_os.name,
-                                mime="video/mp4",
-                                use_container_width=True,
-                                key=f"dl_openshort_{pid}_{i_os}",
-                            )
 
         # ==============================================================
         # SECTION 2: ⚡ GOOGLE FLOW (LOCAL)
