@@ -168,6 +168,7 @@ from backend.zero_cost_studio import (
 )
 from backend.reel_miner import (
     extract_youtube_video_id_from_url,
+    mine_viral_reels_from_local_video,
     mine_viral_reels_from_youtube,
 )
 from backend.schemas import (
@@ -1609,8 +1610,10 @@ def _render_viral_reel_miner_youtube_ui(
     )
     picked_val = src_options[os_src_choice]
     is_yt_mode = (picked_val == "youtube_url")
+    is_upload_mp4 = (picked_val == "upload_mp4")
     chosen_long_path: Optional[Path] = None
     yt_url_input = ""
+    opt_yt_for_mp4 = ""
     cookies_saved_path: Optional[Path] = None
 
     if is_yt_mode:
@@ -1637,7 +1640,7 @@ def _render_viral_reel_miner_youtube_ui(
             elif _safe_file_size(ck_dst) > 10:
                 cookies_saved_path = ck_dst
                 st.caption("✅ Saved `cookies.txt` active.")
-    elif picked_val == "upload_mp4":
+    elif is_upload_mp4:
         up_os_vid = st.file_uploader(
             "Upload 16:9 Video for Auto-Clipping:",
             type=["mp4", "mov", "mkv", "webm"],
@@ -1649,6 +1652,12 @@ def _render_viral_reel_miner_youtube_ui(
             chosen_long_path = tmp_os_in
         elif _safe_file_size(tmp_os_in) > 16384:
             chosen_long_path = tmp_os_in
+        opt_yt_for_mp4 = st.text_input(
+            "🔗 Optional YouTube URL (for AI viral hook scoring & synced captions):",
+            value="",
+            placeholder="Optional: https://www.youtube.com/watch?v=...",
+            key=f"{key_prefix}mp4_opt_yt_{pid}",
+        ).strip()
     else:
         chosen_long_path = Path(picked_val)
 
@@ -1669,11 +1678,12 @@ def _render_viral_reel_miner_youtube_ui(
     opt_c1, opt_c2 = st.columns(2)
     with opt_c1:
         os_burn_cap = st.checkbox("💬 Burn synced word-highlight captions", value=True, key=f"{key_prefix}os_cap_{pid}")
+    has_hybrid_yt = is_upload_mp4 and bool(opt_yt_for_mp4)
     with opt_c2:
         os_ai_score = st.checkbox(
             "🧠 AI Viral Hook Scoring (Gemini + Heatmap)",
             value=bool(cfg.has_valid_gemini_key),
-            disabled=not is_yt_mode,
+            disabled=not (is_yt_mode or has_hybrid_yt),
             key=f"{key_prefix}os_ai_{pid}",
         )
 
@@ -1721,6 +1731,34 @@ def _render_viral_reel_miner_youtube_ui(
                     st.success(
                         f"✅ Mined {len(clips_meta)} viral 9:16 Reel(s) from **{res_yt.get('source_title', 'YouTube')}** "
                         f"({res_yt.get('scoring_mode', '0-cost')}, {res_yt.get('transcript_count', 0)} caption segments)!"
+                    )
+                elif has_hybrid_yt:
+                    res_loc = mine_viral_reels_from_local_video(
+                        Path(chosen_long_path),
+                        out_dir,
+                        optional_youtube_url=opt_yt_for_mp4,
+                        num_reels=int(os_num),
+                        clip_duration_sec=float(os_dur),
+                        framing_mode=os_frame,
+                        burn_captions=bool(os_burn_cap),
+                        use_ai_scoring=bool(os_ai_score),
+                        fps=cfg.fps,
+                        config=cfg,
+                    )
+                    clips_meta = res_loc.get("clips") or []
+                    st.session_state[f"openshorts_res_{pid}"] = clips_meta
+                    st.session_state[f"{key_prefix}yt_meta_{pid}"] = {
+                        "video_id": res_loc.get("video_id", ""),
+                        "source_title": res_loc.get("source_title", ""),
+                        "webpage_url": res_loc.get("webpage_url", opt_yt_for_mp4),
+                        "channel": "",
+                        "duration_sec": float(res_loc.get("duration_sec") or 0.0),
+                        "transcript_count": int(res_loc.get("transcript_count") or 0),
+                        "scoring_mode": res_loc.get("scoring_mode", "heuristic_0cr"),
+                    }
+                    st.success(
+                        f"✅ Extracted {len(clips_meta)} viral 9:16 Reel(s) from uploaded MP4 "
+                        f"({res_loc.get('scoring_mode', '0-cost')}, {res_loc.get('transcript_count', 0)} caption segments)!"
                     )
                 else:
                     clips_meta = extract_viral_shorts_from_long_video(

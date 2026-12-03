@@ -235,6 +235,14 @@ def download_youtube_video_for_mining(
     except Exception as exc:
         err_str = str(exc)
         low_err = err_str.lower()
+        if "403" in low_err or "forbidden" in low_err:
+            raise RuntimeError(
+                "YouTube blocked video data download (HTTP 403 Forbidden) from this cloud server IP. "
+                "To mine Reels reliably: (1) upload your own browser cookies.txt in the optional panel above, "
+                "(2) switch Source Video to '📁 Upload Any Long Video (.mp4 / .mov)' "
+                "(you can still paste the YouTube URL for AI viral hooks & synced captions!), "
+                "or (3) run Omni Studio locally on your Mac."
+            ) from exc
         if "confirm you're not a bot" in low_err or "sign in to confirm" in low_err or "cookies" in low_err:
             raise RuntimeError(
                 "YouTube asked this server IP to verify sign-in. Open the optional "
@@ -609,6 +617,87 @@ def mine_viral_reels_from_youtube(
         "source_title": dl["title"],
         "channel": dl["channel"],
         "webpage_url": dl["webpage_url"],
+        "duration_sec": total_dur,
+        "transcript_count": len(transcript_segs),
+        "scoring_mode": scoring_mode,
+        "clips": clips,
+    }
+
+
+def mine_viral_reels_from_local_video(
+    video_path: Path,
+    output_dir: Path,
+    *,
+    optional_youtube_url: str = "",
+    num_reels: int = 3,
+    clip_duration_sec: float = 30.0,
+    framing_mode: str = "center_crop",
+    burn_captions: bool = True,
+    use_ai_scoring: bool = True,
+    fps: int = 24,
+    config: Optional[OmniStudioConfig] = None,
+) -> Dict[str, Any]:
+    """
+    Hybrid Reel Miner for local/uploaded MP4 videos (zero YouTube stream download needed):
+    if `optional_youtube_url` is supplied, fetches YouTube transcript segments best-effort
+    for AI Viral Hook Scoring + word-synced burned captions, then cuts 9:16 1080x1920 Reels.
+    """
+    from backend.zero_cost_studio import _probe_duration_sec
+
+    src_p = Path(video_path)
+    if not src_p.exists() or src_p.stat().st_size < 16384:
+        raise FileNotFoundError(f"Uploaded video file not found: {src_p}")
+
+    output_dir = Path(output_dir)
+    total_dur = _probe_duration_sec(src_p)
+    if total_dur < 6.0:
+        raise RuntimeError(f"Uploaded video too short ({total_dur:.1f}s) for Reels extraction.")
+
+    vid = ""
+    webpage_url = ""
+    transcript_segs: List[Dict[str, Any]] = []
+    if (optional_youtube_url or "").strip():
+        try:
+            vid = extract_youtube_video_id_from_url(optional_youtube_url)
+            webpage_url = f"https://www.youtube.com/watch?v={vid}"
+            transcript_segs = fetch_youtube_transcript_segments(vid)
+        except Exception as exc:
+            logger.debug("Optional YouTube transcript lookup skipped for local MP4: %s", exc)
+
+    src_title = src_p.stem.replace("_", " ").strip() or "Uploaded Video"
+    windows, scoring_mode = score_and_select_viral_windows(
+        total_dur=total_dur,
+        num_reels=num_reels,
+        clip_dur=clip_duration_sec,
+        title=src_title,
+        transcript_segments=transcript_segs,
+        use_ai_scoring=use_ai_scoring,
+        config=config,
+    )
+
+    meta = {
+        "video_id": vid,
+        "title": src_title,
+        "webpage_url": webpage_url,
+    }
+    clips = extract_viral_shorts_from_long_video(
+        src_p,
+        output_dir,
+        num_shorts=num_reels,
+        clip_duration_sec=clip_duration_sec,
+        framing_mode=framing_mode,
+        burn_captions=burn_captions,
+        fps=fps,
+        custom_windows=windows,
+        transcript_segments=transcript_segs,
+        source_metadata=meta,
+    )
+
+    return {
+        "video_id": vid,
+        "source_title": src_title,
+        "channel": "",
+        "webpage_url": webpage_url,
         "duration_sec": total_dur,
         "transcript_count": len(transcript_segs),
         "scoring_mode": scoring_mode,

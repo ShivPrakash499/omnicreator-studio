@@ -15,6 +15,7 @@ from backend.config import OmniStudioConfig
 from backend.reel_miner import (
     download_youtube_video_for_mining,
     extract_youtube_video_id_from_url,
+    mine_viral_reels_from_local_video,
     mine_viral_reels_from_youtube,
     parse_vtt_to_transcript_segments,
     score_and_select_viral_windows,
@@ -238,6 +239,73 @@ class ReelMinerTests(unittest.TestCase):
         self.assertEqual(res["transcript_count"], 0)
         self.assertEqual(len(res["clips"]), 2)
         self.assertTrue(Path(res["clips"][0]["path"]).exists())
+
+    def test_http_403_forbidden_shows_actionable_cloud_guidance(self) -> None:
+        class _Blocked403YDL:
+            def __init__(self, opts):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+
+        with patch("yt_dlp.YoutubeDL", _Blocked403YDL):
+            with self.assertRaises(RuntimeError) as ctx:
+                download_youtube_video_for_mining(
+                    "https://www.youtube.com/watch?v=8z8rbI7xBlE",
+                    self.root / "blocked_403",
+                )
+        msg = str(ctx.exception)
+        self.assertIn("403 Forbidden", msg)
+        self.assertIn("Upload Any Long Video", msg)
+        self.assertIn("cookies.txt", msg)
+
+    def test_mine_viral_reels_from_local_video_hybrid_transcript(self) -> None:
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        local_mp4 = self.root / "my_uploaded_long.mp4"
+        subprocess.run(
+            [
+                ffmpeg_exe,
+                "-y",
+                "-f", "lavfi", "-i", "testsrc=duration=22:size=640x360:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=22",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+                str(local_mp4),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        fake_transcript = [
+            {"start": 1.0, "duration": 4.0, "text": "Why did this hidden mystery happen?"},
+            {"start": 12.0, "duration": 4.0, "text": "Watch the shocking secret reveal right now!"},
+        ]
+        out_dir = self.root / "local_hybrid_out"
+        with patch("backend.reel_miner.fetch_youtube_transcript_segments", return_value=fake_transcript):
+            res = mine_viral_reels_from_local_video(
+                local_mp4,
+                out_dir,
+                optional_youtube_url="https://www.youtube.com/watch?v=8z8rbI7xBlE",
+                num_reels=2,
+                clip_duration_sec=10.0,
+                framing_mode="center_crop",
+                burn_captions=True,
+                use_ai_scoring=False,
+            )
+        self.assertEqual(res["video_id"], "8z8rbI7xBlE")
+        self.assertEqual(res["transcript_count"], 2)
+        self.assertEqual(len(res["clips"]), 2)
+        for item in res["clips"]:
+            p = Path(item["path"])
+            self.assertTrue(p.exists())
+            probe = subprocess.run([ffmpeg_exe, "-i", str(p)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertIn("1080x1920", probe.stderr)
 
 
 if __name__ == "__main__":
