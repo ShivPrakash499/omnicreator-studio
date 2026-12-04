@@ -1,0 +1,217 @@
+"""Streamlit AppTest end-to-end UI smoke tests across Steps 0–4, Channel Branding, Calendar & Thumbnail Studio."""
+
+from __future__ import annotations
+
+import importlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+from streamlit.testing.v1 import AppTest
+
+import storage.db as db_mod
+from backend.schemas import Agent1Output, Agent2Output, Agent3Output, SceneClipSpec, StoryboardBeat
+from storage.db import OmniDatabase
+
+
+class AppUISmokeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.prev_singleton = db_mod._DB_SINGLETON
+        self.prev_pin = os.environ.get("STUDIO_LOCK_PIN")
+        self.prev_db_path = os.environ.get("OMNI_DB_PATH")
+        self.prev_disable_gcs = os.environ.get("OMNI_DISABLE_CLOUD_SYNC")
+
+        os.environ["STUDIO_LOCK_PIN"] = "9999"
+        os.environ["OMNI_DB_PATH"] = str(self.root / "ui_smoke.db")
+        os.environ["OMNI_DISABLE_CLOUD_SYNC"] = "1"
+        self.tmp_db = OmniDatabase(self.root / "ui_smoke.db")
+        db_mod._DB_SINGLETON = self.tmp_db
+
+        # Stamp on-disk mtimes for local modules so app._reload_stale_local_modules() skips reloading patched modules
+        for mname in (
+            "backend.schemas",
+            "backend.config",
+            "backend.renderers.ai_video",
+            "storage.db",
+            "storage.cloud_sync",
+            "backend.flow_mcp_bridge",
+            "backend.zero_cost_studio",
+            "backend.reel_miner",
+            "backend.channel_calendar",
+            "backend.series_engine",
+            "render_engine.audio_mixer",
+            "render_engine.thumbnail_studio",
+            "backend.agent1_seo_storyboard",
+            "backend.agent2_scene_scripter",
+            "backend.agent3_media_composer",
+            "backend.agent4_youtube_publisher",
+        ):
+            mod = importlib.import_module(mname)
+            mfile = Path(getattr(mod, "__file__", "") or "")
+            if mfile.exists():
+                setattr(mod, "_OMNI_LOADED_MTIME", mfile.stat().st_mtime)
+
+    def tearDown(self) -> None:
+        db_mod._DB_SINGLETON = self.prev_singleton
+        for env_k, prev_v in (
+            ("STUDIO_LOCK_PIN", self.prev_pin),
+            ("OMNI_DB_PATH", self.prev_db_path),
+            ("OMNI_DISABLE_CLOUD_SYNC", self.prev_disable_gcs),
+        ):
+            if prev_v is None:
+                os.environ.pop(env_k, None)
+            else:
+                os.environ[env_k] = prev_v
+        self.tmpdir.cleanup()
+
+    def _build_sample_outputs(self) -> tuple[dict, dict, dict]:
+        beats = [
+            StoryboardBeat(
+                beat_id=i,
+                phase=ph,
+                beat_title=f"Beat {i}",
+                start_sec=(i - 1) * 12.0,
+                duration_sec=12.0,
+                narrative_summary=f"Detailed narrative summary for beat {i} covering core story progression.",
+                visual_direction=f"Dramatic wide shot {i} with warm cinematic rim lighting.",
+            )
+            for i, ph in enumerate(
+                ["Visual_Hook_0_45s", "Core_Act", "Micro_Retention_Loop", "Climax_Aha", "Outro_CTA"],
+                start=1,
+            )
+        ]
+        a1 = Agent1Output(
+            topic="Ancient Mystery of Mount Kailash",
+            niche="Stories & Mysteries",
+            language_tone="Hinglish (Spirited Indian Mentor)",
+            target_duration_minutes=6.0,
+            title_options=["Title One Hook", "Title Two Hook", "Title Three Hook"],
+            selected_title="Ancient Mystery of Mount Kailash Explained",
+            seo_description="Full documentary deep dive into Mount Kailash.",
+            tags=[f"tag{i}" for i in range(1, 22)],
+            storyboard_beats=beats,
+            hook_script_0_45s="Kya aap jaante hain Mount Kailash par koi kyun nahi chadh paaya?",
+            climax_misconception_aha="Sabse bada raaz iski symmetry aur energy field mein chhupa hai.",
+            outro_cta_script="Channel ko subscribe karein aur bell icon zaroor dabayein.",
+            short_hook_script="Mount Kailash par aaj tak koi kyun nahi chadh paaya? Aakhri 5 second miss mat karna!",
+            thumbnail_hook_headline="IMPOSSIBLE PEAK!",
+            thumbnail_badge_label="MYSTERY",
+            thumbnail_graphic_concept="Glowing golden temple silhouette beneath starlit Himalayan peak",
+        )
+        scenes = [
+            SceneClipSpec(
+                scene_index=idx,
+                beat_phase="Core_Act",
+                chapter_label=f"Chapter {idx}",
+                start_sec=(idx - 1) * 10.0,
+                duration_sec=10.0,
+                asset_mode="ai_video",
+                visual_prompt_veo_omni=f"Cinematic documentary visual scene {idx} of Himalayan peak at golden hour.",
+                voiceover_text=f"Scene {idx} narration explaining the fascinating mystery behind this sacred mountain.",
+            )
+            for idx in range(1, 7)
+        ]
+        a2 = Agent2Output(
+            topic=a1.topic,
+            niche=a1.niche,
+            language_tone=a1.language_tone,
+            total_scenes=len(scenes),
+            total_estimated_duration_sec=60.0,
+            chapters_markdown="00:00 Intro",
+            scenes=scenes,
+        )
+
+        thumb_p = self.root / "thumb_16x9.png"
+        Image.new("RGB", (640, 360), (20, 40, 90)).save(thumb_p, format="PNG")
+        proj_dir = self.root / "proj_smoke"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        a3 = Agent3Output(
+            project_dir=str(proj_dir),
+            video_16x9_path=str(proj_dir / "missing_long.mp4"),
+            video_9x16_shorts_path=str(proj_dir / "missing_short.mp4"),
+            thumbnail_16x9_path=str(thumb_p),
+            ass_subtitles_16x9_path=str(proj_dir / "subs_16x9.ass"),
+            ass_subtitles_9x16_path=str(proj_dir / "subs_9x16.ass"),
+            bgm_stem_path=str(proj_dir / "bgm.wav"),
+            final_duration_sec=60.0,
+            shorts_duration_sec=15.0,
+            short_hook_script=a1.short_hook_script,
+            scene_count_rendered=6,
+            exact_chapters_text="00:00 Intro",
+        )
+        return a1.model_dump(), a2.model_dump(), a3.model_dump()
+
+    def test_steps_0_to_4_and_branding_calendar_ui_smoke(self) -> None:
+        mock_ch = [{"channel_id": "UC_TEST_UI_SMOKE", "channel_title": "Test Smoke Channel", "source": "mock"}]
+        a1_d, a2_d, a3_d = self._build_sample_outputs()
+        self.tmp_db.create_project(
+            topic=a1_d["topic"],
+            niche=a1_d["niche"],
+            language_tone=a1_d["language_tone"],
+            target_minutes=6.0,
+            project_id="proj_ui_smoke",
+        )
+        self.tmp_db.update_project_stage("proj_ui_smoke", current_step=0, agent1_data=a1_d, agent2_data=a2_d, agent3_data=a3_d)
+
+        with (
+            patch("storage.db.get_db", return_value=self.tmp_db),
+            patch("backend.agent4_youtube_publisher.list_connected_youtube_channels", return_value=mock_ch),
+            patch("backend.agent4_youtube_publisher.list_user_youtube_playlists", return_value=[]),
+            patch("backend.agent4_youtube_publisher.get_valid_youtube_credentials", return_value=(None, "mock offline")),
+        ):
+            app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+            at = AppTest.from_file(app_path, default_timeout=45)
+            at.run()
+            self.assertEqual(len(at.exception), 0, f"Lock screen raised: {at.exception}")
+
+            # Unlock Studio
+            at.text_input(key="omni_pin_input").set_value("9999")
+            unlock_btns = [b for b in at.button if "Unlock Studio" in (b.label or "")]
+            self.assertTrue(unlock_btns, "Unlock button not found")
+            unlock_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Step 0 after unlock raised: {at.exception}")
+
+            # Save Channel Branding locally
+            brand_save_btns = [b for b in at.button if b.key == "ch_brand_save_UC_TEST_UI_SMOKE"]
+            self.assertTrue(brand_save_btns, "Channel Branding Save button missing")
+            brand_save_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Channel Branding Save raised: {at.exception}")
+            self.assertIsNotNone(self.tmp_db.get_channel_profile("UC_TEST_UI_SMOKE"))
+
+            # Generate Monthly Strategy Calendar
+            cal_gen_btns = [b for b in at.button if b.key == "cal_gen_btn_UC_TEST_UI_SMOKE"]
+            self.assertTrue(cal_gen_btns, "Calendar Generate button missing")
+            cal_gen_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Calendar Generate raised: {at.exception}")
+            cal_pub_btns = [b for b in at.button if (b.key or "").startswith("cal_pub_")]
+            self.assertGreater(len(cal_pub_btns), 5, "Expected generated monthly calendar slot buttons")
+
+            # Verify Steps 1, 2, 3, and 4 all render with zero exceptions
+            at.session_state["omni_project_id"] = "proj_ui_smoke"
+            at.session_state["omni_topic"] = a1_d["topic"]
+            at.session_state["omni_niche"] = a1_d["niche"]
+            at.session_state["agent1_output"] = a1_d
+            at.session_state["agent2_output"] = a2_d
+            at.session_state["agent3_output"] = a3_d
+
+            for step in (1, 2, 3, 4):
+                at.session_state["omni_step"] = step
+                at.run()
+                self.assertEqual(
+                    len(at.exception),
+                    0,
+                    f"Step {step} raised exception: {[ (e.message, e.stack_trace) for e in at.exception ]}",
+                )
+
+            # Confirm Thumbnail Regenerator rendered cleanly on Step 4
+            regen_btns = [b for b in at.button if (b.key or "").endswith("btn_regen_th_box_proj_ui_smoke")]
+            self.assertTrue(regen_btns, "Thumbnail Regenerator button missing on Step 4")
+
+
+if __name__ == "__main__":
+    unittest.main()

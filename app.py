@@ -2469,7 +2469,7 @@ def _render_series_engine_hub() -> None:
 
 def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> None:
     """Channel Branding Studio: profile pic, 2560x1440 banner (+ Nano Banana generator), description, keywords & sync."""
-    brand_dir = cfg.base_dir / "storage" / "channel_branding" / sanitize_slug(sel_cid, 32)
+    brand_dir = Path(getattr(db, "db_path", Path("storage/omni_studio.db"))).parent / "channel_branding" / sanitize_slug(sel_cid, 32)
     brand_dir.mkdir(parents=True, exist_ok=True)
     prof = db.get_channel_profile(sel_cid) or {}
 
@@ -2519,7 +2519,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.image(str(saved_pic_p), width=160)
             st.download_button(
                 "⬇️ Download Avatar (.png)",
-                data=lambda fp=str(saved_pic_p): Path(fp).read_bytes(),
+                data=saved_pic_p.read_bytes(),
                 file_name=saved_pic_p.name,
                 mime="image/png",
                 key=f"ch_pic_dl_{sel_cid}",
