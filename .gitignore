@@ -14,3 +14,5 @@ storage/*.db-journal
 storage/*.db-wal
 storage/*.log
 storage/projects/
+threejs_studio/node_modules/
+threejs_studio/.cache/

@@ -41,6 +41,7 @@ class AppUISmokeTests(unittest.TestCase):
             "storage.cloud_sync",
             "backend.flow_mcp_bridge",
             "backend.zero_cost_studio",
+            "backend.threejs_video_engine",
             "backend.reel_miner",
             "backend.channel_calendar",
             "backend.series_engine",

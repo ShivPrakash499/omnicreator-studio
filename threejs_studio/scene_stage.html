@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Omni Studio Three.js Stage</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #07090f;
+    }
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <script type="module">
+    import * as THREE from './node_modules/three/build/three.module.js';
+    import {
+      createProceduralTextures,
+      createRobloxCharacter,
+      animateRobloxCharacter,
+      createCalloutBillboard,
+      buildRobloxHistoryScene,
+      buildToppersLab3DScene,
+      buildFernNoir3DScene,
+      buildVoxelExplainer3DScene,
+      updateCameraRig,
+    } from './lib/rigs_and_props.mjs';
+
+    let renderer = null;
+    let scene = null;
+    let camera = null;
+    let tickFn = null;
+    let activeSpec = {};
+    let sceneDuration = 8.0;
+    let lookTarget = new THREE.Vector3(0, 1.85, -0.4);
+
+    window.__initScene = function(spec = {}) {
+      activeSpec = spec || {};
+      const width = Number(spec.width || 1280);
+      const height = Number(spec.height || 720);
+      sceneDuration = Number(spec.duration_sec || 8.0);
+
+      if (!renderer) {
+        renderer = new THREE.WebGLRenderer({
+          antialias: true,
+          alpha: false,
+          preserveDrawingBuffer: true,
+          powerPreference: 'high-performance',
+        });
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.1;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        document.body.innerHTML = '';
+        document.body.appendChild(renderer.domElement);
+      }
+      renderer.setPixelRatio(1);
+      renderer.setSize(width, height, false);
+
+      scene = new THREE.Scene();
+      const aspect = width / Math.max(1, height);
+      camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 44, aspect, 0.1, 120);
+      lookTarget = new THREE.Vector3(0, spec.style_id === 'topperslab_edu_3d' ? 2.1 : 1.75, -0.4);
+
+      const tex = createProceduralTextures(THREE);
+      let usedCustom = false;
+
+      if (spec.custom_scene_js && String(spec.custom_scene_js).trim()) {
+        try {
+          const factory = new Function(
+            'THREE', 'scene', 'camera', 'spec', 'helpers',
+            String(spec.custom_scene_js)
+          );
+          const customRes = factory(THREE, scene, camera, spec, {
+            tex,
+            createRobloxCharacter: (o) => createRobloxCharacter(THREE, o),
+            animateRobloxCharacter,
+            createCalloutBillboard: (txt, hex, sub) => createCalloutBillboard(THREE, txt, hex, sub),
+          });
+          if (typeof customRes === 'function') {
+            tickFn = customRes;
+            usedCustom = true;
+          }
+        } catch (err) {
+          console.warn('Custom JS fallback to built-in builder:', err);
+          scene = new THREE.Scene();
+          usedCustom = false;
+        }
+      }
+
+      if (!usedCustom) {
+        const sid = String(spec.style_id || 'roblox_history_3d');
+        if (sid === 'topperslab_edu_3d') {
+          tickFn = buildToppersLab3DScene(THREE, scene, spec, tex);
+        } else if (sid === 'fern_noir_3d') {
+          tickFn = buildFernNoir3DScene(THREE, scene, spec, tex);
+        } else if (sid === 'pixel_explainer_3d') {
+          tickFn = buildVoxelExplainer3DScene(THREE, scene, spec, tex);
+        } else {
+          tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex);
+        }
+      }
+
+      window.__renderFrame(0, 240, 24);
+      return { ok: true, usedCustom };
+    };
+
+    window.__renderFrame = function(frameIdx, totalFrames, fps) {
+      const fRate = Math.max(1, Number(fps || 24));
+      const t = Number(frameIdx || 0) / fRate;
+      const dt = 1.0 / fRate;
+      if (typeof tickFn === 'function') {
+        tickFn(t, dt, Number(frameIdx || 0), Number(totalFrames || 1));
+      }
+      updateCameraRig(camera, t, sceneDuration, activeSpec.camera_shot || 'slow_orbit', lookTarget);
+      renderer.render(scene, camera);
+      return renderer.domElement.toDataURL('image/jpeg', 0.92);
+    };
+  </script>
+</body>
+</html>

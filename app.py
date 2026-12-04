@@ -43,6 +43,7 @@ _LOCAL_RELOAD_ORDER = (
     "storage.cloud_sync",
     "backend.flow_mcp_bridge",
     "backend.zero_cost_studio",
+    "backend.threejs_video_engine",
     "backend.reel_miner",
     "backend.channel_calendar",
     "backend.series_engine",
@@ -174,6 +175,12 @@ from backend.zero_cost_studio import (
     extract_viral_shorts_from_long_video,
     run_zero_cost_stock_batch,
     suggest_stock_subject_lock,
+)
+from backend.threejs_video_engine import (
+    THREEJS_STYLE_PRESETS,
+    auto_recommend_threejs_style,
+    probe_threejs_runtime,
+    run_threejs_batch_pipeline,
 )
 from backend.reel_miner import (
     extract_youtube_video_id_from_url,
@@ -4231,6 +4238,7 @@ elif step == 3:
         a2 = Agent2Output.model_validate(a2_data)
         render_task_key = f"render_{pid}"
         zc_task_key_s3 = f"zero_cost_vis_{pid}"
+        threejs_task_key_s3 = f"threejs_3d_{pid}"
         active_series_ctx_s3 = _get_active_series_context(a1)
         series_lead_portrait_s3: Optional[str] = (active_series_ctx_s3 or {}).get("lead_portrait_path") or None
 
@@ -4363,7 +4371,8 @@ elif step == 3:
         frames_task_key = f"frames_{pid}"
         is_previewing_frames = worker.is_running(frames_task_key)
         is_zc_running_s3 = worker.is_running(zc_task_key_s3)
-        any_busy = is_rendering or is_previewing_frames or is_zc_running_s3
+        is_3js_running_s3 = worker.is_running(threejs_task_key_s3)
+        any_busy = is_rendering or is_previewing_frames or is_zc_running_s3 or is_3js_running_s3
 
         proj_dir_s3 = cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}"
         proj_clips_dir = proj_dir_s3 / "clips_16x9"
@@ -4383,6 +4392,7 @@ elif step == 3:
         active_daily_limit = float(worker.get_daily_cost_limit_usd())
         studio_tabs = st.tabs([
             "🍌 Nano Banana Animated & $0 Studio",
+            "🧊 Three.js 3D Code Studio ($0)",
             "⚡ Google Flow (Local)",
             "☁️ Google Cloud (Vertex AI)",
         ])
@@ -4540,9 +4550,252 @@ elif step == 3:
                 )
 
         # ==============================================================
-        # SECTION 2: ⚡ GOOGLE FLOW (LOCAL)
+        # SECTION 2: 🧊 THREE.JS 3D CODE STUDIO ($0 CREDITS)
         # ==============================================================
         with studio_tabs[1]:
+            st.markdown(
+                """
+                <div class="omni-cost-card">
+                    <div>
+                        <div class="omni-cost-main">🧊 Three.js 3D Code Video Engine — Roblox History &amp; ToppersLab 3D Science</div>
+                        <div class="omni-cost-sub">Generates true WebGL 3D animated videos directly from `.js` code using headless Chrome + Three.js + FFmpeg — uses <b>0 Flow Credits</b> &amp; <b>0 Veo/Omni Credits</b>!</div>
+                    </div>
+                    <span class="omni-cost-save">$0 CREDITS · CODE 3D</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            rt_3js = probe_threejs_runtime()
+            if rt_3js.get("ready"):
+                st.success(
+                    "🟢 Local Three.js WebGL Engine Ready (Node + Three.js + Headless Chrome H.264) · **0 Flow/Cloud Video Credits**"
+                )
+            else:
+                st.warning(
+                    f"⚠️ Three.js runtime missing: {', '.join(rt_3js.get('missing') or ['Unknown'])}. "
+                    "Ensure Node, Google Chrome, and `threejs_studio` npm dependencies (`npm install`) are present locally."
+                )
+
+            style_keys_3js = list(THREEJS_STYLE_PRESETS.keys())
+            rec_style_3js = auto_recommend_threejs_style(
+                a1.niche,
+                st.session_state.get("omni_channel_title", ""),
+            )
+            def_idx_3js = style_keys_3js.index(rec_style_3js) if rec_style_3js in style_keys_3js else 0
+
+            with st.container(border=True):
+                tj_c1, tj_c2 = st.columns([1.45, 1.0])
+                with tj_c1:
+                    sel_style_3js = st.selectbox(
+                        "🎭 3D Visual Style Preset (auto-matched to your Niche / Channel):",
+                        options=style_keys_3js,
+                        index=def_idx_3js,
+                        format_func=lambda k: THREEJS_STYLE_PRESETS[k]["label"],
+                        key=f"s3_3js_style_{pid}",
+                    )
+                    st.caption(THREEJS_STYLE_PRESETS[sel_style_3js]["description"])
+                with tj_c2:
+                    res_choices_3js = [
+                        ("1280x720 HD 16:9 (Fast · Recommended)", (1280, 720)),
+                        ("1920x1080 Full HD 16:9", (1920, 1080)),
+                        ("1080x1920 Vertical 9:16 (Shorts)", (1080, 1920)),
+                    ]
+                    res_lbls_3js = [r[0] for r in res_choices_3js]
+                    picked_res_lbl = st.selectbox(
+                        "📐 3D Render Resolution:",
+                        options=res_lbls_3js,
+                        index=0,
+                        key=f"s3_3js_res_{pid}",
+                    )
+                    tj_w, tj_h = dict(res_choices_3js)[picked_res_lbl]
+
+                tj_r1, tj_r2, tj_r3 = st.columns(3)
+                with tj_r1:
+                    tj_start = st.number_input(
+                        "Start Scene #:",
+                        min_value=1,
+                        max_value=len(a2.scenes),
+                        value=1,
+                        step=1,
+                        key=f"s3_3js_start_{pid}",
+                    )
+                with tj_r2:
+                    tj_end = st.number_input(
+                        "End Scene #:",
+                        min_value=int(tj_start),
+                        max_value=len(a2.scenes),
+                        value=len(a2.scenes),
+                        step=1,
+                        key=f"s3_3js_end_{pid}",
+                    )
+                with tj_r3:
+                    tj_fps = st.selectbox(
+                        "🎞️ Frame Rate:",
+                        options=[24, 30],
+                        index=0,
+                        key=f"s3_3js_fps_{pid}",
+                    )
+
+                tj_o1, tj_o2, tj_o3 = st.columns(3)
+                with tj_o1:
+                    tj_skip = st.checkbox(
+                        "⏭️ Skip already attached scenes",
+                        value=True,
+                        key=f"s3_3js_skip_{pid}",
+                    )
+                with tj_o2:
+                    tj_ai_dir = st.checkbox(
+                        "🧠 AI Scene Choreographer (Gemini JSON)",
+                        value=bool(cfg.has_valid_gemini_key),
+                        disabled=not bool(cfg.has_valid_gemini_key),
+                        key=f"s3_3js_aidir_{pid}",
+                    )
+                with tj_o3:
+                    tj_custom_js = st.checkbox(
+                        "✨ AI Custom `.js` per Scene (Experimental)",
+                        value=False,
+                        disabled=not bool(cfg.has_valid_gemini_key),
+                        key=f"s3_3js_customjs_{pid}",
+                    )
+
+                tb1, tb2 = st.columns(2)
+                with tb1:
+                    btn_3js_demo = st.button(
+                        f"⚡ Render 1-Scene 3D Demo (Scene {int(tj_start)} · $0)",
+                        use_container_width=True,
+                        disabled=any_busy or not rt_3js.get("ready"),
+                        key=f"s3_3js_btn_demo_{pid}",
+                    )
+                with tb2:
+                    btn_3js_all = st.button(
+                        f"🧊 Render Scenes {int(tj_start)}–{int(tj_end)} in Three.js 3D ($0)",
+                        type="primary",
+                        use_container_width=True,
+                        disabled=any_busy or not rt_3js.get("ready"),
+                        key=f"s3_3js_btn_all_{pid}",
+                    )
+
+                if btn_3js_demo or btn_3js_all:
+                    tgt_end = int(tj_start) if btn_3js_demo else int(tj_end)
+                    tgt_skip = False if btn_3js_demo else bool(tj_skip)
+                    launched_3js = worker.submit_task(
+                        task_key=threejs_task_key_s3,
+                        project_id=pid,
+                        job_type="threejs_3d_render",
+                        label=f"Three.js 3D: {a1.topic[:24]}",
+                        fn=run_threejs_batch_pipeline,
+                        kwargs={
+                            "project_id": pid,
+                            "task_key": threejs_task_key_s3,
+                            "agent1": a1,
+                            "agent2": a2,
+                            "custom_dir": flow_custom_dir,
+                            "style_id": sel_style_3js,
+                            "width": int(tj_w),
+                            "height": int(tj_h),
+                            "fps": int(tj_fps),
+                            "scene_start": int(tj_start),
+                            "scene_end": tgt_end,
+                            "skip_attached_scenes": tgt_skip,
+                            "use_ai_director": bool(tj_ai_dir),
+                            "generate_custom_js": bool(tj_custom_js),
+                            "config": cfg,
+                            "db": db,
+                        },
+                        estimated_cost_usd=0.0,
+                    )
+                    if launched_3js:
+                        st.toast("Started $0 Three.js 3D WebGL render!", icon="🧊")
+                        st.rerun()
+
+                tj_jobs = db.get_project_jobs(pid, job_type="threejs_3d_render")
+                if is_3js_running_s3 or tj_jobs:
+                    latest_tj = tj_jobs[-1] if tj_jobs else {"status": "running", "progress_pct": 4, "message": "Initializing Three.js WebGL..."}
+                    if is_3js_running_s3:
+                        st.progress(max(0.02, min(1.0, float(latest_tj.get("progress_pct", 5)) / 100.0)))
+                        st.caption(f"🧊 {latest_tj.get('message', 'Rendering 3D WebGL scenes...')}")
+                        time.sleep(2.0)
+                        fresh_proj_3 = db.get_project(pid)
+                        if fresh_proj_3 and fresh_proj_3.get("agent2_data"):
+                            st.session_state["agent2_output"] = fresh_proj_3["agent2_data"]
+                        st.rerun()
+                    elif latest_tj.get("status") == "failed":
+                        tj_err = worker.get_task_error(threejs_task_key_s3) or latest_tj.get("message", "Three.js render paused.")
+                        st.error(f"Three.js 3D Studio paused: {tj_err}")
+                    elif latest_tj.get("status") == "done" or latest_tj.get("status") == "completed":
+                        fresh_proj_3 = db.get_project(pid)
+                        if fresh_proj_3 and fresh_proj_3.get("agent2_data"):
+                            st.session_state["agent2_output"] = fresh_proj_3["agent2_data"]
+                        st.success(f"✅ {latest_tj.get('message', 'Three.js 3D scenes ready!')}")
+
+                rendered_3js_previews = sorted(flow_custom_dir.glob("scene_*_threejs_preview.png"))
+                rendered_3js_clips = sorted([p for p in flow_custom_dir.glob("scene_*_threejs.mp4") if _safe_file_size(p) > 4096])
+                if rendered_3js_clips:
+                    st.markdown(f"**🎞️ Rendered Three.js 3D Clips ({len(rendered_3js_clips)}/{len(a2.scenes)} scenes attached):**")
+                    show_items = rendered_3js_previews[:6] if rendered_3js_previews else rendered_3js_clips[:4]
+                    pcols = st.columns(min(3, len(show_items)))
+                    for idx_p, item_p in enumerate(show_items):
+                        with pcols[idx_p % len(pcols)]:
+                            if item_p.suffix.lower() == ".png":
+                                st.image(str(item_p), caption=item_p.stem.replace("_threejs_preview", ""), use_container_width=True)
+                            else:
+                                st.video(str(item_p))
+
+                    if st.button(
+                        "🎬 Assemble Final 3D Video (16:9 + 9:16 + Voiceover + Subtitles + Nano Banana Thumb · $0)",
+                        type="primary",
+                        use_container_width=True,
+                        disabled=any_busy,
+                        key=f"s3_3js_btn_assemble_{pid}",
+                    ):
+                        st.session_state["agent3_output"] = None
+                        launched_3js_master = worker.submit_task(
+                            task_key=render_task_key,
+                            project_id=pid,
+                            job_type="master_render",
+                            label=f"Assemble 3D Video: {a1.topic[:24]}",
+                            fn=run_agent3_media_pipeline,
+                            kwargs={
+                                "project_id": pid,
+                                "agent1": a1,
+                                "agent2": a2,
+                                "render_quality": "zero_cost_studio",
+                                "force_ai_cinema": True,
+                                "cinema_preset": cinema_preset_s3,
+                                "bgm_preset": selected_bgm_preset_s3,
+                                "custom_bgm_path": custom_bgm_file_path,
+                                "bgm_duck_db": selected_bgm_duck_db,
+                                "enable_foley_sfx": enable_foley_sfx,
+                                "reuse_existing_clips": False,
+                                "include_avatar_in_thumbnail": include_avatar_thumb,
+                                "avatar_thumbnail_mode": avatar_thumb_mode,
+                                "include_avatar_in_video": include_avatar_video,
+                                "creator_side": creator_side,
+                                "prefer_fast_local_tts": True,
+                                "use_ai_thumbnail": True,
+                                "tts_engine_preference": st.session_state.get(f"s3_zc_tts_{pid}", "edge_tts"),
+                                "use_lyria_bgm": False,
+                                "zero_cost_auto_stock_missing": False,
+                                "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                                "nano_banana_tier": "highest",
+                                "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
+                                "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
+                                "series_lead_portrait_path": series_lead_portrait_s3,
+                                "config": cfg,
+                                "db": db,
+                            },
+                            estimated_cost_usd=0.0,
+                        )
+                        if launched_3js_master:
+                            st.session_state["render_task_key"] = render_task_key
+                            st.toast("Assembling final Three.js 3D video!", icon="🎬")
+                            st.rerun()
+
+        # ==============================================================
+        # SECTION 3: ⚡ GOOGLE FLOW (LOCAL)
+        # ==============================================================
+        with studio_tabs[2]:
             mcp_url_s3 = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_probe_s3_key = f"flow_mcp_probe_{pid}"
             if mcp_probe_s3_key not in st.session_state:
@@ -4766,9 +5019,9 @@ elif step == 3:
                             st.error(f"🛑 {b_err}")
 
         # ==============================================================
-        # SECTION 3: ☁️ GOOGLE CLOUD (VERTEX AI)
+        # SECTION 4: ☁️ GOOGLE CLOUD (VERTEX AI)
         # ==============================================================
-        with studio_tabs[2]:
+        with studio_tabs[3]:
             cached_vis_count = (
                 len([fp for fp in proj_clips_dir.glob("scene_*_vis.mp4") if _safe_file_size(fp) > 16384])
                 if proj_clips_dir.exists()

@@ -1,0 +1,11 @@
+{
+  "name": "omni-studio-threejs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-credit Three.js WebGL 3D video renderer for Omni Studio",
+  "dependencies": {
+    "playwright-core": "^1.50.0",
+    "three": "^0.172.0"
+  }
+}
