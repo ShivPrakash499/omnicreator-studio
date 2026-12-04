@@ -1,0 +1,147 @@
+"""Unit & FFmpeg integration tests for Nano Banana highest-tier selection, still FX animation, channel branding & monthly calendar."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import imageio_ffmpeg
+from PIL import Image
+
+from backend.agent3_media_composer import _animate_still_image_cinematic
+from backend.channel_calendar import (
+    compute_calendar_consistency_stats,
+    generate_monthly_youtube_schedule,
+)
+from backend.config import get_flow_nano_banana_models, get_nano_banana_model_chain
+from storage.db import OmniDatabase
+
+
+class StudioUpgradesTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.db = OmniDatabase(self.root / "studio_upgrades.db")
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_nano_banana_highest_and_workhorse_chains(self) -> None:
+        hi = get_nano_banana_model_chain("highest")
+        self.assertGreaterEqual(len(hi), 3)
+        self.assertEqual(hi[0], "gemini-3-pro-image")
+        self.assertIn("gemini-nano-banana-2.1", hi)
+        self.assertIn("gemini-3.1-flash-lite-image", hi)
+
+        wk = get_nano_banana_model_chain("workhorse")
+        self.assertEqual(wk[0], "gemini-nano-banana-2.1")
+
+        flow_hi = get_flow_nano_banana_models("highest")
+        self.assertEqual(flow_hi, ["Nano Banana Pro", "Nano Banana 2.1"])
+        flow_wk = get_flow_nano_banana_models("workhorse")
+        self.assertEqual(flow_wk, ["Nano Banana 2.1", "Nano Banana Pro"])
+
+    def test_animate_still_image_cinematic_all_styles_and_moves(self) -> None:
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        src_img = self.root / "nano_banana_still.png"
+        Image.new("RGB", (1280, 720), (35, 85, 145)).save(src_img, format="PNG")
+
+        for sc_idx, style in (
+            (1, "cinematic_ken_burns_fx"),
+            (2, "dramatic_zoom_fx"),
+            (5, "gentle_pan"),
+        ):
+            out_mp4 = self.root / f"anim_{sc_idx}_{style}.mp4"
+            _animate_still_image_cinematic(
+                src_img,
+                out_mp4,
+                w=640,
+                h=360,
+                fps=24,
+                n_frames=48,
+                scene_index=sc_idx,
+                animation_style=style,
+            )
+            self.assertTrue(out_mp4.exists())
+            self.assertGreater(out_mp4.stat().st_size, 8192)
+            probe = subprocess.run([ffmpeg_exe, "-i", str(out_mp4)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertIn("640x360", probe.stderr)
+
+    def test_channel_branding_profile_crud(self) -> None:
+        cid = "UC_TEST_BRAND_123"
+        pic_p = self.root / "pic.png"
+        ban_p = self.root / "ban.png"
+        Image.new("RGB", (400, 400), (10, 20, 30)).save(pic_p, format="PNG")
+        Image.new("RGB", (1280, 720), (40, 20, 10)).save(ban_p, format="PNG")
+
+        saved = self.db.upsert_channel_profile(
+            cid,
+            channel_title="Devlok Tales",
+            description="Epic Indian mythology stories & Shorts.",
+            keywords="hanuman katha, sanatan dharma, mythology shorts",
+            country="IN",
+            default_niche="Religious & Devotional",
+            profile_pic_path=str(pic_p),
+            banner_path=str(ban_p),
+            weekly_long_goal=1,
+            weekly_shorts_goal=10,
+        )
+        self.assertEqual(saved["channel_id"], cid)
+        loaded = self.db.get_channel_profile(cid)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded["channel_title"], "Devlok Tales")
+        self.assertEqual(loaded["weekly_shorts_goal"], 10)
+        self.assertEqual(loaded["banner_path"], str(ban_p))
+
+    def test_monthly_youtube_calendar_strategy_published_skipped_and_automark(self) -> None:
+        cid = "UC_CAL_TEST_999"
+        slots = generate_monthly_youtube_schedule(
+            self.db,
+            cid,
+            2026,
+            12,
+            weekly_long_count=1,
+            weekly_shorts_count=10,
+            long_day_of_week=6,  # Sunday
+            default_niche="Religious & Devotional",
+        )
+        longs = [s for s in slots if s["content_type"] == "long"]
+        shorts = [s for s in slots if s["content_type"] == "short"]
+        # December 2026 has 4 Sundays + ~40+ Shorts (10/week across 31 days)
+        self.assertEqual(len(longs), 4)
+        self.assertGreaterEqual(len(shorts), 35)
+
+        # Mark first Long video skipped, auto-mark next Long & Short published
+        self.db.update_calendar_slot_status(longs[0]["id"], "skipped")
+        pub_long_id = self.db.auto_mark_calendar_slot_published(
+            cid,
+            "long",
+            title="Panchmukhi Hanuman Full Katha",
+            youtube_video_id="vidLong001",
+            youtube_url="https://www.youtube.com/watch?v=vidLong001",
+            published_date_iso="2026-12-12",
+        )
+        self.assertIsNotNone(pub_long_id)
+        self.assertNotEqual(pub_long_id, longs[0]["id"])
+
+        self.db.auto_mark_calendar_slot_published(
+            cid,
+            "short",
+            title="Hanuman Viral Hook #1",
+            youtube_video_id="vidShort001",
+            youtube_url="https://www.youtube.com/shorts/vidShort001",
+            published_date_iso="2026-12-04",
+        )
+
+        refreshed = self.db.list_channel_calendar_slots(cid, "2026-12")
+        stats = compute_calendar_consistency_stats(refreshed, today_iso="2026-12-15")
+        self.assertEqual(stats["long_skipped"], 1)
+        self.assertEqual(stats["long_published"], 1)
+        self.assertEqual(stats["shorts_published"], 1)
+        self.assertGreater(stats["consistency_pct"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

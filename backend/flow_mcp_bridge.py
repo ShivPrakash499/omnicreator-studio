@@ -575,7 +575,7 @@ def build_flow_mcp_zero_credit_image_payloads(
     agent1: Agent1Output,
     agent2: Agent2Output,
     cinema_preset: Optional[str] = None,
-    image_model: str = "Nano Banana 2.1",
+    image_model: str = "Nano Banana Pro",
     aspect_ratio: str = "16:9",
     download_quality: str = "original",
     reference_previous: bool = False,
@@ -659,7 +659,7 @@ def build_flow_mcp_zero_credit_image_payloads(
 def build_flow_mcp_thumbnail_payloads(
     *,
     agent1: Agent1Output,
-    image_model: str = "Nano Banana 2.1",
+    image_model: str = "Nano Banana Pro",
     download_quality: str = "original",
     available_character_names: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
@@ -1390,7 +1390,7 @@ def run_flow_zero_credit_images_pipeline(
     download_quality: str = "original",
     reference_previous: bool = False,
     generate_thumbnails: bool = True,
-    image_model: str = "Nano Banana 2.1",
+    image_model: str = "Nano Banana Pro",
 ) -> Dict[str, Any]:
     """
     Generates 16:9 scene stills (and optional 16:9 + 9:16 thumbnails) at 0 Google Flow credits
@@ -1628,33 +1628,41 @@ def run_flow_zero_credit_images_pipeline(
                     summary["scenes_failed"].append({"scene_index": s_idx, "error": j.get("error") or j.get("note") or ""})
 
     if generate_thumbnails:
-        thumb_payloads = build_flow_mcp_thumbnail_payloads(
-            agent1=agent1,
-            image_model=image_model,
-            download_quality=download_quality,
-            available_character_names=existing_char_names,
-        )
-        if thumb_payloads:
-            _report(88, "Generating 0-credit 16:9 + 9:16 Nano Banana thumbnails...")
-            t_res = mcp.generate(project=f"{flow_proj_slug}_thumbs", scenes=thumb_payloads, concurrency=2)
-            t_jobs = t_res.get("jobs") if isinstance(t_res, dict) else []
-            t_ids = [str(j.get("id", "")) for j in t_jobs if j.get("id")]
-            thumb_targets = {t_ids[0]: ("thumb_16x9_path", custom_dir / "flow_thumb_16x9.png")} if t_ids else {}
-            if len(t_ids) >= 2:
-                thumb_targets[t_ids[1]] = ("thumb_9x16_path", custom_dir / "flow_thumb_9x16.png")
+        thumb_models = [image_model] if image_model != "Nano Banana Pro" else ["Nano Banana Pro", "Nano Banana 2.1"]
+        for t_model in thumb_models:
+            if summary.get("thumb_16x9_path"):
+                break
+            thumb_payloads = build_flow_mcp_thumbnail_payloads(
+                agent1=agent1,
+                image_model=t_model,
+                download_quality=download_quality,
+                available_character_names=existing_char_names,
+            )
+            if not thumb_payloads:
+                continue
+            _report(88, f"Generating 0-credit 16:9 + 9:16 {t_model} thumbnails...")
+            try:
+                t_res = mcp.generate(project=f"{flow_proj_slug}_thumbs", scenes=thumb_payloads, concurrency=2)
+                t_jobs = t_res.get("jobs") if isinstance(t_res, dict) else []
+                t_ids = [str(j.get("id", "")) for j in t_jobs if j.get("id")]
+                thumb_targets = {t_ids[0]: ("thumb_16x9_path", custom_dir / "flow_thumb_16x9.png")} if t_ids else {}
+                if len(t_ids) >= 2:
+                    thumb_targets[t_ids[1]] = ("thumb_9x16_path", custom_dir / "flow_thumb_9x16.png")
 
-            def _on_t_done(job: Dict[str, Any]) -> None:
-                tgt = thumb_targets.get(str(job.get("id", "")))
-                if not tgt:
-                    return
-                key_name, dst_png = tgt
-                files = [Path(f) for f in (job.get("files") or []) if f]
-                img = next((f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()), None)
-                if img:
-                    _save_image_as_png(img, dst_png)
-                    summary[key_name] = str(dst_png)
+                def _on_t_done(job: Dict[str, Any]) -> None:
+                    tgt = thumb_targets.get(str(job.get("id", "")))
+                    if not tgt:
+                        return
+                    key_name, dst_png = tgt
+                    files = [Path(f) for f in (job.get("files") or []) if f]
+                    img = next((f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()), None)
+                    if img:
+                        _save_image_as_png(img, dst_png)
+                        summary[key_name] = str(dst_png)
 
-            _poll_jobs_until_done(mcp, t_ids, on_job_done=_on_t_done)
+                _poll_jobs_until_done(mcp, t_ids, on_job_done=_on_t_done)
+            except Exception as th_exc:
+                logger.info("Flow thumbnail batch (%s) fell back: %s", t_model, th_exc)
 
     summary["updated_agent2"] = upd_a2
     _report(99, f"0-Credit Nano Banana images complete! {len(summary['scenes_attached'])} scene(s) attached.")

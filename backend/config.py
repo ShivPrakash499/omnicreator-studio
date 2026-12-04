@@ -74,6 +74,7 @@ FAST_AGENT_MODEL: str = os.getenv("FAST_MODEL", "gemini-3.8-flash")
 
 IMAGE_PRO_MODEL: str = os.getenv("IMAGE_MODEL", "gemini-3-pro-image")
 IMAGE_CONTINUITY_MODEL: str = os.getenv("IMAGE_CONTINUITY_MODEL", "gemini-nano-banana-2.1")
+IMAGE_LITE_MODEL: str = os.getenv("IMAGE_LITE_MODEL", "gemini-3.1-flash-lite-image")
 
 VIDEO_OMNI_MODEL: str = os.getenv("VIDEO_MODEL", "gemini-omni-1.2-flash")
 VERTEX_VEO_MODEL: str = os.getenv("VERTEX_VEO_MODEL", "veo-3.1-generate-001")
@@ -92,6 +93,27 @@ def resolve_current_model(configured_name: str, default_name: str) -> str:
     if not name or any(name.lower().startswith(p) for p in _DEPRECATED_PREFIXES):
         return default_name
     return name
+
+
+def get_nano_banana_model_chain(tier: str = "highest") -> List[str]:
+    """
+    Returns deduplicated Nano Banana image models ordered by subscription quality:
+    - `highest`: Nano Banana Pro (`gemini-3-pro-image`) -> Nano Banana 2.1 (`gemini-nano-banana-2.1`) -> Nano Banana 2 Lite (`gemini-3.1-flash-lite-image`)
+    - `workhorse`: Nano Banana 2.1 -> Nano Banana Pro -> Nano Banana 2 Lite
+    """
+    pro_m = resolve_current_model(IMAGE_PRO_MODEL, "gemini-3-pro-image")
+    nb21_m = resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")
+    lite_m = resolve_current_model(IMAGE_LITE_MODEL, "gemini-3.1-flash-lite-image")
+    raw = [nb21_m, pro_m, lite_m] if (tier or "").strip().lower() == "workhorse" else [pro_m, nb21_m, lite_m]
+    seen: set = set()
+    return [m for m in raw if m and not (m in seen or seen.add(m))]
+
+
+def get_flow_nano_banana_models(tier: str = "highest") -> List[str]:
+    """Returns Google Flow UI model labels ordered by highest subscription tier available."""
+    if (tier or "").strip().lower() == "workhorse":
+        return ["Nano Banana 2.1", "Nano Banana Pro"]
+    return ["Nano Banana Pro", "Nano Banana 2.1"]
 
 
 # ==============================================================================

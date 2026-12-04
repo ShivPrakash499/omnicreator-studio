@@ -44,6 +44,7 @@ _LOCAL_RELOAD_ORDER = (
     "backend.flow_mcp_bridge",
     "backend.zero_cost_studio",
     "backend.reel_miner",
+    "backend.channel_calendar",
     "backend.series_engine",
     "render_engine.audio_mixer",
     "render_engine.thumbnail_studio",
@@ -128,6 +129,7 @@ from backend.agent4_youtube_publisher import (
     create_youtube_playlist,
     exchange_oauth_code_and_store,
     extract_youtube_video_id,
+    fetch_youtube_channel_branding,
     format_channel_streamlit_secret_toml,
     get_valid_youtube_credentials,
     import_youtube_token_json,
@@ -136,6 +138,7 @@ from backend.agent4_youtube_publisher import (
     list_recent_channel_videos,
     list_user_youtube_playlists,
     run_agent4_youtube_publish,
+    update_youtube_channel_branding,
 )
 
 from backend.config import (
@@ -150,9 +153,15 @@ from backend.config import (
     build_flow_agent_copy_blocks,
     format_flow_prompts_export_txt,
     format_timestamp,
+    get_flow_nano_banana_models,
     get_free_stock_api_keys,
+    get_nano_banana_model_chain,
     sanitize_slug,
     sync_streamlit_secrets_to_env,
+)
+from backend.channel_calendar import (
+    compute_calendar_consistency_stats,
+    generate_monthly_youtube_schedule,
 )
 from backend.flow_mcp_bridge import (
     DEFAULT_FLOW_MCP_URL,
@@ -187,7 +196,10 @@ from backend.series_engine import (
     generate_series_bible_and_cast,
     record_episode_continuity,
 )
-from render_engine.thumbnail_studio import generate_high_ctr_thumbnail
+from render_engine.thumbnail_studio import (
+    _call_ai_image_generation,
+    generate_high_ctr_thumbnail,
+)
 from storage.cloud_sync import (
     ensure_project_renders_local,
     is_cloud_sync_enabled,
@@ -1346,6 +1358,103 @@ for idx, (s_num, s_label) in enumerate(steps_meta):
 st.markdown("")
 
 
+def _render_thumbnail_regenerator_box(
+    *,
+    pid: str,
+    a1: Agent1Output,
+    thumb_dest: Path,
+    cfg: OmniStudioConfig,
+    key_prefix: str,
+    include_avatar_default: bool = False,
+    avatar_mode_default: str = "real_photo",
+    creator_side_default: str = "left",
+    backdrop_hint: Optional[Path] = None,
+) -> None:
+    """Universal Nano Banana Thumbnail Regenerator (works in $0 Animated, Flow, Cloud, & Step 4)."""
+    with st.expander("🔄 Regenerate Thumbnail (Nano Banana Highest Tier)", expanded=False):
+        st.caption(
+            f"Auto-selects highest Nano Banana model for your subscription: "
+            f"`{' → '.join(get_nano_banana_model_chain('highest'))}` (or `Nano Banana Pro → 2.1` on local Flow)."
+        )
+        r_c1, r_c2 = st.columns([1.4, 1.0])
+        with r_c1:
+            ed_hl = st.text_input(
+                "Thumbnail Headline:",
+                value=st.session_state.get(f"{key_prefix}th_hl_{pid}", a1.thumbnail_hook_headline),
+                key=f"{key_prefix}in_th_hl_{pid}",
+            )
+            ed_bg = st.text_input(
+                "Badge Label:",
+                value=st.session_state.get(f"{key_prefix}th_bg_{pid}", a1.thumbnail_badge_label),
+                key=f"{key_prefix}in_th_bg_{pid}",
+            )
+        with r_c2:
+            nb_tier_choice = st.selectbox(
+                "🍌 Nano Banana Version:",
+                options=["highest", "workhorse"],
+                index=0,
+                format_func=lambda t: "🏆 Highest Tier (Nano Banana Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (Nano Banana 2.1)",
+                key=f"{key_prefix}th_nb_tier_{pid}",
+            )
+            inc_av = st.checkbox(
+                "Show creator photo on thumbnail",
+                value=include_avatar_default,
+                key=f"{key_prefix}th_av_{pid}",
+            )
+        ed_concept = st.text_area(
+            "Visual Scene Prompt (what Nano Banana draws):",
+            value=a1.thumbnail_graphic_concept,
+            height=78,
+            key=f"{key_prefix}in_th_concept_{pid}",
+        )
+        if st.button(
+            "🔄 Regenerate High-CTR Thumbnail Now",
+            type="primary",
+            use_container_width=True,
+            key=f"{key_prefix}btn_regen_th_box_{pid}",
+        ):
+            st.session_state[f"{key_prefix}th_hl_{pid}"] = ed_hl
+            st.session_state[f"{key_prefix}th_bg_{pid}"] = ed_bg
+            a1_upd = a1.model_copy(
+                update={
+                    "thumbnail_hook_headline": ed_hl.strip() or a1.thumbnail_hook_headline,
+                    "thumbnail_badge_label": ed_bg.strip() or a1.thumbnail_badge_label,
+                    "thumbnail_graphic_concept": ed_concept.strip() or a1.thumbnail_graphic_concept,
+                }
+            )
+            st.session_state["agent1_output"] = a1_upd.model_dump()
+            db.update_project_stage(pid, agent1_data=a1_upd.model_dump())
+
+            mcp_u = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+            mcp_ok = bool((probe_flow_mcp(mcp_u, fetch_status=False) or {}).get("reachable"))
+            with st.spinner("Generating fresh Nano Banana High-CTR thumbnail..."):
+                out_th_p, th_eng = generate_high_ctr_thumbnail(
+                    thumb_dest,
+                    topic=a1_upd.topic,
+                    niche=a1_upd.niche,
+                    headline=a1_upd.thumbnail_hook_headline,
+                    badge_label=a1_upd.thumbnail_badge_label,
+                    graphic_concept=a1_upd.thumbnail_graphic_concept,
+                    include_creator_avatar=bool(inc_av),
+                    avatar_mode=avatar_mode_default,
+                    creator_side=creator_side_default,
+                    config=cfg,
+                    use_ai_image_api=True,
+                    custom_backdrop_path=backdrop_hint,
+                    nano_banana_tier=nb_tier_choice,
+                    flow_mcp_url=mcp_u,
+                    prefer_flow_local=mcp_ok,
+                )
+            # Update agent3_output if already present
+            cur_a3 = st.session_state.get("agent3_output")
+            if isinstance(cur_a3, dict):
+                cur_a3["thumbnail_16x9_path"] = str(out_th_p)
+                st.session_state["agent3_output"] = cur_a3
+                db.update_project_stage(pid, agent3_data=cur_a3)
+            st.toast(f"Thumbnail regenerated via {th_eng}!", icon="🖼️")
+            st.rerun()
+
+
 def _render_zero_cost_visual_builder(
     pid: str,
     a1: Agent1Output,
@@ -1355,7 +1464,7 @@ def _render_zero_cost_visual_builder(
     *,
     key_prefix: str,
 ) -> int:
-    """Shared 3-tab-compatible $0 visual builder (Flow 0-credit Nano Banana 2.1 + Free HD Stock)."""
+    """Shared 3-tab-compatible Nano Banana Animated & Optional Free Stock visual builder."""
     zc_task_key = f"zero_cost_vis_{pid}"
     is_zc_running = worker.is_running(zc_task_key)
     attached_cnt = sum(
@@ -1368,9 +1477,9 @@ def _render_zero_cost_visual_builder(
     missing_cnt = max(0, len(a2.scenes) - attached_cnt)
 
     st.info(
-        f"🆓 **$0 Visual Readiness:** **{attached_cnt}/{len(a2.scenes)}** scenes have real visuals attached "
-        f"({'all scenes ready!' if missing_cnt == 0 else f'{missing_cnt} scene(s) need visuals'}). "
-        "Zero cloud image/video fees, zero Python placeholder plates."
+        f"🍌 **Nano Banana Visual Readiness:** **{attached_cnt}/{len(a2.scenes)}** scenes have images/clips attached "
+        f"({'all scenes ready for animated cinema!' if missing_cnt == 0 else f'{missing_cnt} scene(s) need visuals'}). "
+        "Nano Banana stills are animated automatically with 6 rotating camera moves + cinema FX."
     )
 
     mcp_url_zc = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
@@ -1383,15 +1492,16 @@ def _render_zero_cost_visual_builder(
 
     with zc_col1:
         with st.container(border=True):
-            st.markdown("#### 🍌 Flow Nano Banana 2.1 Images (0 Flow Credits)")
-            st.caption("Uses local `flow-mcp` to generate unlimited 16:9 cinema stills (0 Flow credits) + smooth Ken-Burns motion in Step 3.")
+            flow_nb_chain = " → ".join(get_flow_nano_banana_models("highest"))
+            st.markdown("#### 🍌 Flow Nano Banana Images (0 Flow Credits)")
+            st.caption(f"Uses local `flow-mcp` (`{flow_nb_chain}`) at 0 Flow credits, then animates every still in Step 3.")
             if not mcp_info.get("reachable"):
-                st.warning(f"Local `flow-mcp` offline at `{mcp_url_zc}`. Start `cd ~/flow-mcp && npm run studio` or use Free HD Stock on the right.")
+                st.warning(f"Local `flow-mcp` offline at `{mcp_url_zc}`. Start `cd ~/flow-mcp && npm run studio` locally OR use **Cloud Nano Banana (Animated)** on the right.")
                 if st.button("🔄 Re-check Local Flow MCP", use_container_width=True, key=f"{key_prefix}zc_chk_mcp_{pid}"):
                     st.session_state[mcp_probe_key] = probe_flow_mcp(mcp_url_zc, fetch_status=True)
                     st.rerun()
             else:
-                st.success("🟢 Local `flow-mcp` connected · **0 Flow credits / image**")
+                st.success(f"🟢 Local `flow-mcp` connected · **0 Flow credits / image** ({flow_nb_chain})")
 
             img_mode = st.selectbox(
                 "Image Batch Engine:",
@@ -1400,7 +1510,7 @@ def _render_zero_cost_visual_builder(
                 format_func=lambda m: (
                     "⚡ Flow Agent Bulk Images (Fastest · 0 cr)"
                     if m == "agent_bulk_images"
-                    else "🎨 Composer Parallel Images (0 cr + Reference Prev)"
+                    else "🎨 Composer Parallel (Highest Tier Pro → 2.1 · 0 cr)"
                 ),
                 key=f"{key_prefix}zc_flow_mode_{pid}",
             )
@@ -1465,106 +1575,163 @@ def _render_zero_cost_visual_builder(
                         "image_generation_mode": img_mode,
                         "reference_previous": bool(zc_ref_prev),
                         "generate_thumbnails": bool(zc_thumbs),
+                        "image_model": get_flow_nano_banana_models("highest")[0],
                     },
                     estimated_cost_usd=0.0,
                 )
                 if launched:
-                    st.toast("Started 0-credit Nano Banana 2.1 image generation!", icon="🍌")
+                    st.toast("Started 0-credit Nano Banana image generation!", icon="🍌")
                     st.rerun()
 
     with zc_col2:
         with st.container(border=True):
-            st.markdown("#### 🎬 Free HD Stock (Pexels / Pixabay / Wikimedia)")
-            st.caption("MoneyPrinterTurbo-style CPU fetcher: fetches genuine royalty-free HD stock videos or photos ($0, works even offline from Flow).")
-            px_key, pb_key = get_free_stock_api_keys(db=db, config=cfg)
-            src_badges = [
-                f"Pexels: {'✅' if px_key else 'Optional key'}",
-                f"Pixabay: {'✅' if pb_key else 'Optional key'}",
-                "Wikimedia & Openverse: ✅ Zero-key",
-            ]
-            st.caption(" · ".join(src_badges))
-
-            with st.expander("🔑 Optional Free Pexels / Pixabay API Keys", expanded=False):
-                st.caption("Pixabay (`pixabay.com/api/docs`) + Wikimedia Commons + Openverse work at $0 even while Pexels new-key issuance is paused (add Pexels too if you have an existing key).")
-                in_px = st.text_input("Pexels API Key:", value=px_key, type="password", key=f"{key_prefix}in_pexels_{pid}")
-                in_pb = st.text_input("Pixabay API Key:", value=pb_key, type="password", key=f"{key_prefix}in_pixabay_{pid}")
-                if st.button("💾 Save Stock Keys", use_container_width=True, key=f"{key_prefix}btn_save_stock_keys_{pid}"):
-                    db.set_setting("pexels_api_key", in_px.strip())
-                    db.set_setting("pixabay_api_key", in_pb.strip())
-                    st.success("✅ Saved free stock API keys locally!")
-                    st.rerun()
-
-            stock_subject_lock = st.text_input(
-                "🎯 Character / Subject Lock (keeps visuals on-topic):",
-                value=suggest_stock_subject_lock(a1, a2),
-                placeholder="e.g. Panchmukhi Hanuman, Lord Hanuman",
-                key=f"{key_prefix}zc_stock_subject_{pid}",
+            cloud_nb_chain = " → ".join(get_nano_banana_model_chain("highest"))
+            st.markdown("#### ✨ Cloud Nano Banana Stills (Ultra-Low Cost · Animated)")
+            st.caption(
+                f"Generates consistent character scenes directly via highest Nano Banana tier "
+                f"(`{cloud_nb_chain}`) — ~$0.03–$0.05/frame (~10× cheaper than video!) — then animates them with camera & FX!"
             )
-            stock_pref = st.selectbox(
-                "Media Type:",
-                options=["video_and_photo", "photo_only"],
+            cnb_tier = st.selectbox(
+                "🍌 Cloud Nano Banana Tier:",
+                options=["highest", "workhorse"],
                 index=0,
-                format_func=lambda v: "🎥 HD Stock Videos + Photos (Recommended)" if v == "video_and_photo" else "🖼️ HD Photos + Ken Burns Motion",
-                key=f"{key_prefix}zc_stock_media_{pid}",
+                format_func=lambda t: (
+                    "🏆 Highest Subscription Tier (Nano Banana Pro → 2.1 → Lite)"
+                    if t == "highest"
+                    else "⚡ Workhorse / Lowest Cost (Nano Banana 2.1 → Lite)"
+                ),
+                key=f"{key_prefix}cnb_tier_{pid}",
             )
-            stock_skip = st.checkbox("⏭️ Skip scenes that already have visuals", value=True, key=f"{key_prefix}zc_stock_skip_{pid}")
-
-            fetch_btn_label = (
-                f"🎬 Fetch Free Visuals ({missing_cnt} Missing Scenes · $0)"
-                if stock_skip
-                else f"🎬 Re-Fetch All {len(a2.scenes)} Scenes ($0)"
+            cnb_regen = st.checkbox(
+                "🔄 Overwrite existing scene images",
+                value=False,
+                key=f"{key_prefix}cnb_regen_{pid}",
             )
+            est_cnb_usd = round(max(0, len(a2.scenes) if cnb_regen else missing_cnt) * 0.04, 2)
+            est_cnb_inr = int(round(est_cnb_usd * 85.5))
             if st.button(
-                fetch_btn_label,
+                f"🍌 Generate {'All' if cnb_regen else missing_cnt} Cloud Nano Banana Scenes (~${est_cnb_usd:.2f} / ≈ ₹{est_cnb_inr})",
                 type="secondary" if mcp_info.get("reachable") else "primary",
                 use_container_width=True,
-                disabled=is_zc_running,
-                key=f"{key_prefix}btn_stock_0cr_{pid}",
+                disabled=is_zc_running or (not cnb_regen and missing_cnt == 0 and not cfg.has_valid_gemini_key),
+                key=f"{key_prefix}btn_cloud_nb_anim_{pid}",
             ):
-                launched_st = worker.submit_task(
+                launched_cnb = worker.submit_task(
                     task_key=zc_task_key,
                     project_id=pid,
                     job_type="zero_cost_visuals",
-                    label=f"$0 Stock: {a2.topic[:28]}",
-                    fn=run_zero_cost_stock_batch,
+                    label=f"Nano Banana Stills: {a2.topic[:24]}",
+                    fn=run_agent3_keyframe_preview_batch,
                     kwargs={
                         "project_id": pid,
-                        "task_key": zc_task_key,
                         "agent1": a1,
                         "agent2": a2,
-                        "custom_dir": custom_dir,
+                        "cinema_preset": cinema_preset,
+                        "regenerate_existing": bool(cnb_regen),
+                        "cost_limit_usd": float(worker.get_daily_cost_limit_usd()),
+                        "series_lead_portrait_path": (_get_active_series_context() or {}).get("lead_portrait_path"),
+                        "nano_banana_tier": cnb_tier,
+                        "attach_to_custom_assets": True,
+                        "config": cfg,
                         "db": db,
-                        "prefer_video": (stock_pref == "video_and_photo"),
-                        "skip_attached_scenes": bool(stock_skip),
-                        "pexels_api_key": px_key,
-                        "pixabay_api_key": pb_key,
-                        "subject_lock": stock_subject_lock,
                     },
-                    estimated_cost_usd=0.0,
+                    estimated_cost_usd=est_cnb_usd,
                 )
-                if launched_st:
-                    st.toast("Fetching $0 free HD stock visuals!", icon="🎬")
+                if launched_cnb:
+                    st.toast("Generating Nano Banana scene stills for animated cinema!", icon="🍌")
                     st.rerun()
+
+    with st.expander("🎬 Optional Fallback: Free HD Stock (Pixabay / Wikimedia — Static Stock Photos & Clips, $0)", expanded=False):
+        st.caption("Optional fallback if you want real-world stock photography/clips instead of Nano Banana illustrations.")
+        px_key, pb_key = get_free_stock_api_keys(db=db, config=cfg)
+        src_badges = [
+            f"Pexels: {'✅' if px_key else 'Optional key'}",
+            f"Pixabay: {'✅' if pb_key else 'Optional key'}",
+            "Wikimedia & Openverse: ✅ Zero-key",
+        ]
+        st.caption(" · ".join(src_badges))
+
+        with st.expander("🔑 Optional Free Pexels / Pixabay API Keys", expanded=False):
+            st.caption("Pixabay (`pixabay.com/api/docs`) + Wikimedia Commons + Openverse work at $0 even while Pexels new-key issuance is paused.")
+            in_px = st.text_input("Pexels API Key:", value=px_key, type="password", key=f"{key_prefix}in_pexels_{pid}")
+            in_pb = st.text_input("Pixabay API Key:", value=pb_key, type="password", key=f"{key_prefix}in_pixabay_{pid}")
+            if st.button("💾 Save Stock Keys", use_container_width=True, key=f"{key_prefix}btn_save_stock_keys_{pid}"):
+                db.set_setting("pexels_api_key", in_px.strip())
+                db.set_setting("pixabay_api_key", in_pb.strip())
+                st.success("✅ Saved free stock API keys locally!")
+                st.rerun()
+
+        stock_subject_lock = st.text_input(
+            "🎯 Character / Subject Lock (keeps visuals on-topic):",
+            value=suggest_stock_subject_lock(a1, a2),
+            placeholder="e.g. Panchmukhi Hanuman, Lord Hanuman",
+            key=f"{key_prefix}zc_stock_subject_{pid}",
+        )
+        stock_pref = st.selectbox(
+            "Media Type:",
+            options=["video_and_photo", "photo_only"],
+            index=0,
+            format_func=lambda v: "🎥 HD Stock Videos + Photos (Recommended)" if v == "video_and_photo" else "🖼️ HD Photos + Ken Burns Motion",
+            key=f"{key_prefix}zc_stock_media_{pid}",
+        )
+        stock_skip = st.checkbox("⏭️ Skip scenes that already have visuals", value=True, key=f"{key_prefix}zc_stock_skip_{pid}")
+
+        fetch_btn_label = (
+            f"🎬 Fetch Free Stock ({missing_cnt} Missing Scenes · $0)"
+            if stock_skip
+            else f"🎬 Re-Fetch All {len(a2.scenes)} Scenes from Stock ($0)"
+        )
+        if st.button(
+            fetch_btn_label,
+            type="secondary",
+            use_container_width=True,
+            disabled=is_zc_running,
+            key=f"{key_prefix}btn_stock_0cr_{pid}",
+        ):
+            launched_st = worker.submit_task(
+                task_key=zc_task_key,
+                project_id=pid,
+                job_type="zero_cost_visuals",
+                label=f"$0 Stock: {a2.topic[:28]}",
+                fn=run_zero_cost_stock_batch,
+                kwargs={
+                    "project_id": pid,
+                    "task_key": zc_task_key,
+                    "agent1": a1,
+                    "agent2": a2,
+                    "custom_dir": custom_dir,
+                    "db": db,
+                    "prefer_video": (stock_pref == "video_and_photo"),
+                    "skip_attached_scenes": bool(stock_skip),
+                    "pexels_api_key": px_key,
+                    "pixabay_api_key": pb_key,
+                    "subject_lock": stock_subject_lock,
+                },
+                estimated_cost_usd=0.0,
+            )
+            if launched_st:
+                st.toast("Fetching $0 free HD stock visuals!", icon="🎬")
+                st.rerun()
 
     zc_jobs = db.get_project_jobs(pid, job_type="zero_cost_visuals")
     if is_zc_running or zc_jobs:
-        latest_zc = zc_jobs[-1] if zc_jobs else {"status": "running", "progress_pct": 5, "message": "Preparing $0 visuals..."}
+        latest_zc = zc_jobs[-1] if zc_jobs else {"status": "running", "progress_pct": 5, "message": "Preparing visuals..."}
         if is_zc_running:
             st.progress(max(0.02, min(1.0, float(latest_zc.get("progress_pct", 5)) / 100.0)))
-            st.caption(f"🆓 {latest_zc.get('message', 'Building $0 visuals...')}")
+            st.caption(f"🍌 {latest_zc.get('message', 'Building Nano Banana visuals...')}")
             time.sleep(2.5)
             fresh_proj = db.get_project(pid)
             if fresh_proj and fresh_proj.get("agent2_data"):
                 st.session_state["agent2_output"] = fresh_proj["agent2_data"]
             st.rerun()
         elif latest_zc.get("status") == "failed":
-            zc_err = worker.get_task_error(zc_task_key) or latest_zc.get("message", "$0 visual fetch failed.")
-            st.error(f"$0 Visual Builder paused: {zc_err}")
+            zc_err = worker.get_task_error(zc_task_key) or latest_zc.get("message", "Visual build paused.")
+            st.error(f"Visual Builder paused: {zc_err}")
         elif latest_zc.get("status") == "completed":
             fresh_proj = db.get_project(pid)
             if fresh_proj and fresh_proj.get("agent2_data"):
                 st.session_state["agent2_output"] = fresh_proj["agent2_data"]
-            st.success(f"✅ {latest_zc.get('message', '$0 visuals ready!')}")
+            st.success(f"✅ {latest_zc.get('message', 'Visuals ready!')}")
 
     return attached_cnt
 
@@ -2300,8 +2467,367 @@ def _render_series_engine_hub() -> None:
                 st.rerun()
 
 
+def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> None:
+    """Channel Branding Studio: profile pic, 2560x1440 banner (+ Nano Banana generator), description, keywords & sync."""
+    brand_dir = cfg.base_dir / "storage" / "channel_branding" / sanitize_slug(sel_cid, 32)
+    brand_dir.mkdir(parents=True, exist_ok=True)
+    prof = db.get_channel_profile(sel_cid) or {}
+
+    sync_c1, sync_c2 = st.columns([1.6, 1.0])
+    with sync_c1:
+        st.caption(f"Manage visual branding, channel bio, and SEO keywords for **{sel_title}** (`{sel_cid}`).")
+    with sync_c2:
+        if st.button(
+            "🔄 Load Branding from YouTube",
+            use_container_width=True,
+            disabled=not auth_ok,
+            key=f"ch_brand_pull_{sel_cid}",
+        ):
+            live_b, b_msg = fetch_youtube_channel_branding(cfg, db, channel_id=sel_cid)
+            if live_b:
+                db.upsert_channel_profile(
+                    sel_cid,
+                    channel_title=live_b.get("channel_title") or sel_title,
+                    description=live_b.get("description") or prof.get("description", ""),
+                    keywords=live_b.get("keywords") or prof.get("keywords", ""),
+                    country=live_b.get("country") or prof.get("country", "IN"),
+                )
+                st.session_state[f"ch_desc_in_{sel_cid}"] = live_b.get("description") or ""
+                st.session_state[f"ch_kw_in_{sel_cid}"] = live_b.get("keywords") or ""
+                st.session_state[f"ch_ctry_in_{sel_cid}"] = live_b.get("country") or "IN"
+                st.success(b_msg)
+                st.rerun()
+            else:
+                st.warning(b_msg)
+
+    vis_c1, vis_c2 = st.columns([1.0, 1.4])
+    saved_pic_p = Path(prof["profile_pic_path"]) if prof.get("profile_pic_path") else (brand_dir / "profile_pic.png")
+    saved_ban_p = Path(prof["banner_path"]) if prof.get("banner_path") else (brand_dir / "banner_2560x1440.png")
+
+    with vis_c1:
+        st.markdown("**🪪 Channel Profile Picture (800×800)**")
+        up_pic = st.file_uploader(
+            "Upload Profile Pic (.png / .jpg):",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"ch_pic_up_{sel_cid}",
+        )
+        if up_pic is not None:
+            saved_pic_p.write_bytes(up_pic.getvalue())
+            db.upsert_channel_profile(sel_cid, channel_title=sel_title, profile_pic_path=str(saved_pic_p))
+            st.success("✅ Saved profile picture locally!")
+        if _safe_file_size(saved_pic_p) > 512:
+            st.image(str(saved_pic_p), width=160)
+            st.download_button(
+                "⬇️ Download Avatar (.png)",
+                data=lambda fp=str(saved_pic_p): Path(fp).read_bytes(),
+                file_name=saved_pic_p.name,
+                mime="image/png",
+                key=f"ch_pic_dl_{sel_cid}",
+            )
+        st.caption(
+            f"[Upload Profile Pic in YouTube Studio ↗](https://studio.youtube.com/channel/{sel_cid}/editing/images) "
+            "(Google's API supports Banner & Bio pushes directly, while YouTube restricts avatar changes to Studio UI)."
+        )
+
+    with vis_c2:
+        st.markdown("**🖼️ Channel Banner Art (2560×1440)**")
+        up_ban = st.file_uploader(
+            "Upload Channel Banner (.png / .jpg):",
+            type=["png", "jpg", "jpeg", "webp"],
+            key=f"ch_ban_up_{sel_cid}",
+        )
+        if up_ban is not None:
+            saved_ban_p.write_bytes(up_ban.getvalue())
+            db.upsert_channel_profile(sel_cid, channel_title=sel_title, banner_path=str(saved_ban_p))
+            st.success("✅ Saved channel banner locally!")
+
+        if st.button(
+            "🍌 Generate 16:9 Channel Banner via Nano Banana (Highest Tier)",
+            use_container_width=True,
+            key=f"ch_ban_gen_nb_{sel_cid}",
+        ):
+            ban_niche = prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
+            ban_desc_hint = prof.get("description") or sel_title
+            mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+            mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
+            ban_prompt = (
+                f"Create an ultra-clean widescreen 2560x1440 YouTube Channel Banner background for '{sel_title}' "
+                f"({ban_niche}). Concept: {ban_desc_hint[:220]}. Rich cinematic atmospheric lighting along left & right edges, "
+                f"dramatic glowing centerpiece in the horizontal middle band safe zone, zero cameras, zero text or gibberish."
+            )
+            with st.spinner("Generating channel banner with highest Nano Banana tier..."):
+                raw_b, eng_b = _call_ai_image_generation(
+                    prompt=ban_prompt,
+                    reference_paths=[],
+                    config=cfg,
+                    nano_banana_tier="highest",
+                    flow_mcp_url=mcp_u_ch,
+                    prefer_flow_local=mcp_ok_ch,
+                )
+            if raw_b:
+                from PIL import Image as _PILBan
+                import io as _io_ban
+
+                with _PILBan.open(_io_ban.BytesIO(raw_b)) as im_b:
+                    im_b.convert("RGB").resize((2560, 1440), _PILBan.Resampling.LANCZOS).save(saved_ban_p, format="PNG")
+                db.upsert_channel_profile(sel_cid, channel_title=sel_title, banner_path=str(saved_ban_p))
+                st.success(f"✅ Generated 2560×1440 Channel Banner via {eng_b}!")
+                st.rerun()
+            else:
+                st.warning("Could not reach Nano Banana AI image endpoint — upload a banner image above instead.")
+
+        if _safe_file_size(saved_ban_p) > 512:
+            st.image(str(saved_ban_p), use_container_width=True)
+
+    niche_opts = list(SUPPORTED_NICHES)
+    cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
+    niche_idx_ch = niche_opts.index(cur_niche_val) if cur_niche_val in niche_opts else 0
+
+    m_c1, m_c2, m_c3 = st.columns([1.4, 0.8, 0.8])
+    with m_c1:
+        ed_niche_ch = st.selectbox("🎯 Default Channel Niche:", options=niche_opts, index=niche_idx_ch, key=f"ch_niche_in_{sel_cid}")
+    with m_c2:
+        ed_country_ch = st.text_input("🌍 Country Code:", value=prof.get("country") or "IN", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
+    with m_c3:
+        ed_wlong_ch = st.number_input("Weekly Long Goal:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
+
+    ed_desc_ch = st.text_area(
+        "📝 Channel Description (About / Bio):",
+        value=prof.get("description") or "",
+        height=115,
+        placeholder="Explain what viewers get from subscribing + upload schedule...",
+        key=f"ch_desc_in_{sel_cid}",
+    )
+    ed_kw_ch = st.text_input(
+        "🏷️ Channel Keywords / SEO Tags (space or comma separated):",
+        value=prof.get("keywords") or "",
+        placeholder='e.g. "hanuman katha" "sanatan dharma" mythology shorts',
+        key=f"ch_kw_in_{sel_cid}",
+    )
+
+    act_c1, act_c2 = st.columns(2)
+    with act_c1:
+        if st.button("💾 Save Branding Locally", use_container_width=True, key=f"ch_brand_save_{sel_cid}"):
+            db.upsert_channel_profile(
+                sel_cid,
+                channel_title=sel_title,
+                description=ed_desc_ch,
+                keywords=ed_kw_ch,
+                country=ed_country_ch,
+                default_niche=ed_niche_ch,
+                profile_pic_path=str(saved_pic_p) if _safe_file_size(saved_pic_p) > 512 else "",
+                banner_path=str(saved_ban_p) if _safe_file_size(saved_ban_p) > 512 else "",
+                weekly_long_goal=int(ed_wlong_ch),
+            )
+            st.success("✅ Channel branding & strategy settings saved locally!")
+    with act_c2:
+        if st.button(
+            "🚀 Push Banner, Description & Keywords to YouTube",
+            type="primary",
+            use_container_width=True,
+            disabled=not auth_ok,
+            key=f"ch_brand_push_{sel_cid}",
+        ):
+            db.upsert_channel_profile(
+                sel_cid,
+                channel_title=sel_title,
+                description=ed_desc_ch,
+                keywords=ed_kw_ch,
+                country=ed_country_ch,
+                default_niche=ed_niche_ch,
+                profile_pic_path=str(saved_pic_p) if _safe_file_size(saved_pic_p) > 512 else "",
+                banner_path=str(saved_ban_p) if _safe_file_size(saved_ban_p) > 512 else "",
+                weekly_long_goal=int(ed_wlong_ch),
+            )
+            with st.spinner("Updating YouTube channel brandingSettings..."):
+                ok_br, msg_br = update_youtube_channel_branding(
+                    cfg,
+                    db,
+                    channel_id=sel_cid,
+                    description=ed_desc_ch,
+                    keywords=ed_kw_ch,
+                    country=ed_country_ch,
+                    banner_image_path=saved_ban_p if _safe_file_size(saved_ban_p) > 512 else None,
+                )
+            if ok_br:
+                st.success(f"✅ {msg_br}")
+            else:
+                st.error(msg_br)
+
+
+def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
+    """Per-Channel Monthly YouTube Strategy Calendar: weekly Long + 10 Shorts consistency tracker."""
+    prof = db.get_channel_profile(sel_cid) or {}
+    today_dt = datetime.date.today()
+    month_choices = [
+        (datetime.date(today_dt.year + (today_dt.month - 1 + m_off) // 12, ((today_dt.month - 1 + m_off) % 12) + 1, 1)).strftime("%Y-%m")
+        for m_off in range(-1, 6)
+    ]
+    cur_mk = today_dt.strftime("%Y-%m")
+    mk_c1, mk_c2, mk_c3, mk_c4 = st.columns([1.1, 0.9, 0.9, 1.1])
+    with mk_c1:
+        picked_mk = st.selectbox(
+            "📅 Strategy Month:",
+            options=month_choices,
+            index=month_choices.index(cur_mk) if cur_mk in month_choices else 1,
+            key=f"cal_month_sel_{sel_cid}",
+        )
+    with mk_c2:
+        cal_w_long = st.number_input(
+            "Long Videos / Week:",
+            min_value=0,
+            max_value=7,
+            value=int(prof.get("weekly_long_goal") or 1),
+            step=1,
+            key=f"cal_w_long_{sel_cid}",
+        )
+    with mk_c3:
+        cal_w_shorts = st.number_input(
+            "Shorts / Week:",
+            min_value=0,
+            max_value=21,
+            value=int(prof.get("weekly_shorts_goal") or 10),
+            step=1,
+            key=f"cal_w_shorts_{sel_cid}",
+        )
+    with mk_c4:
+        dow_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        picked_dow = st.selectbox(
+            "Weekly Long Video Day:",
+            options=list(range(7)),
+            index=6,
+            format_func=lambda idx: dow_names[idx],
+            key=f"cal_dow_{sel_cid}",
+        )
+
+    gen_c1, gen_c2 = st.columns([1.6, 1.0])
+    with gen_c1:
+        overwrite_planned = st.checkbox(
+            "🔄 Replace un-published (`planned`) slots cleanly when regenerating",
+            value=False,
+            key=f"cal_overwrite_{sel_cid}",
+        )
+    with gen_c2:
+        if st.button("🗓️ Generate Monthly Strategy Schedule", type="primary", use_container_width=True, key=f"cal_gen_btn_{sel_cid}"):
+            yr_i, mo_i = [int(x) for x in picked_mk.split("-")]
+            db.upsert_channel_profile(
+                sel_cid,
+                channel_title=sel_title,
+                weekly_long_goal=int(cal_w_long),
+                weekly_shorts_goal=int(cal_w_shorts),
+            )
+            generate_monthly_youtube_schedule(
+                db,
+                sel_cid,
+                yr_i,
+                mo_i,
+                weekly_long_count=int(cal_w_long),
+                weekly_shorts_count=int(cal_w_shorts),
+                long_day_of_week=int(picked_dow),
+                default_niche=prof.get("default_niche") or st.session_state.get("omni_niche", ""),
+                overwrite_planned=bool(overwrite_planned),
+            )
+            st.success(f"✅ Generated {picked_mk} schedule ({int(cal_w_long)} Long/wk + {int(cal_w_shorts)} Shorts/wk)!")
+            st.rerun()
+
+    slots = db.list_channel_calendar_slots(sel_cid, picked_mk)
+    stats = compute_calendar_consistency_stats(slots)
+
+    st.markdown("")
+    sm1, sm2, sm3, sm4 = st.columns(4)
+    sm1.metric("🎯 Consistency", f"{stats['consistency_pct']}%")
+    sm2.metric("📺 Long Videos", f"{stats['long_published']}/{stats['long_total']} Pub")
+    sm3.metric("📱 Shorts", f"{stats['shorts_published']}/{stats['shorts_total']} Pub")
+    sm4.metric("⏭️ Skipped / Due", f"{stats['total_skipped']} Skip · {stats['overdue_planned']} Due")
+    if stats["total_slots"] > 0:
+        st.progress(max(0.0, min(1.0, stats["consistency_pct"] / 100.0)))
+
+    with st.expander("➕ Add Custom Calendar Slot", expanded=False):
+        ac1, ac2, ac3, ac4 = st.columns([1.0, 0.9, 0.9, 1.5])
+        with ac1:
+            yr_i, mo_i = [int(x) for x in picked_mk.split("-")]
+            def_d = today_dt if (today_dt.year == yr_i and today_dt.month == mo_i) else datetime.date(yr_i, mo_i, 1)
+            add_date = st.date_input("Date:", value=def_d, key=f"cal_add_d_{sel_cid}")
+        with ac2:
+            add_type = st.selectbox("Type:", options=["long", "short"], format_func=lambda v: "📺 Long" if v == "long" else "📱 Short", key=f"cal_add_t_{sel_cid}")
+        with ac3:
+            add_time = st.text_input("Time (IST):", value="18:30", key=f"cal_add_tm_{sel_cid}")
+        with ac4:
+            add_idea = st.text_input("Topic / Hook Idea:", placeholder="e.g., Panchmukhi Hanuman Ep 2", key=f"cal_add_idea_{sel_cid}")
+        if st.button("➕ Add Slot to Calendar", use_container_width=True, key=f"cal_add_btn_{sel_cid}"):
+            db.upsert_channel_calendar_slot(
+                channel_id=sel_cid,
+                month_key=add_date.isoformat()[:7],
+                scheduled_date=add_date.isoformat(),
+                scheduled_time_ist=add_time.strip() or "18:30",
+                content_type=add_type,
+                title_idea=add_idea.strip() or ("Long Video" if add_type == "long" else "Viral Short"),
+                status="planned",
+            )
+            st.rerun()
+
+    if not slots:
+        st.info("No slots planned for this month yet — click **🗓️ Generate Monthly Strategy Schedule** above to build your Weekly 1 Long + 10 Shorts consistency calendar!")
+        return
+
+    flt_c1, flt_c2 = st.columns(2)
+    with flt_c1:
+        flt_status = st.selectbox("Filter Status:", options=["all", "planned", "published", "skipped"], index=0, key=f"cal_flt_st_{sel_cid}")
+    with flt_c2:
+        flt_type = st.selectbox("Filter Format:", options=["all", "long", "short"], index=0, key=f"cal_flt_tp_{sel_cid}")
+
+    visible_slots = [
+        s for s in slots
+        if (flt_status == "all" or s.get("status") == flt_status)
+        and (flt_type == "all" or s.get("content_type") == flt_type)
+    ]
+
+    for sl in visible_slots:
+        sid_s = sl["id"]
+        st_val = sl.get("status", "planned")
+        icon_st = "🟢 PUBLISHED" if st_val == "published" else ("⏭️ SKIPPED" if st_val == "skipped" else "🟡 PLANNED")
+        type_badge = "📺 LONG" if sl.get("content_type") == "long" else "📱 SHORT"
+        with st.container(border=True):
+            r1, r2, r3 = st.columns([1.2, 2.2, 1.6])
+            with r1:
+                st.markdown(f"**{sl['scheduled_date']}** · `{sl.get('scheduled_time_ist', '18:30')} IST`")
+                st.caption(f"{type_badge} · {icon_st}")
+            with r2:
+                new_idea = st.text_input(
+                    "Title / Topic Idea",
+                    value=sl.get("title_idea", ""),
+                    label_visibility="collapsed",
+                    key=f"cal_idea_{sid_s}",
+                )
+                if new_idea != sl.get("title_idea", ""):
+                    db.update_calendar_slot_status(sid_s, st_val, title_idea=new_idea)
+                if sl.get("youtube_url"):
+                    st.caption(f"🔗 Live: [{sl['youtube_url']}]({sl['youtube_url']})")
+            with r3:
+                b1, b2, b3, b4 = st.columns(4)
+                with b1:
+                    if st.button("✅", help="Mark Published", key=f"cal_pub_{sid_s}", disabled=(st_val == "published")):
+                        db.update_calendar_slot_status(sid_s, "published")
+                        st.rerun()
+                with b2:
+                    if st.button("⏭️", help="Mark Skipped", key=f"cal_skip_{sid_s}", disabled=(st_val == "skipped")):
+                        db.update_calendar_slot_status(sid_s, "skipped")
+                        st.rerun()
+                with b3:
+                    if st.button("↩️", help="Reset to Planned", key=f"cal_plan_{sid_s}", disabled=(st_val == "planned")):
+                        db.update_calendar_slot_status(sid_s, "planned")
+                        st.rerun()
+                with b4:
+                    if st.button("🎬", help="Create This Video Now", key=f"cal_go_{sid_s}"):
+                        st.session_state["omni_topic"] = new_idea or sl.get("title_idea", "")
+                        if prof.get("default_niche"):
+                            st.session_state["omni_niche"] = prof["default_niche"]
+                        st.session_state["omni_step"] = 1
+                        st.rerun()
+
+
 # ==============================================================================
-# PRE-STEP (STEP 0) — CHANNEL & PLAYLIST SELECTOR
+# PRE-STEP (STEP 0) — CHANNEL, BRANDING & STRATEGY CALENDAR
 # ==============================================================================
 if step == 0:
     st.markdown(
@@ -2444,6 +2970,18 @@ if step == 0:
         ),
     ):
         _render_connect_channel_drawer("prestep", all_connected_channels)
+
+    cur_ch_id_s0 = st.session_state.get("omni_channel_id", "")
+    cur_ch_title_s0 = st.session_state.get("omni_channel_title", "Connected Channel")
+    if cur_ch_id_s0:
+        ch_tab1, ch_tab2 = st.tabs([
+            "🎨 Channel Branding (Pic, Banner, Bio & Keywords)",
+            "📅 Monthly Strategy Calendar (Weekly 1 Long + 10 Shorts)",
+        ])
+        with ch_tab1:
+            _render_channel_branding_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok)
+        with ch_tab2:
+            _render_channel_calendar_tab(cur_ch_id_s0, cur_ch_title_s0)
 
     st.markdown("")
     if st.button("Continue to Topic & Plan ➡️", type="primary", use_container_width=True):
@@ -3844,23 +4382,23 @@ elif step == 3:
 
         active_daily_limit = float(worker.get_daily_cost_limit_usd())
         studio_tabs = st.tabs([
-            "🆓 $0 Creation (Free)",
+            "🍌 Nano Banana Animated & $0 Studio",
             "⚡ Google Flow (Local)",
             "☁️ Google Cloud (Vertex AI)",
         ])
 
         # ==============================================================
-        # SECTION 1: 🆓 $0 CREATION (Free Stock / Flow 0-Cr Images + Local TTS + OpenShorts)
+        # SECTION 1: 🍌 NANO BANANA ANIMATED & $0 STUDIO
         # ==============================================================
         with studio_tabs[0]:
             st.markdown(
                 """
                 <div class="omni-cost-card">
                     <div>
-                        <div class="omni-cost-main">🆓 $0 Creation Studio — ₹0 Cloud Credits · 0 Flow Video Credits</div>
-                        <div class="omni-cost-sub">Runs 100% free on your Mac/PC (or with Flow 0-credit Nano Banana 2.1 stills) for full 16:9 long videos &amp; multiple 9:16 viral Shorts.</div>
+                        <div class="omni-cost-main">🍌 Nano Banana Animated Cinema — Highest Tier Stills + Smooth Motion FX</div>
+                        <div class="omni-cost-sub">Uses your highest Nano Banana subscription tier (`Pro → 2.1 → Lite`, or 0 Flow credits locally) to generate vivid character stills and animate them with 6 camera moves + cinema FX.</div>
                     </div>
-                    <span class="omni-cost-save">FREE FOREVER · $0.00</span>
+                    <span class="omni-cost-save">ULTRA LOW / $0</span>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -3876,8 +4414,8 @@ elif step == 3:
             )
 
             with st.container(border=True):
-                st.markdown("#### 🎙️ $0 Voiceover, Music & Final Assembly")
-                zc_o1, zc_o2 = st.columns([1.3, 1.0])
+                st.markdown("#### 🎞️ Animation FX, Nano Banana Thumbnail & Final Assembly")
+                zc_o1, zc_o2, zc_o3 = st.columns([1.2, 1.0, 1.0])
                 with zc_o1:
                     zc_tts_choice = st.selectbox(
                         "🗣️ Voiceover Engine ($0):",
@@ -3891,16 +4429,46 @@ elif step == 3:
                         key=f"s3_zc_tts_{pid}",
                     )
                 with zc_o2:
-                    st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-                    zc_auto_fill = st.checkbox(
-                        "🎬 Auto-fetch free stock for any still-missing scenes ($0)",
+                    zc_anim_style = st.selectbox(
+                        "🎞️ Image Animation Effect:",
+                        options=["cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"],
+                        index=0,
+                        format_func=lambda v: (
+                            "🎬 Cinematic 6-Move Ken Burns + Vignette FX"
+                            if v == "cinematic_ken_burns_fx"
+                            else (
+                                "🔥 Dramatic Zoom + Film Grain FX"
+                                if v == "dramatic_zoom_fx"
+                                else "🕊️ Gentle Horizontal Pan & Fade"
+                            )
+                        ),
+                        key=f"s3_zc_anim_fx_{pid}",
+                    )
+                with zc_o3:
+                    zc_nb_tier = st.selectbox(
+                        "🍌 Nano Banana Version:",
+                        options=["highest", "workhorse"],
+                        index=0,
+                        format_func=lambda t: "🏆 Highest Tier (Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (2.1)",
+                        key=f"s3_zc_nb_tier_{pid}",
+                    )
+                zc_o4, zc_o5 = st.columns(2)
+                with zc_o4:
+                    zc_use_ai_thumb = st.checkbox(
+                        "🖼️ Generate High-CTR Thumbnail via Nano Banana (Highest Tier)",
                         value=True,
+                        key=f"s3_zc_ai_thumb_{pid}",
+                    )
+                with zc_o5:
+                    zc_auto_fill = st.checkbox(
+                        "🎬 Auto-fetch free stock fallback for any still-missing scenes",
+                        value=False,
                         key=f"s3_zc_autofill_{pid}",
                     )
 
                 px_k_s3, pb_k_s3 = get_free_stock_api_keys(db=db, config=cfg)
                 zc_render_btn = st.button(
-                    "🆓 Render Full HD (16:9) & Hook Short (9:16) — $0.00",
+                    "🍌 Render Nano Banana Animated Video (16:9 + 9:16)",
                     type="primary",
                     use_container_width=True,
                     disabled=any_busy,
@@ -3912,7 +4480,7 @@ elif step == 3:
                         task_key=render_task_key,
                         project_id=pid,
                         job_type="master_render",
-                        label=f"$0 Creation: {a1.topic[:28]}",
+                        label=f"Nano Banana Animated: {a1.topic[:24]}",
                         fn=run_agent3_media_pipeline,
                         kwargs={
                             "project_id": pid,
@@ -3931,13 +4499,15 @@ elif step == 3:
                             "include_avatar_in_video": include_avatar_video,
                             "creator_side": creator_side,
                             "prefer_fast_local_tts": True,
-                            "use_ai_thumbnail": False,
+                            "use_ai_thumbnail": bool(zc_use_ai_thumb),
                             "tts_engine_preference": zc_tts_choice,
                             "use_lyria_bgm": False,
                             "zero_cost_auto_stock_missing": bool(zc_auto_fill),
                             "pexels_api_key": px_k_s3,
                             "pixabay_api_key": pb_k_s3,
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                            "image_animation_style": zc_anim_style,
+                            "nano_banana_tier": zc_nb_tier,
                             "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                             "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                             "series_lead_portrait_path": series_lead_portrait_s3,
@@ -4173,7 +4743,9 @@ elif step == 3:
                                     "creator_side": creator_side,
                                     "prefer_fast_local_tts": is_flow_zc,
                                     "use_lyria_bgm": not is_flow_zc,
-                                    "use_ai_thumbnail": (False if (has_t16_ready or is_flow_zc) else True),
+                                    "use_ai_thumbnail": (not has_t16_ready),
+                                    "flow_mcp_url": mcp_url_s3,
+                                    "nano_banana_tier": "highest",
                                     "cost_limit_usd": active_daily_limit,
                                     "sewn_master_video_path": str(sewn_saved_p),
                                     "custom_short_video_paths": [str(p) for p in saved_custom_shorts] if saved_custom_shorts else None,
@@ -4659,6 +5231,8 @@ elif step == 3:
                         creator_side=creator_side,
                         config=cfg,
                         use_ai_image_api=True,
+                        nano_banana_tier="highest",
+                        flow_mcp_url=st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                     )
                     th_st.update(label="✅ Thumbnail ready!", state="complete", expanded=False)
                 st.image(str(t_path), caption="Updated Video Thumbnail", use_container_width=True)
@@ -4755,6 +5329,16 @@ elif step == 3:
                         use_container_width=True,
                         key=f"dl_thumb_{pid}",
                     )
+                _render_thumbnail_regenerator_box(
+                    pid=pid,
+                    a1=a1,
+                    thumb_dest=Path(a3.thumbnail_16x9_path),
+                    cfg=cfg,
+                    key_prefix="s3_fin_",
+                    include_avatar_default=include_avatar_thumb,
+                    avatar_mode_default=avatar_thumb_mode,
+                    creator_side_default=creator_side,
+                )
 
             with st.expander("📱 Vertical Short (9:16) & Video Chapters", expanded=False):
                 sh_c1, sh_c2 = st.columns([1.0, 1.2])
@@ -4959,6 +5543,16 @@ elif step == 4:
             else:
                 st.markdown("#### 📺 Step 1 of 2: Publish Full-Length Video (16:9) First")
                 st.caption("Upload your main video first so its YouTube URL is automatically inserted into your Hook Short's description in Step 2 below.")
+
+            if _safe_file_size(a3.thumbnail_16x9_path) > 1024:
+                st.image(a3.thumbnail_16x9_path, width=320, caption="Current 16:9 Video Thumbnail")
+            _render_thumbnail_regenerator_box(
+                pid=pid,
+                a1=a1,
+                thumb_dest=Path(a3.thumbnail_16x9_path),
+                cfg=cfg,
+                key_prefix="s4_pub_",
+            )
 
             # Quick Link & Attach Thumbnail helper for ANY already-uploaded Long Video on this channel!
             thumb_p_existing = Path(a3.thumbnail_16x9_path)

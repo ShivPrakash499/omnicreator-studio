@@ -171,6 +171,40 @@ class OmniDatabase:
                     value TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS channel_profiles (
+                    channel_id TEXT PRIMARY KEY,
+                    channel_title TEXT DEFAULT '',
+                    description TEXT DEFAULT '',
+                    keywords TEXT DEFAULT '',
+                    country TEXT DEFAULT 'IN',
+                    default_niche TEXT DEFAULT '',
+                    profile_pic_path TEXT DEFAULT '',
+                    banner_path TEXT DEFAULT '',
+                    weekly_long_goal INTEGER DEFAULT 1,
+                    weekly_shorts_goal INTEGER DEFAULT 10,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS channel_calendar_slots (
+                    id TEXT PRIMARY KEY,
+                    channel_id TEXT NOT NULL,
+                    month_key TEXT NOT NULL,
+                    scheduled_date TEXT NOT NULL,
+                    scheduled_time_ist TEXT DEFAULT '18:30',
+                    content_type TEXT NOT NULL,
+                    title_idea TEXT DEFAULT '',
+                    status TEXT DEFAULT 'planned',
+                    project_id TEXT DEFAULT '',
+                    youtube_video_id TEXT DEFAULT '',
+                    youtube_url TEXT DEFAULT '',
+                    notes TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_cal_channel_month
+                    ON channel_calendar_slots(channel_id, month_key, scheduled_date);
                 """
             )
             # Safe, race-proof, retryable idempotent migration for existing SQLite databases
@@ -955,6 +989,244 @@ class OmniDatabase:
                 """,
                 (key.strip(), str(value), now),
             )
+
+    # ------------------------------------------------------------------
+    # Channel Branding Profiles & Monthly Strategy Calendar
+    # ------------------------------------------------------------------
+    def get_channel_profile(self, channel_id: str) -> Optional[Dict[str, Any]]:
+        cid = (channel_id or "").strip()
+        if not cid:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM channel_profiles WHERE channel_id = ?", (cid,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_channel_profile(self, channel_id: str, **fields: Any) -> Dict[str, Any]:
+        cid = (channel_id or "").strip()
+        if not cid:
+            raise ValueError("channel_id is required")
+        existing = self.get_channel_profile(cid) or {}
+        now = _utc_now()
+        rec = {
+            "channel_id": cid,
+            "channel_title": str(fields.get("channel_title", existing.get("channel_title", "")) or ""),
+            "description": str(fields.get("description", existing.get("description", "")) or ""),
+            "keywords": str(fields.get("keywords", existing.get("keywords", "")) or ""),
+            "country": str(fields.get("country", existing.get("country", "IN")) or "IN"),
+            "default_niche": str(fields.get("default_niche", existing.get("default_niche", "")) or ""),
+            "profile_pic_path": str(fields.get("profile_pic_path", existing.get("profile_pic_path", "")) or ""),
+            "banner_path": str(fields.get("banner_path", existing.get("banner_path", "")) or ""),
+            "weekly_long_goal": max(0, int(fields.get("weekly_long_goal", existing.get("weekly_long_goal", 1)) or 1)),
+            "weekly_shorts_goal": max(0, int(fields.get("weekly_shorts_goal", existing.get("weekly_shorts_goal", 10)) or 10)),
+            "updated_at": now,
+        }
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_profiles (
+                    channel_id, channel_title, description, keywords, country,
+                    default_niche, profile_pic_path, banner_path,
+                    weekly_long_goal, weekly_shorts_goal, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id) DO UPDATE SET
+                    channel_title=excluded.channel_title,
+                    description=excluded.description,
+                    keywords=excluded.keywords,
+                    country=excluded.country,
+                    default_niche=excluded.default_niche,
+                    profile_pic_path=excluded.profile_pic_path,
+                    banner_path=excluded.banner_path,
+                    weekly_long_goal=excluded.weekly_long_goal,
+                    weekly_shorts_goal=excluded.weekly_shorts_goal,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    rec["channel_id"],
+                    rec["channel_title"],
+                    rec["description"],
+                    rec["keywords"],
+                    rec["country"],
+                    rec["default_niche"],
+                    rec["profile_pic_path"],
+                    rec["banner_path"],
+                    rec["weekly_long_goal"],
+                    rec["weekly_shorts_goal"],
+                    rec["updated_at"],
+                ),
+            )
+        return rec
+
+    def list_channel_calendar_slots(self, channel_id: str, month_key: str) -> List[Dict[str, Any]]:
+        cid = (channel_id or "").strip()
+        mk = (month_key or "").strip()
+        if not cid or not mk:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM channel_calendar_slots
+                WHERE channel_id = ? AND month_key = ?
+                ORDER BY scheduled_date ASC, scheduled_time_ist ASC, content_type ASC, created_at ASC
+                """,
+                (cid, mk),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_channel_calendar_slot(
+        self,
+        *,
+        slot_id: Optional[str] = None,
+        channel_id: str,
+        month_key: str,
+        scheduled_date: str,
+        scheduled_time_ist: str = "18:30",
+        content_type: str = "short",
+        title_idea: str = "",
+        status: str = "planned",
+        project_id: str = "",
+        youtube_video_id: str = "",
+        youtube_url: str = "",
+        notes: str = "",
+    ) -> str:
+        sid = (slot_id or "").strip() or f"cal_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        norm_type = "long" if (content_type or "").strip().lower() == "long" else "short"
+        norm_status = (status or "planned").strip().lower()
+        if norm_status not in ("planned", "published", "skipped"):
+            norm_status = "planned"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_calendar_slots (
+                    id, channel_id, month_key, scheduled_date, scheduled_time_ist,
+                    content_type, title_idea, status, project_id,
+                    youtube_video_id, youtube_url, notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    scheduled_date=excluded.scheduled_date,
+                    scheduled_time_ist=excluded.scheduled_time_ist,
+                    content_type=excluded.content_type,
+                    title_idea=excluded.title_idea,
+                    status=excluded.status,
+                    project_id=excluded.project_id,
+                    youtube_video_id=excluded.youtube_video_id,
+                    youtube_url=excluded.youtube_url,
+                    notes=excluded.notes,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    sid,
+                    channel_id.strip(),
+                    month_key.strip(),
+                    scheduled_date.strip(),
+                    scheduled_time_ist.strip(),
+                    norm_type,
+                    title_idea.strip(),
+                    norm_status,
+                    project_id.strip(),
+                    youtube_video_id.strip(),
+                    youtube_url.strip(),
+                    notes.strip(),
+                    now,
+                    now,
+                ),
+            )
+        return sid
+
+    def update_calendar_slot_status(
+        self,
+        slot_id: str,
+        status: str,
+        *,
+        title_idea: Optional[str] = None,
+        project_id: Optional[str] = None,
+        youtube_video_id: Optional[str] = None,
+        youtube_url: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> bool:
+        norm_status = (status or "planned").strip().lower()
+        if norm_status not in ("planned", "published", "skipped"):
+            raise ValueError(f"Unsupported calendar status: {status}")
+        now = _utc_now()
+        sets = ["status = ?", "updated_at = ?"]
+        vals: List[Any] = [norm_status, now]
+        for col, v in (
+            ("title_idea", title_idea),
+            ("project_id", project_id),
+            ("youtube_video_id", youtube_video_id),
+            ("youtube_url", youtube_url),
+            ("notes", notes),
+        ):
+            if v is not None:
+                sets.append(f"{col} = ?")
+                vals.append(str(v).strip())
+        vals.append(slot_id.strip())
+        with self._connect() as conn:
+            cur = conn.execute(f"UPDATE channel_calendar_slots SET {', '.join(sets)} WHERE id = ?", tuple(vals))
+            return cur.rowcount > 0
+
+    def delete_planned_calendar_slots(self, channel_id: str, month_key: str) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM channel_calendar_slots WHERE channel_id = ? AND month_key = ? AND status = 'planned'",
+                (channel_id.strip(), month_key.strip()),
+            )
+            return int(cur.rowcount or 0)
+
+    def auto_mark_calendar_slot_published(
+        self,
+        channel_id: str,
+        content_type: str,
+        *,
+        title: str = "",
+        youtube_video_id: str = "",
+        youtube_url: str = "",
+        project_id: str = "",
+        published_date_iso: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Finds the closest `planned` slot of `content_type` ('long' or 'short') in the target
+        channel's month and marks it `published`, or creates a published log slot if none existed.
+        """
+        cid = (channel_id or "").strip()
+        if not cid:
+            return None
+        norm_type = "long" if (content_type or "").strip().lower() == "long" else "short"
+        date_str = (published_date_iso or _utc_now()[:10]).strip()[:10]
+        month_key = date_str[:7]
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id FROM channel_calendar_slots
+                WHERE channel_id = ? AND month_key = ? AND content_type = ? AND status = 'planned'
+                ORDER BY ABS(julianday(scheduled_date) - julianday(?)) ASC, scheduled_time_ist ASC
+                LIMIT 1
+                """,
+                (cid, month_key, norm_type, date_str),
+            ).fetchone()
+        if row:
+            sid = str(row["id"])
+            self.update_calendar_slot_status(
+                sid,
+                "published",
+                title_idea=title[:140] if title else None,
+                project_id=project_id,
+                youtube_video_id=youtube_video_id,
+                youtube_url=youtube_url,
+            )
+            return sid
+        return self.upsert_channel_calendar_slot(
+            channel_id=cid,
+            month_key=month_key,
+            scheduled_date=date_str,
+            scheduled_time_ist="18:30" if norm_type == "long" else "19:30",
+            content_type=norm_type,
+            title_idea=title[:140] if title else ("Long Video" if norm_type == "long" else "Viral Short"),
+            status="published",
+            project_id=project_id,
+            youtube_video_id=youtube_video_id,
+            youtube_url=youtube_url,
+        )
 
 
 _DB_SINGLETON: Optional[OmniDatabase] = None

@@ -1480,6 +1480,19 @@ def run_agent4_youtube_publish(
         message=f"{upload_kind_lbl} published to YouTube!",
         output_path=watch_url,
     )
+    try:
+        pub_cid = str((ch_rec or {}).get("channel_id") or channel_id or "").strip()
+        if pub_cid:
+            database.auto_mark_calendar_slot_published(
+                pub_cid,
+                "short" if is_short else "long",
+                title=safe_title,
+                youtube_video_id=video_id,
+                youtube_url=watch_url,
+                project_id=project_id,
+            )
+    except Exception as cal_exc:
+        logger.debug("Calendar auto-mark skipped: %s", cal_exc)
 
     out = Agent4Output(
         record_id=record_id,
@@ -1526,3 +1539,137 @@ def run_agent4_youtube_publish(
             youtube_url=watch_url,
         )
     return out
+
+
+# ==============================================================================
+# 7. CHANNEL BRANDING READ & SYNC (Description, Keywords, Country, Banner Art)
+# ==============================================================================
+def fetch_youtube_channel_branding(
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+    *,
+    channel_id: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Reads live snippet + brandingSettings (description, keywords, banner URL, thumbnail) for the channel."""
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    creds, ch_rec = get_valid_youtube_credentials(cfg, database, channel_id=channel_id)
+    if creds is None:
+        return None, "Channel is not authenticated. Reconnect it before syncing branding."
+
+    try:
+        from googleapiclient.discovery import build
+
+        yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
+        target_cid = (channel_id or (ch_rec or {}).get("channel_id") or "").strip()
+        req = (
+            yt.channels().list(part="snippet,brandingSettings,statistics", id=target_cid, maxResults=1)
+            if target_cid
+            else yt.channels().list(part="snippet,brandingSettings,statistics", mine=True, maxResults=1)
+        )
+        resp = req.execute()
+        items = resp.get("items") or []
+        if not items:
+            return None, "YouTube returned no channel record for this account."
+        item = items[0]
+        snip = item.get("snippet") or {}
+        brand = (item.get("brandingSettings") or {}).get("channel") or {}
+        b_img = (item.get("brandingSettings") or {}).get("image") or {}
+        thumbs = snip.get("thumbnails") or {}
+        pic_url = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url", "")
+        return {
+            "channel_id": item.get("id", target_cid),
+            "channel_title": snip.get("title", ""),
+            "description": brand.get("description") or snip.get("description") or "",
+            "keywords": brand.get("keywords") or "",
+            "country": brand.get("country") or snip.get("country") or "IN",
+            "banner_url": b_img.get("bannerExternalUrl") or "",
+            "profile_pic_url": pic_url,
+            "subscriber_count": int((item.get("statistics") or {}).get("subscriberCount") or 0),
+        }, "Loaded live channel branding from YouTube."
+    except Exception as exc:
+        return None, f"Could not load YouTube channel branding: {exc}"
+
+
+def update_youtube_channel_branding(
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+    *,
+    channel_id: Optional[str] = None,
+    description: Optional[str] = None,
+    keywords: Optional[str] = None,
+    country: Optional[str] = None,
+    banner_image_path: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """
+    Pushes Banner art (via `channelBanners.insert`), Channel Description, Keywords, and Country
+    to the connected YouTube channel (`channels.update(part='brandingSettings')`).
+    Note: YouTube Data API v3 does not allow updating profile avatars directly; Studio link handles avatars.
+    """
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    creds, ch_rec = get_valid_youtube_credentials(cfg, database, channel_id=channel_id)
+    if creds is None:
+        return False, "Channel is not authenticated. Reconnect it before updating YouTube branding."
+
+    try:
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaFileUpload
+
+        yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
+        target_cid = (channel_id or (ch_rec or {}).get("channel_id") or "").strip()
+        req = (
+            yt.channels().list(part="brandingSettings", id=target_cid, maxResults=1)
+            if target_cid
+            else yt.channels().list(part="brandingSettings", mine=True, maxResults=1)
+        )
+        cur_resp = req.execute()
+        items = cur_resp.get("items") or []
+        if not items:
+            return False, "Could not locate channel on YouTube to update branding."
+        cur_item = items[0]
+        resolved_cid = cur_item["id"]
+        branding = dict(cur_item.get("brandingSettings") or {})
+        ch_block = dict(branding.get("channel") or {})
+        img_block = dict(branding.get("image") or {})
+
+        if description is not None:
+            ch_block["description"] = description.strip()[:1000]
+        if keywords is not None:
+            ch_block["keywords"] = keywords.strip()[:500]
+        if country is not None and country.strip():
+            ch_block["country"] = country.strip()[:8]
+
+        banner_note = ""
+        if banner_image_path is not None and Path(banner_image_path).exists():
+            bp = Path(banner_image_path)
+            # Ensure banner meets YouTube minimum 2048x1152 dimensions (2560x1440 recommended)
+            up_banner_p = bp
+            try:
+                from PIL import Image
+
+                with Image.open(bp) as im:
+                    if im.width < 2048 or im.height < 1152:
+                        up_banner_p = bp.with_name(f"{bp.stem}_2560x1440.png")
+                        im.convert("RGB").resize((2560, 1440), Image.Resampling.LANCZOS).save(up_banner_p, format="PNG")
+            except Exception:
+                pass
+            mime = "image/png" if up_banner_p.suffix.lower() == ".png" else "image/jpeg"
+            media = MediaFileUpload(str(up_banner_p), mimetype=mime, resumable=False)
+            ban_res = yt.channelBanners().insert(media_body=media).execute()
+            ext_url = (ban_res or {}).get("url", "")
+            if ext_url:
+                img_block["bannerExternalUrl"] = ext_url
+                banner_note = " + Banner uploaded"
+
+        branding["channel"] = ch_block
+        if img_block:
+            branding["image"] = img_block
+
+        yt.channels().update(
+            part="brandingSettings",
+            body={"id": resolved_cid, "brandingSettings": branding},
+        ).execute()
+        return True, f"Updated description, keywords{banner_note} live on YouTube!"
+    except Exception as exc:
+        return False, f"YouTube branding update failed: {exc}"

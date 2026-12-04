@@ -52,6 +52,7 @@ from backend.config import (
     call_interaction_with_fallback,
     format_timestamp,
     get_genai_client,
+    get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
     resolve_current_model,
@@ -432,6 +433,7 @@ def _generate_character_anchor_portrait(
     agent1: Agent1Output,
     agent2: Agent2Output,
     reuse_existing: bool = False,
+    nano_banana_tier: str = "highest",
     config: OmniStudioConfig,
 ) -> Tuple[Optional[Path], str]:
     """
@@ -513,8 +515,9 @@ def _generate_character_anchor_portrait(
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
     v_creds, v_proj = get_vertex_adc_credentials()
+    nb_chain = get_nano_banana_model_chain(nano_banana_tier)
     if v_creds is not None and v_proj:
-        for m_kf in ("gemini-3-pro-image", resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")):
+        for m_kf in nb_chain:
             for attempt in range(1, 3):
                 try:
                     client = get_genai_client(config.gemini_api_key, location="global")
@@ -542,7 +545,7 @@ def _generate_character_anchor_portrait(
             client = get_genai_client(config.gemini_api_key)
             inter = call_interaction_with_fallback(
                 client,
-                models=["gemini-3-pro-image", resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")],
+                models=nb_chain,
                 max_retries=2,
                 input=studio_prompt,
                 response_format={"type": "image", "aspect_ratio": "1:1", "image_size": "1K"},
@@ -610,6 +613,7 @@ def generate_scene_keyframe_image(
     project_id: str = "",
     cost_limit_usd: Optional[float] = None,
     allow_fallback_plate: bool = False,
+    nano_banana_tier: str = "highest",
     config: OmniStudioConfig,
     database: Optional[OmniDatabase] = None,
 ) -> Tuple[Path, str]:
@@ -667,16 +671,8 @@ def generate_scene_keyframe_image(
 
     last_err = "no image returned"
     v_creds, v_proj = get_vertex_adc_credentials()
+    gemini_img_models = get_nano_banana_model_chain(nano_banana_tier)
     if v_creds is not None and v_proj:
-        # Tier 1 & 2: Gemini multimodal image models (global endpoint)
-        gemini_img_models = [
-            "gemini-3-pro-image",
-            resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1"),
-        ]
-        # Deduplicate while preserving order
-        seen_m: set = set()
-        gemini_img_models = [m for m in gemini_img_models if m and not (m in seen_m or seen_m.add(m))]
-
         for m_kf in gemini_img_models:
             try_char_ref = has_char_ref
             for attempt in range(1, 4):
@@ -781,7 +777,7 @@ def generate_scene_keyframe_image(
                 kf_input = kf_prompt
             interaction = call_interaction_with_fallback(
                 client,
-                models=["gemini-3-pro-image", resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")],
+                models=gemini_img_models,
                 max_retries=3,
                 input=kf_input,
                 response_format={"type": "image", "aspect_ratio": aspect_ratio, "image_size": "1K"},
@@ -790,9 +786,10 @@ def generate_scene_keyframe_image(
             if out_img and getattr(out_img, "data", None):
                 raw_img = base64.b64decode(out_img.data) if isinstance(out_img.data, str) else bytes(out_img.data)
                 output_png.write_bytes(raw_img)
-                _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model="gemini-3-pro-image", database=database)
+                top_m = gemini_img_models[0] if gemini_img_models else "gemini-3-pro-image"
+                _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=top_m, database=database)
                 ref_suffix = ",ref_lock" if has_char_ref else ""
-                return output_png, f"ai_keyframe(gemini-3-pro-image{ref_suffix})"
+                return output_png, f"ai_keyframe({top_m}{ref_suffix})"
         except BudgetLimitExceededError:
             raise
         except Exception as exc:
@@ -822,6 +819,8 @@ def run_agent3_keyframe_preview_batch(
     regenerate_existing: bool = False,
     cost_limit_usd: Optional[float] = None,
     series_lead_portrait_path: Optional[str] = None,
+    nano_banana_tier: str = "highest",
+    attach_to_custom_assets: bool = False,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Dict[int, str]:
@@ -871,6 +870,7 @@ def run_agent3_keyframe_preview_batch(
             agent1=agent1,
             agent2=agent2,
             reuse_existing=not regenerate_existing,
+            nano_banana_tier=nano_banana_tier,
             config=cfg,
         )
         if anchor_path and anchor_path.exists():
@@ -913,9 +913,13 @@ def run_agent3_keyframe_preview_batch(
                 project_id=project_id,
                 cost_limit_usd=cost_limit_usd,
                 allow_fallback_plate=False,
+                nano_banana_tier=nano_banana_tier,
                 config=cfg,
                 database=database,
             )
+            if attach_to_custom_assets and kf_path.exists():
+                sc.asset_mode = "custom_upload"
+                sc.custom_asset_path = str(kf_path)
             return sc.scene_index, tag
         except BudgetLimitExceededError:
             raise
@@ -954,6 +958,11 @@ def run_agent3_keyframe_preview_batch(
                 progress_pct=pct,
                 message=msg,
             )
+    if attach_to_custom_assets and database is not None:
+        try:
+            database.update_project_stage(project_id, agent2_data=agent2.model_dump())
+        except Exception:
+            pass
     return results
 
 
@@ -1010,6 +1019,96 @@ def regenerate_single_scene_frame(
     )
 
 
+def _animate_still_image_cinematic(
+    image_path: Path,
+    output_mp4: Path,
+    *,
+    w: int,
+    h: int,
+    fps: int,
+    n_frames: int,
+    scene_index: int = 1,
+    animation_style: str = "cinematic_ken_burns_fx",
+) -> None:
+    """
+    Turns any Nano Banana or custom still image into a lively, non-static cinema shot with:
+    - 6 rotating smooth camera moves (`zoom_in`, `zoom_out`, `pan_lr`, `pan_rl`, `crane_up`, `diag_drift`)
+    - Color polish + cinema vignette + cross-fade in/out (plus optional subtle film grain in `dramatic_zoom_fx`)
+    - Frame-exact closed GOP CFR output (`n_frames`, `bt709`, zero B-frame bleed).
+    """
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    n_fr = max(int(fps) * 2, int(n_frames))
+    dur_sec = max(1.0, n_fr / float(max(1, int(fps))))
+    fade_d = min(0.28, dur_sec * 0.14)
+    fade_out_st = max(0.05, dur_sec - fade_d)
+    style = (animation_style or "cinematic_ken_burns_fx").strip().lower()
+
+    pre_w, pre_h = int(w * 1.35), int(h * 1.35)
+    pre_scale = f"scale={pre_w}:{pre_h}:force_original_aspect_ratio=increase,crop={pre_w}:{pre_h}"
+    move_idx = (max(1, int(scene_index)) - 1) % 6
+
+    if style == "gentle_pan":
+        vf = (
+            f"scale={int(w * 1.07)}:{int(h * 1.07)}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h}:x='(iw-ow)/2+((iw-ow)/3)*sin(2*PI*t/{dur_sec:.4f})':y='(ih-oh)/2',"
+            f"fade=t=in:st=0:d={fade_d:.3f},fade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
+            f"setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p"
+        )
+        cmd = [
+            ffmpeg_exe, "-y", "-loop", "1", "-i", str(image_path),
+            "-vf", vf,
+        ]
+    else:
+        max_z = 1.20 if style == "dramatic_zoom_fx" else 1.14
+        step_z = max(0.0012, round((max_z - 1.0) / float(max(1, n_fr)), 6))
+        if move_idx == 0:
+            # Smooth dolly zoom-in centered
+            zp = f"z='min(zoom+{step_z:.6f},{max_z:.2f})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        elif move_idx == 1:
+            # Epic pull-back reveal from max_z down to 1.0
+            zp = f"z='max(1.0,{max_z:.2f}-on*{step_z:.6f})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+        elif move_idx == 2:
+            # Horizontal pan Left -> Right at constant zoom
+            zp = f"z='1.14':x='max(0,min(iw-iw/zoom,(iw-iw/zoom)*(on/{max(1, n_fr - 1):.1f})))':y='ih/2-(ih/zoom/2)'"
+        elif move_idx == 3:
+            # Horizontal pan Right -> Left at constant zoom
+            zp = f"z='1.14':x='max(0,min(iw-iw/zoom,(iw-iw/zoom)*(1.0-on/{max(1, n_fr - 1):.1f})))':y='ih/2-(ih/zoom/2)'"
+        elif move_idx == 4:
+            # Upward crane rise + zoom
+            zp = f"z='min(zoom+{step_z * 0.8:.6f},1.15)':x='iw/2-(iw/zoom/2)':y='max(0,min(ih-ih/zoom,(ih-ih/zoom)*(1.0-on/{max(1, n_fr - 1):.1f})))'"
+        else:
+            # Diagonal cinema drift + zoom
+            zp = f"z='min(zoom+{step_z * 0.85:.6f},1.15)':x='max(0,min(iw-iw/zoom,(iw-iw/zoom)*(on/{max(1, n_fr - 1):.1f})))':y='max(0,min(ih-ih/zoom,(ih-ih/zoom)*(on/{max(1, n_fr - 1):.1f})))'"
+
+        grade_fx = "eq=contrast=1.06:saturation=1.10,vignette=PI/5"
+        if style == "dramatic_zoom_fx":
+            grade_fx = "eq=contrast=1.09:saturation=1.14,noise=alls=3:allf=t+u,vignette=PI/4"
+
+        vf = (
+            f"{pre_scale},zoompan={zp}:d={n_fr}:s={w}x{h}:fps={fps},"
+            f"{grade_fx},fade=t=in:st=0:d={fade_d:.3f},fade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
+            f"setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p"
+        )
+        cmd = [
+            ffmpeg_exe, "-y", "-i", str(image_path),
+            "-vf", vf,
+        ]
+
+    cmd.extend([
+        "-r", str(fps),
+        "-frames:v", str(n_fr),
+        "-video_track_timescale", "24000",
+        "-bf", "0", "-g", str(fps),
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-an",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
+        *_LOW_RAM_X264_ARGS,
+        str(output_mp4),
+    ])
+    with _FFMPEG_ENCODE_LOCK:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
 def _generate_ai_scene_visual(
     scene: SceneClipSpec,
     output_mp4: Path,
@@ -1027,6 +1126,8 @@ def _generate_ai_scene_visual(
     character_bible: str = "",
     use_character_anchor: bool = False,
     approved_keyframe_path: Optional[Path] = None,
+    image_animation_style: str = "cinematic_ken_burns_fx",
+    nano_banana_tier: str = "highest",
     project_id: str = "",
     cost_limit_usd: Optional[float] = None,
     database: Optional[OmniDatabase] = None,
@@ -1078,27 +1179,17 @@ def _generate_ai_scene_visual(
             _normalize_video_clip_exact(custom_p, output_mp4, w=w, h=h, fps=fps, exact_frames=n_frames)
             return output_mp4, "custom_uploaded_video"
         else:
-            vf = (
-                f"scale={int(w*1.06)}:{int(h*1.06)}:force_original_aspect_ratio=increase,"
-                f"crop={w}:{h}:x='(iw-ow)/2+((iw-ow)/4)*sin(2*PI*t/{dur:.4f})':y='(ih-oh)/2',"
-                f"setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p"
+            _animate_still_image_cinematic(
+                custom_p,
+                output_mp4,
+                w=w,
+                h=h,
+                fps=fps,
+                n_frames=n_frames,
+                scene_index=scene.scene_index,
+                animation_style=image_animation_style,
             )
-            with _FFMPEG_ENCODE_LOCK:
-                subprocess.run(
-                    [
-                        ffmpeg_exe, "-y", "-loop", "1", "-i", str(custom_p),
-                        "-vf", vf, "-r", str(fps), "-frames:v", str(n_frames),
-                        "-video_track_timescale", "24000", "-bf", "0", "-g", str(fps),
-                        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                        "-an", "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
-                        *_LOW_RAM_X264_ARGS,
-                        str(output_mp4),
-                    ],
-                    check=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-            return output_mp4, "custom_uploaded_image"
+            return output_mp4, f"custom_animated_image({image_animation_style})"
 
     # 2. Procedural Motion Graphics (ONLY if explicitly opted in AND `force_ai_cinema=False`)
     if (
@@ -1298,6 +1389,7 @@ def _generate_ai_scene_visual(
             project_id=project_id,
             cost_limit_usd=cost_limit_usd,
             allow_fallback_plate=False,
+            nano_banana_tier=nano_banana_tier,
             config=config,
             database=database,
         )
@@ -1310,32 +1402,17 @@ def _generate_ai_scene_visual(
                 f"Scene {scene.scene_index:02d} has no real AI visual — refusing to silently burn a Python placeholder plate into the final video."
             )
 
-    # Animate smooth broadcast Ken-Burns drift locked to EXACT `n_frames` (zero drift, zero B-frame bleed!)
-    vf = (
-        f"scale={int(w * 1.05)}:{int(h * 1.05)}:force_original_aspect_ratio=increase,"
-        f"crop={w}:{h}:x='(iw-ow)/2+((iw-ow)/4)*sin(2*PI*t/{dur:.4f})':y='(ih-oh)/2+((ih-oh)/4)*cos(2*PI*t/{dur:.4f})',"
-        f"setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p"
+    # Animate smooth broadcast Ken-Burns + FX locked to EXACT `n_frames` (zero drift, zero B-frame bleed!)
+    _animate_still_image_cinematic(
+        frame_png,
+        output_mp4,
+        w=w,
+        h=h,
+        fps=fps,
+        n_frames=n_frames,
+        scene_index=scene.scene_index,
+        animation_style=image_animation_style,
     )
-    with _FFMPEG_ENCODE_LOCK:
-        subprocess.run(
-            [
-                ffmpeg_exe, "-y",
-                "-loop", "1", "-i", str(frame_png),
-                "-vf", vf,
-                "-r", str(fps),
-                "-frames:v", str(n_frames),
-                "-video_track_timescale", "24000",
-                "-bf", "0", "-g", str(fps),
-                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                "-an",
-                "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
-                *_LOW_RAM_X264_ARGS,
-                str(output_mp4),
-            ],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
     return output_mp4, source_tag
 
 
@@ -1755,6 +1832,8 @@ def run_agent3_media_pipeline(
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
     flow_mcp_url: str = "",
+    image_animation_style: str = "cinematic_ken_burns_fx",
+    nano_banana_tier: str = "highest",
     series_lead_portrait_path: Optional[str] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
@@ -1767,7 +1846,6 @@ def run_agent3_media_pipeline(
     is_zero_cost_mode = (render_quality == "zero_cost_studio")
     if is_zero_cost_mode:
         prefer_fast_local_tts = True
-        use_ai_thumbnail = False
     effective_use_lyria = (
         bool(use_lyria_bgm)
         if use_lyria_bgm is not None
@@ -2029,6 +2107,9 @@ def run_agent3_media_pipeline(
             config=cfg,
             use_ai_image_api=use_ai_thumbnail,
             custom_backdrop_path=zero_cost_backdrop,
+            nano_banana_tier=nano_banana_tier,
+            flow_mcp_url=flow_mcp_url,
+            prefer_flow_local=is_zero_cost_mode,
         )
 
     if custom_t9 and custom_t9.exists() and custom_t9.stat().st_size > 2048:
@@ -2123,6 +2204,7 @@ def run_agent3_media_pipeline(
                 agent1=agent1,
                 agent2=agent2,
                 reuse_existing=True,
+                nano_banana_tier=nano_banana_tier,
                 config=cfg,
             )
             if anchor_path and anchor_path.exists():
@@ -2214,6 +2296,8 @@ def run_agent3_media_pipeline(
                 character_bible=effective_character_bible,
                 use_character_anchor=use_char_lock,
                 approved_keyframe_path=approved_kf if approved_kf.exists() else None,
+                image_animation_style=image_animation_style,
+                nano_banana_tier=nano_banana_tier,
                 project_id=project_id,
                 cost_limit_usd=cost_limit_usd,
                 database=database,

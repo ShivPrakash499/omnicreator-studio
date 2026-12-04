@@ -34,7 +34,9 @@ from backend.config import (
     STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    get_flow_nano_banana_models,
     get_genai_client,
+    get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
     resolve_current_model,
@@ -387,35 +389,46 @@ def generate_locked_character_portrait(
         from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
 
         client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
-        res = client.generate(
-            project=f"series_cast_{sanitize_slug(character.name, 18)}",
-            scenes=[
-                {
-                    "prompt": studio_prompt,
-                    "type": "image",
-                    "aspect_ratio": "1:1",
-                    "max_credits": 0,
-                    "variants": 1,
-                    "retries": 1,
-                    "model": "Nano Banana 2.1",
-                    "on_screen_text": False,
-                }
-            ],
-            concurrency=1,
+        last_flow_err = ""
+        for flow_nb_model in get_flow_nano_banana_models("highest"):
+            try:
+                res = client.generate(
+                    project=f"series_cast_{sanitize_slug(character.name, 18)}",
+                    scenes=[
+                        {
+                            "prompt": studio_prompt,
+                            "type": "image",
+                            "aspect_ratio": "1:1",
+                            "max_credits": 0,
+                            "variants": 1,
+                            "retries": 1,
+                            "model": flow_nb_model,
+                            "on_screen_text": False,
+                        }
+                    ],
+                    concurrency=1,
+                )
+                jobs = res.get("jobs") if isinstance(res, dict) else []
+                jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
+                if not jids:
+                    continue
+                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=600)
+                for dj in done_jobs:
+                    if dj.get("status") != "done":
+                        continue
+                    for f_raw in dj.get("files") or []:
+                        fp = Path(str(f_raw))
+                        if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                            with Image.open(fp) as im:
+                                im.convert("RGB").save(out_png, format="PNG")
+                            return out_png, f"flow_{sanitize_slug(flow_nb_model, 20)}_0cr"
+            except Exception as f_exc:
+                last_flow_err = str(f_exc)
+                logger.info("Flow portrait (%s) skipped: %s", flow_nb_model, f_exc)
+        raise RuntimeError(
+            f"flow-mcp finished portrait job for '{character.name}' without an image output"
+            + (f" ({last_flow_err})." if last_flow_err else ".")
         )
-        jobs = res.get("jobs") if isinstance(res, dict) else []
-        jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
-        if not jids:
-            raise RuntimeError("flow-mcp did not queue character portrait job.")
-        done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=600)
-        for dj in done_jobs:
-            for f_raw in dj.get("files") or []:
-                fp = Path(str(f_raw))
-                if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                    with Image.open(fp) as im:
-                        im.convert("RGB").save(out_png, format="PNG")
-                    return out_png, "flow_nano_banana_0cr"
-        raise RuntimeError(f"flow-mcp finished portrait job for '{character.name}' without an image output.")
 
     # Vertex AI / Gemini Image Path
     if not cfg.has_valid_gemini_key:
@@ -424,8 +437,9 @@ def generate_locked_character_portrait(
         )
 
     v_creds, v_proj = get_vertex_adc_credentials()
+    nb_chain = get_nano_banana_model_chain("highest")
     if v_creds is not None and v_proj:
-        for m_kf in ("gemini-3-pro-image", resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")):
+        for m_kf in nb_chain:
             for attempt in range(1, 3):
                 try:
                     gclient = get_genai_client(cfg.gemini_api_key, location="global")
@@ -473,7 +487,7 @@ def generate_locked_character_portrait(
         gclient = get_genai_client(cfg.gemini_api_key)
         inter = call_interaction_with_fallback(
             gclient,
-            models=["gemini-3-pro-image", resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")],
+            models=nb_chain,
             max_retries=2,
             input=studio_prompt,
             response_format={"type": "image", "aspect_ratio": "1:1", "image_size": "1K"},

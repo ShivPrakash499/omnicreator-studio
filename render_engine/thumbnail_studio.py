@@ -34,15 +34,14 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 from google.genai import types as genai_types
 
 from backend.config import (
-    IMAGE_CONTINUITY_MODEL,
-    IMAGE_PRO_MODEL,
     STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    get_flow_nano_banana_models,
     get_genai_client,
+    get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
-    resolve_current_model,
 )
 
 logger = logging.getLogger("omni_studio.thumbnail_studio")
@@ -348,14 +347,82 @@ def _build_local_fallback_backdrop(
     return canvas
 
 
+def _try_flow_mcp_thumbnail(
+    *,
+    prompt: str,
+    flow_mcp_url: str = "",
+    nano_banana_tier: str = "highest",
+) -> Tuple[Optional[bytes], str]:
+    """Attempts 0-credit local Google Flow Nano Banana thumbnail generation (`Pro -> 2.1`)."""
+    try:
+        from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
+
+        client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
+        if not client.health(timeout=1.5):
+            return None, ""
+        for model_lbl in get_flow_nano_banana_models(nano_banana_tier):
+            try:
+                res = client.generate(
+                    project="omni_thumb_nb",
+                    scenes=[
+                        {
+                            "prompt": prompt,
+                            "type": "image",
+                            "aspect_ratio": "16:9",
+                            "max_credits": 0,
+                            "variants": 1,
+                            "retries": 1,
+                            "model": model_lbl,
+                            "on_screen_text": False,
+                        }
+                    ],
+                    concurrency=1,
+                )
+                jobs = res.get("jobs") if isinstance(res, dict) else []
+                jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
+                if not jids:
+                    continue
+                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=240)
+                for dj in done_jobs:
+                    if dj.get("status") != "done":
+                        continue
+                    for f_raw in dj.get("files") or []:
+                        fp = Path(str(f_raw))
+                        if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                            return fp.read_bytes(), f"flow({model_lbl})"
+            except Exception as f_exc:
+                logger.info("Flow thumbnail (%s) skipped: %s", model_lbl, f_exc)
+    except Exception:
+        pass
+    return None, ""
+
+
 def _call_ai_image_generation(
     *,
     prompt: str,
     reference_paths: List[Path],
     config: OmniStudioConfig,
+    nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
+    prefer_flow_local: bool = False,
 ) -> Tuple[Optional[bytes], str]:
-    """Calls `gemini-3-pro-image` (primary) -> `gemini-nano-banana-2.1` on Vertex AI ADC or Developer API."""
+    """Calls highest available Nano Banana tier (`Pro -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
+    if prefer_flow_local:
+        f_bytes, f_eng = _try_flow_mcp_thumbnail(
+            prompt=prompt,
+            flow_mcp_url=flow_mcp_url,
+            nano_banana_tier=nano_banana_tier,
+        )
+        if f_bytes:
+            return f_bytes, f_eng
+
     if not config.has_valid_gemini_key:
+        if not prefer_flow_local:
+            return _try_flow_mcp_thumbnail(
+                prompt=prompt,
+                flow_mcp_url=flow_mcp_url,
+                nano_banana_tier=nano_banana_tier,
+            )
         return None, ""
 
     # Enforce zero Chinese/Japanese/Korean/foreign glyphs & Hollywood photography polish on every thumbnail
@@ -366,11 +433,7 @@ def _call_ai_image_generation(
     )
     prompt = guarded_prompt
 
-    # Always prioritize `gemini-3-pro-image` first for top photographic fidelity & native text accuracy
-    img_models = [
-        "gemini-3-pro-image",
-        resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1"),
-    ]
+    img_models = get_nano_banana_model_chain(nano_banana_tier)
     client = get_genai_client(config.gemini_api_key)
     v_creds, v_proj = get_vertex_adc_credentials()
 
@@ -437,6 +500,9 @@ def generate_high_ctr_thumbnail(
     config: Optional[OmniStudioConfig] = None,
     use_ai_image_api: bool = True,
     custom_backdrop_path: Optional[Path] = None,
+    nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
+    prefer_flow_local: bool = False,
 ) -> Tuple[Path, str]:
     """
     Generates a crisp High-CTR 16:9 YouTube thumbnail.
@@ -452,7 +518,7 @@ def generate_high_ctr_thumbnail(
     has_hindi_script = _contains_devanagari(headline) or _contains_devanagari(badge_label)
     output_png_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if use_ai_image_api and cfg.has_valid_gemini_key:
+    if use_ai_image_api and (cfg.has_valid_gemini_key or prefer_flow_local):
         side_word = "left side" if creator_side == "left" else "right side"
         other_side = "right side" if creator_side == "left" else "left side"
 
@@ -476,7 +542,14 @@ def generate_high_ctr_thumbnail(
                     f"with subtle rim glow and minimal visual clutter. "
                     f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere in the frame."
                 )
-            raw_bytes, eng = _call_ai_image_generation(prompt=prompt, reference_paths=[], config=cfg)
+            raw_bytes, eng = _call_ai_image_generation(
+                prompt=prompt,
+                reference_paths=[],
+                config=cfg,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
+                prefer_flow_local=prefer_flow_local,
+            )
             if raw_bytes:
                 ai_pil = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
                 if has_hindi_script:
@@ -516,7 +589,14 @@ def generate_high_ctr_thumbnail(
                     f"glowing 3D conceptual visuals: {graphic_concept}. Style: {prof['visual_style']}. "
                     f"STRICTLY PURE TEXTLESS BACKGROUND ARTWORK — zero humans, zero words, zero letters, zero labels anywhere."
                 )
-            raw_bytes, eng = _call_ai_image_generation(prompt=prompt, reference_paths=[], config=cfg)
+            raw_bytes, eng = _call_ai_image_generation(
+                prompt=prompt,
+                reference_paths=[],
+                config=cfg,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
+                prefer_flow_local=prefer_flow_local,
+            )
             if raw_bytes:
                 ai_pil = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
                 primary_portrait = clean_portraits[0] if clean_portraits else None
@@ -564,7 +644,14 @@ def generate_high_ctr_thumbnail(
                     f"Keep the upper {other_side} as deep dark empty starry/bokeh negative atmosphere. "
                     f"Style: {prof['visual_style']}. STRICTLY COMPLETELY TEXTLESS PHOTOGRAPH — zero words, zero letters, zero labels anywhere."
                 )
-            raw_bytes, eng = _call_ai_image_generation(prompt=prompt, reference_paths=clean_portraits, config=cfg)
+            raw_bytes, eng = _call_ai_image_generation(
+                prompt=prompt,
+                reference_paths=clean_portraits,
+                config=cfg,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
+                prefer_flow_local=prefer_flow_local,
+            )
             if raw_bytes:
                 ai_pil = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
                 if has_hindi_script:
