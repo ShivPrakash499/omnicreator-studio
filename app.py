@@ -5104,7 +5104,16 @@ elif step == 3:
                         key=f"s3_3js_show_badges_{pid}",
                     )
 
-                tj_o3, tj_o4, tj_o5 = st.columns(3)
+                tj_o3, tj_o4, tj_o5, tj_o6 = st.columns(4)
+                with tj_o6:
+                    tj_pace = st.selectbox(
+                        "✂️ Cut Pacing:",
+                        options=["viral", "documentary"],
+                        index=0,
+                        format_func=lambda v: "⚡ Viral Shorts (~1.1s cuts)" if v == "viral" else "🎬 Documentary (3 shots/scene)",
+                        help="Viral: auto-coverage with 6–9 hard cuts per scene (wide/medium/close, high/ground angles, reaction punch-ins). Documentary: calmer 3-shot coverage.",
+                        key=f"s3_3js_pace_{pid}",
+                    )
                 with tj_o3:
                     tj_ai_dir = st.checkbox(
                         "🧠 AI Scene Choreographer (Gemini JSON)",
@@ -5174,6 +5183,7 @@ elif step == 3:
                             "use_nanobanana_backdrops": bool(tj_nb_bg),
                             "show_callout": bool(tj_show_titles),
                             "show_role_badges": bool(tj_show_badges),
+                            "cut_pacing": str(tj_pace),
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "nano_banana_tier": "highest",
                             "config": cfg,

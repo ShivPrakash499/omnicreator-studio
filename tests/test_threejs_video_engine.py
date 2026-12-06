@@ -206,14 +206,26 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
         self.assertEqual(bp_let["set_variant"], "oval_office_desk_letter")
         self.assertEqual(bp_let["document_title"], "HANOI · 1946")
 
-        # 5. Real WebGL render of multi-shot TV Broadcast Living Room
+        # 5. Real WebGL render of multi-shot TV Broadcast Living Room (viral ~1.1s fast-cut coverage + vivid grade)
         out_tv = self.root / "tv_room_test.mp4"
         prev_tv = self.root / "tv_room_test.png"
-        render_threejs_scene_clip(bp_tv, out_tv, preview_png=prev_tv, width=640, height=360, fps=10, duration_sec=2.0)
+        bp_tv["cut_pacing"] = "viral"
+        bp_tv["scene_index"] = 4
+        render_threejs_scene_clip(bp_tv, out_tv, preview_png=prev_tv, width=640, height=360, fps=12, duration_sec=4.0)
         self.assertTrue(out_tv.exists())
         self.assertGreater(out_tv.stat().st_size, 15000)
         arr = np.asarray(Image.open(prev_tv))
         self.assertGreater(float(arr.std()), 20.0)
+
+        # Verify viral auto-coverage actually produces distinct hard-cut shots across the clip
+        ff_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        f1 = self.root / "tv_t03.png"
+        f2 = self.root / "tv_t22.png"
+        subprocess.run([ff_exe, "-y", "-ss", "0.3", "-i", str(out_tv), "-frames:v", "1", str(f1)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run([ff_exe, "-y", "-ss", "2.2", "-i", str(out_tv), "-frames:v", "1", str(f2)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        a1_px = np.asarray(Image.open(f1), dtype=np.float32)
+        a2_px = np.asarray(Image.open(f2), dtype=np.float32)
+        self.assertGreater(float(np.abs(a1_px - a2_px).mean()), 12.0, "Expected distinct multi-shot hard cuts across viral clip")
 
     def test_real_webgl_renders_bright_daylight_embassy_with_backdrop_plate(self) -> None:
         # Synthesize a bright sunlit Saigon skyline panorama plate (mimicking Nano Banana backdrop)

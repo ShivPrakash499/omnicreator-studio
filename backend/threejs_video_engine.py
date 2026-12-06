@@ -688,6 +688,7 @@ def run_threejs_batch_pipeline(
     use_nanobanana_backdrops: bool = True,
     show_callout: bool = False,
     show_role_badges: bool = False,
+    cut_pacing: str = "viral",
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     config: Optional[OmniStudioConfig] = None,
@@ -775,6 +776,8 @@ def run_threejs_batch_pipeline(
                 prev_variant=last_variant,
             )
             last_variant = str(spec.get("set_variant") or "")
+            spec["scene_index"] = s_idx
+            spec["cut_pacing"] = "documentary" if str(cut_pacing).lower().startswith("doc") else "viral"
             if use_nanobanana_backdrops and last_variant != "tv_news_studio":
                 bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
                 gen_bd = generate_threejs_scenic_backdrop(

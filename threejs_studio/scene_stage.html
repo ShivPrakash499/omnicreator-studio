@@ -16,8 +16,17 @@
   </style>
 </head>
 <body>
+  <script type="importmap">
+    { "imports": { "three": "./node_modules/three/build/three.module.js", "three/addons/": "./node_modules/three/examples/jsm/" } }
+  </script>
   <script type="module">
-    import * as THREE from './node_modules/three/build/three.module.js';
+    import * as THREE from 'three';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+    import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+    import { buildViralCoverage, prepareOccluders, updateOccluders, createVividPost } from './lib/cinematography.mjs';
     import {
       createProceduralTextures,
       createRobloxCharacter,
@@ -52,6 +61,8 @@
     let activeShots = null;
     let sceneDuration = 8.0;
     let lookTarget = new THREE.Vector3(0, 1.9, -0.5);
+    let composer = null;
+    let occluders = [];
 
     async function loadBackdropTexture(url) {
       if (!url) return null;
@@ -159,14 +170,47 @@
           } else {
             tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex);
           }
+          let viralShots = null;
+          if (!Array.isArray(scene.userData.frontDir)) scene.userData.frontDir = [0, 1];
+          const pacing = String(spec.cut_pacing || 'viral');
+          if (!(Array.isArray(spec.shots) && spec.shots.length > 0) && pacing === 'viral') {
+            try {
+              viralShots = buildViralCoverage(THREE, scene, {
+                duration: sceneDuration,
+                aspect,
+                sceneIndex: Number(spec.scene_index || 1),
+                tickFn,
+              });
+            } catch (err) {
+              console.warn('Viral coverage fallback to default shots:', err);
+              viralShots = null;
+            }
+          }
           activeShots = (Array.isArray(spec.shots) && spec.shots.length > 0)
             ? spec.shots
-            : getDefaultMultiShots(variant || 'embassy_rooftop_evac', aspect < 1);
+            : (viralShots && viralShots.length ? viralShots : getDefaultMultiShots(variant || 'embassy_rooftop_evac', aspect < 1));
+        }
+      }
+
+      occluders = prepareOccluders(THREE, scene);
+      const mood = String(spec.lighting_mood || '');
+      renderer.toneMappingExposure = mood === 'indoor_bright' ? 1.32 : (mood === 'tense_night' ? 1.05 : 1.15);
+      composer = null;
+      if (spec.vivid_post !== false) {
+        try {
+          composer = createVividPost(
+            THREE,
+            { EffectComposer, RenderPass, UnrealBloomPass, OutputPass, ShaderPass },
+            renderer, scene, camera, width, height, mood === 'tense_night'
+          );
+        } catch (err) {
+          console.warn('Vivid post pipeline unavailable:', err);
+          composer = null;
         }
       }
 
       window.__renderFrame(0, 240, 24);
-      return { ok: true, usedCustom, hasBackdrop: Boolean(backdropTex) };
+      return { ok: true, usedCustom, hasBackdrop: Boolean(backdropTex), shots: activeShots ? activeShots.length : 0 };
     };
 
     window.__renderFrame = function(frameIdx, totalFrames, fps) {
@@ -176,11 +220,13 @@
       if (typeof tickFn === 'function') {
         tickFn(t, dt, Number(frameIdx || 0), Number(totalFrames || 1));
       }
-      updateCameraRig(camera, t, sceneDuration, activeSpec.camera_shot || 'slow_orbit', lookTarget, activeShots);
+      const curTarget = updateCameraRig(camera, t, sceneDuration, activeSpec.camera_shot || 'slow_orbit', lookTarget, activeShots);
+      updateOccluders(THREE, occluders, camera, curTarget);
       if (camFillLight) {
         camFillLight.position.set(camera.position.x * 0.85, camera.position.y + 1.2, camera.position.z * 0.85);
       }
-      renderer.render(scene, camera);
+      if (composer) composer.render();
+      else renderer.render(scene, camera);
       return renderer.domElement.toDataURL('image/jpeg', 0.92);
     };
   </script>

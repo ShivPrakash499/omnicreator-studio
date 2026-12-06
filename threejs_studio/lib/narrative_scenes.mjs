@@ -288,6 +288,8 @@ export function buildTvBroadcastLivingRoom(THREE, scene, spec, tex, backdropTex 
   backWall.position.set(0, 3.6, -4.4); backWall.receiveShadow = true;
   const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.35, 7.2, 14), wallMat);
   leftWall.position.set(-7.6, 3.6, 2.2); leftWall.receiveShadow = true;
+  backWall.userData.occluder = true;
+  leftWall.userData.occluder = true;
   scene.add(backWall, leftWall);
 
   // Curtained window on back-left wall showing daylight/sunset sky or Nano Banana backdrop
@@ -325,6 +327,7 @@ export function buildTvBroadcastLivingRoom(THREE, scene, spec, tex, backdropTex 
   tv.group.position.set(0, 0.65, -2.65);
   scene.add(tv.group);
   animHooks.push((t) => tv.update(t));
+  scene.userData.propAnchors = [{ pos: [-0.33, 2.88, -1.62], facing: [0, 1], size: 2.4 }];
 
   // Sofa & Armchair facing the TV + Coffee Table with newspapers in between
   const sofa = makeSofa(THREE, '#854d27', 4.9);
@@ -404,6 +407,8 @@ export function buildTvNewsStudio(THREE, scene, spec, tex) {
   frame.position.set(2.3, 3.5, -4.44);
   scene.add(frame, bigScreen);
   animHooks.push((t) => { tvData.drawFrame(t); sTex.needsUpdate = true; });
+  backWall.userData.occluder = true;
+  scene.userData.propAnchors = [{ pos: [2.3, 3.5, -4.25], facing: [0, 1], size: 4.0 }];
 
   // Anchor desk with EVENING NEWS front placard & vintage broadcast microphone
   const desk = new THREE.Mesh(new THREE.BoxGeometry(5.4, 1.35, 1.65), new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.45 }));
@@ -479,6 +484,7 @@ export function buildStreetCrowdDespairProtest(THREE, scene, spec, tex, backdrop
     scene.add(miniTv.group);
     animHooks.push((t) => miniTv.update(t));
   }
+  scene.userData.propAnchors = [{ pos: [-4.55, 2.05, -2.1], facing: [0, 1], size: 2.8, height: 'high' }];
 
   // Right-side US Flag Pole flying over the plaza
   const flag = createAnimatedFlagPole(THREE, 'us_flag', 6.4);
@@ -559,6 +565,7 @@ export function buildOvalOfficeDeskLetter(THREE, scene, spec, tex, backdropTex =
   const letter = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 1.25), new THREE.MeshStandardMaterial({ map: docTex, roughness: 0.85 }));
   letter.position.set(0.2, 1.35, 0.35); letter.rotation.y = -0.15;
   scene.add(letter);
+  scene.userData.propAnchors = [{ pos: [0.2, 1.4, 0.35], facing: [0, 1], size: 1.5, height: 'high' }];
 
   // Vintage rotary telephone & brass desk lamp
   const phone = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.24, 0.36), new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.35 }));
@@ -609,6 +616,7 @@ export function buildUndergroundTunnelCutaway(THREE, scene, spec, tex, backdropT
   const tunnelBack = new THREE.Mesh(new THREE.BoxGeometry(22, 3.6, 1.2), darkDirtMat);
   tunnelBack.position.set(0, 1.8, -2.8);
   scene.add(tunnelFloor, tunnelBack);
+  scene.userData.propAnchors = [{ pos: [0, 2.4, -0.6], facing: [0, 1], size: 4.6 }];
 
   // Timber tunnel support posts & warm glowing underground oil lanterns
   const timberMat = new THREE.MeshStandardMaterial({ color: '#784824', roughness: 0.85 });

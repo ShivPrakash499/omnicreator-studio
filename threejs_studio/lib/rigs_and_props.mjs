@@ -1082,7 +1082,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
     }
   }
 
-  return {
+  const rigOut = {
     root,
     bodyGroup,
     torso,
@@ -1100,11 +1100,24 @@ export function createRobloxCharacter(THREE, opts = {}) {
     baseRotY: 0,
     lookAtTarget: null,
   };
+  // Tag for auto-coverage cinematography (camera finds real head positions & facing)
+  root.userData.isCharacter = true;
+  root.userData.rig = rigOut;
+  contactShadow.userData.noBlock = true;
+  return rigOut;
+}
+
+// Damped spring snap (keys reached in ~1.2 frames, ~15% overshoot, settles ~8 frames) — viral Roblox acting feel
+function springSnapPose(dtSec) {
+  if (dtSec <= 0) return 0;
+  return 1 - Math.exp(-18 * dtSec) * Math.cos(30 * dtSec);
 }
 
 export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOffset = 0, progressU = 0) {
   const s = t + phaseOffset;
   const u = Math.max(0, Math.min(1, progressU));
+  const sceneDur = u > 0.001 ? t / u : 8.0;
+  const reactDt = t - 0.36 * sceneDur;
   if (rig.flameLight) {
     rig.flameLight.intensity = 3.2 + Math.sin(t * 14 + phaseOffset) * 0.7;
   }
@@ -1159,7 +1172,7 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     const inDespair = action === 'sit_despair' || u >= 0.36;
     if (inDespair) {
       // Shocked & grieving: hands raised OUTWARD beside temples/cheeks so tearful shocked FACE stays 100% visible!
-      const rise = action === 'sit_despair' ? 1.0 : Math.min(1.0, (u - 0.36) / 0.14);
+      const rise = action === 'sit_despair' ? 1.0 : springSnapPose(reactDt);
       if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.12 * rise;
       rig.leftArmPivot.rotation.x = -0.60 - 1.35 * rise;
       rig.rightArmPivot.rotation.x = -0.60 - 1.35 * rise;
@@ -1176,7 +1189,7 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     }
   } else if (action === 'despair_head_in_hands' || action === 'crowd_despair') {
     // Standing devastation: hands raised beside head/cheeks (leaving shocked/tearful face visible!), shaking head in grief!
-    const react = action === 'despair_head_in_hands' ? 1.0 : Math.min(1.0, Math.max(0.35, (u - 0.10) / 0.2));
+    const react = action === 'despair_head_in_hands' ? 1.0 : Math.max(0.35, springSnapPose(t - 0.10 * sceneDur));
     if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.10 * react;
     rig.leftArmPivot.rotation.x = -1.95 * react - 0.3 * (1 - react);
     rig.rightArmPivot.rotation.x = -1.95 * react - 0.3 * (1 - react);
@@ -1324,11 +1337,13 @@ export function applyLightingAndScenicBackdrop(THREE, scene, spec, backdropTex) 
 
   // Dynamic Scene Lighting + Fog matching the script's time-of-day!
   if (mood === 'daylight_clear') {
-    scene.fog = new THREE.FogExp2('#c8dff2', backdropTex ? 0.005 : 0.011);
-    scene.add(new THREE.HemisphereLight('#d6eeff', '#9c8f73', 1.45));
-    const sun = new THREE.DirectionalLight('#fff5db', 2.4);
-    sun.position.set(16, 28, 14);
+    // Viral Roblox day look: warm sun 52deg front-left, blue-violet ambient shadows, pale-blue haze
+    scene.fog = new THREE.Fog('#cfe6f4', backdropTex ? 40 : 30, backdropTex ? 170 : 140);
+    scene.add(new THREE.HemisphereLight('#dfe7ff', '#a7aef0', 1.55));
+    const sun = new THREE.DirectionalLight('#fff1dc', 2.75);
+    sun.position.set(-12, 25.6, 14);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.radius = 3;
     sun.shadow.camera.left = -22; sun.shadow.camera.right = 22;
     sun.shadow.camera.top = 22; sun.shadow.camera.bottom = -22;
     scene.add(sun);
@@ -1340,10 +1355,10 @@ export function applyLightingAndScenicBackdrop(THREE, scene, spec, backdropTex) 
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
     scene.add(sun);
   } else if (mood === 'golden_sunset') {
-    scene.fog = new THREE.FogExp2('#c97a4b', backdropTex ? 0.005 : 0.012);
-    scene.add(new THREE.HemisphereLight('#ffd4a3', '#42303c', 1.25));
-    const sun = new THREE.DirectionalLight('#ffae52', 2.45);
-    sun.position.set(-18, 15, 10);
+    scene.fog = new THREE.FogExp2('#d9926a', backdropTex ? 0.005 : 0.011);
+    scene.add(new THREE.HemisphereLight('#ffd4a3', '#6b5a8e', 1.3));
+    const sun = new THREE.DirectionalLight('#ffb070', 2.6);
+    sun.position.set(-20, 6.5, 14); // ~14deg dusk elevation
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
     scene.add(sun);
   } else if (mood === 'indoor_bright') {
@@ -1837,6 +1852,7 @@ export function buildVoxelExplainer3DScene(THREE, scene, spec, tex, backdropTex 
 
 export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', targetVec, shots = null) {
   const u = Math.max(0, Math.min(1, t / Math.max(1, duration)));
+  if (!updateCameraRig._tgt) updateCameraRig._tgt = targetVec.clone();
 
   // True Multi-Shot Hard-Cut Cinematography (2–3 dramatic shots per scene, zero repetitive spinning!)
   if (Array.isArray(shots) && shots.length > 0) {
@@ -1857,15 +1873,30 @@ export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', ta
     const ft = active.fromTarget || [0, 1.8, 0];
     const tt = active.toTarget || ft;
 
-    let cx = fp[0] + (tp[0] - fp[0]) * lu;
-    let cy = fp[1] + (tp[1] - fp[1]) * lu;
-    let cz = fp[2] + (tp[2] - fp[2]) * lu;
-    let tx = ft[0] + (tt[0] - ft[0]) * lu;
-    let ty = ft[1] + (tt[1] - ft[1]) * lu;
-    let tz = ft[2] + (tt[2] - ft[2]) * lu;
+    // 'viral' ease: shot opens at full speed, velocity x0.85 per frame (30fps), then constant 0.35%/frame drift
+    let e = lu;
+    let drift = 0;
+    const localT = Math.max(0, (u - s0) * Math.max(1, duration));
+    if (active.ease === 'viral') {
+      const fr = localT * 30.0;
+      e = 1 - Math.pow(0.85, fr);
+      drift = Math.min(0.22, 0.0035 * fr);
+    }
+    let tx = ft[0] + (tt[0] - ft[0]) * e;
+    let ty = ft[1] + (tt[1] - ft[1]) * e;
+    let tz = ft[2] + (tt[2] - ft[2]) * e;
+    let cx = fp[0] + (tp[0] - fp[0]) * e;
+    let cy = fp[1] + (tp[1] - fp[1]) * e;
+    let cz = fp[2] + (tp[2] - fp[2]) * e;
+    if (drift > 0) {
+      cx = tx + (cx - tx) * (1 - drift);
+      cy = ty + (cy - ty) * (1 - drift);
+      cz = tz + (cz - tz) * (1 - drift);
+    }
 
     if (active.shake && Number(active.shake) > 0) {
-      const shAmp = Number(active.shake);
+      let shAmp = Number(active.shake);
+      if (active.shakeDecay) shAmp *= Math.exp(-localT / Number(active.shakeDecay));
       cx += Math.sin(t * 37.0) * shAmp;
       cy += Math.cos(t * 43.0) * shAmp * 0.8;
     }
@@ -1875,7 +1906,8 @@ export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', ta
     }
     camera.position.set(cx, cy, cz);
     camera.lookAt(tx, ty, tz);
-    return;
+    updateCameraRig._tgt.set(tx, ty, tz);
+    return updateCameraRig._tgt;
   }
 
   const tgt = targetVec;
@@ -1896,4 +1928,6 @@ export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', ta
     camera.position.set(Math.sin(ang) * rad, 2.9 + Math.sin(u * Math.PI) * 0.3, Math.cos(ang) * rad);
   }
   camera.lookAt(tgt);
+  updateCameraRig._tgt.copy(tgt);
+  return updateCameraRig._tgt;
 }
