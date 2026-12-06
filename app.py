@@ -1615,6 +1615,14 @@ def _render_zero_cost_visual_builder(
                 value=False,
                 key=f"{key_prefix}cnb_regen_{pid}",
             )
+            _av_refs_cnb = cfg.likeness_reference_paths
+            cnb_use_avatar = st.checkbox(
+                "🧍 Use My Avatar / Photo in Generated Scene Images",
+                value=False,
+                disabled=not bool(_av_refs_cnb),
+                help="Passes your studio photo as the recurring character likeness reference to Nano Banana Pro.",
+                key=f"{key_prefix}cnb_use_avatar_{pid}",
+            )
             est_cnb_usd = round(max(0, len(a2.scenes) if cnb_regen else missing_cnt) * 0.04, 2)
             est_cnb_inr = int(round(est_cnb_usd * 85.5))
             if st.button(
@@ -1624,6 +1632,11 @@ def _render_zero_cost_visual_builder(
                 disabled=is_zc_running or (not cnb_regen and missing_cnt == 0 and not cfg.has_valid_gemini_key),
                 key=f"{key_prefix}btn_cloud_nb_anim_{pid}",
             ):
+                _lead_p_cnb = (
+                    str(_av_refs_cnb[0])
+                    if (cnb_use_avatar and _av_refs_cnb)
+                    else (_get_active_series_context(a1) or {}).get("lead_portrait_path")
+                )
                 launched_cnb = worker.submit_task(
                     task_key=zc_task_key,
                     project_id=pid,
@@ -1637,7 +1650,7 @@ def _render_zero_cost_visual_builder(
                         "cinema_preset": cinema_preset,
                         "regenerate_existing": bool(cnb_regen),
                         "cost_limit_usd": float(worker.get_daily_cost_limit_usd()),
-                        "series_lead_portrait_path": (_get_active_series_context() or {}).get("lead_portrait_path"),
+                        "series_lead_portrait_path": _lead_p_cnb,
                         "nano_banana_tier": cnb_tier,
                         "attach_to_custom_assets": True,
                         "config": cfg,
@@ -2499,6 +2512,46 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
     saved_pic_p = Path(prof["profile_pic_path"]) if prof.get("profile_pic_path") else (brand_dir / "profile_pic.png")
     saved_ban_p = Path(prof["banner_path"]) if prof.get("banner_path") else (brand_dir / "banner_2560x1440.png")
 
+    # Creator Avatar / Likeness control bar (applies to Full Brand Kit, Profile Pic & Banner)
+    studio_av_refs = cfg.likeness_reference_paths
+    with st.container(border=True):
+        av_bar1, av_bar2, av_bar3 = st.columns([1.45, 1.05, 0.55])
+        with av_bar1:
+            use_ch_avatar = st.checkbox(
+                "🧍 Use My Avatar / Photo in Generated Profile Pic & Banner",
+                value=False,
+                disabled=not bool(studio_av_refs),
+                help="Feeds your studio photo into Nano Banana Pro (`gemini-3-pro-image`) so generated channel art preserves your real likeness.",
+                key=f"ch_use_avatar_{sel_cid}",
+            )
+            if not studio_av_refs:
+                st.caption("Upload a studio photo below to enable creator avatar likeness.")
+        with av_bar2:
+            av_style_ch = st.selectbox(
+                "Avatar Render Style:",
+                options=["photoreal", "3d_stylized"],
+                index=0,
+                format_func=lambda v: "📸 Photoreal Studio Portrait" if v == "photoreal" else "🧊 3D Stylized Character Avatar",
+                disabled=not use_ch_avatar,
+                label_visibility="collapsed",
+                key=f"ch_avatar_style_{sel_cid}",
+            )
+        with av_bar3:
+            if studio_av_refs:
+                st.image(str(studio_av_refs[0]), width=58)
+        with st.expander("📷 Upload / Update My Avatar Photo (used across Profile Pic, Banner & Scene Images)", expanded=False):
+            up_av_ref = st.file_uploader(
+                "Upload Creator Reference Photo (.png / .jpg):",
+                type=["png", "jpg", "jpeg", "webp"],
+                key=f"ch_avatar_ref_up_{sel_cid}",
+            )
+            if up_av_ref is not None:
+                (cfg.likeness_dir / "image_13.png").write_bytes(up_av_ref.getvalue())
+                st.success("✅ Updated your creator avatar reference photo!")
+                st.rerun()
+
+    active_avatar_refs = studio_av_refs[:2] if (use_ch_avatar and studio_av_refs) else []
+
     sync_c1, sync_c2, sync_c3 = st.columns([1.4, 1.0, 1.0])
     with sync_c1:
         st.markdown(f"**Branding & SEO for {sel_title}** (`{sel_cid}`)")
@@ -2510,10 +2563,10 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             use_container_width=True,
             key=f"ch_brand_gen_all_{sel_cid}",
         ):
-            cur_n = prof.get("default_niche") or st.session_state.get(f"ch_niche_in_{sel_cid}", "")
-            cur_d = prof.get("description") or st.session_state.get(f"ch_desc_in_{sel_cid}", "")
-            cur_k = prof.get("keywords") or st.session_state.get(f"ch_kw_in_{sel_cid}", "")
-            cur_c = prof.get("country") or st.session_state.get(f"ch_ctry_in_{sel_cid}", "IN")
+            cur_n = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche", "")
+            cur_d = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description", "")
+            cur_k = st.session_state.get(f"ch_kw_in_{sel_cid}") or prof.get("keywords", "")
+            cur_c = st.session_state.get(f"ch_ctry_in_{sel_cid}") or prof.get("country", "IN")
             mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
             with st.spinner("Generating Niche, Bio, SEO Keywords, Avatar & Banner using Gemini 4 Carbon + Nano Banana Pro..."):
@@ -2526,15 +2579,17 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                     weekly_long_goal=int(prof.get("weekly_long_goal") or 1),
                     weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
                     section="all",
+                    include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
+                    avatar_style=av_style_ch,
                     config=cfg,
                 )
                 raw_pic, eng_pic = _call_ai_image_generation(
                     prompt=pack["profile_pic_prompt"],
-                    reference_paths=[],
+                    reference_paths=active_avatar_refs,
                     config=cfg,
                     nano_banana_tier="highest",
                     flow_mcp_url=mcp_u_ch,
-                    prefer_flow_local=mcp_ok_ch,
+                    prefer_flow_local=mcp_ok_ch and not bool(active_avatar_refs),
                     aspect_ratio="1:1",
                 )
                 if raw_pic:
@@ -2545,11 +2600,11 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                         _PILOps.fit(im_p.convert("RGB"), (800, 800), method=_PILPic.Resampling.LANCZOS).save(saved_pic_p, format="PNG")
                 raw_ban, eng_ban = _call_ai_image_generation(
                     prompt=pack["banner_prompt"],
-                    reference_paths=[],
+                    reference_paths=active_avatar_refs,
                     config=cfg,
                     nano_banana_tier="highest",
                     flow_mcp_url=mcp_u_ch,
-                    prefer_flow_local=mcp_ok_ch,
+                    prefer_flow_local=mcp_ok_ch and not bool(active_avatar_refs),
                     aspect_ratio="16:9",
                 )
                 if raw_ban:
@@ -2619,43 +2674,63 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             saved_pic_p.write_bytes(up_pic.getvalue())
             db.upsert_channel_profile(sel_cid, channel_title=sel_title, profile_pic_path=str(saved_pic_p))
             st.success("✅ Saved profile picture locally!")
-        if st.button(
-            "🍌 Generate 800×800 Profile Pic via Nano Banana (Highest Tier)",
-            use_container_width=True,
-            key=f"ch_pic_gen_nb_{sel_cid}",
-        ):
-            pic_niche = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
-            pic_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
-            mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
-            mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-            pack_pic = generate_channel_branding_copy(
-                sel_title,
-                niche=pic_niche,
-                current_description=pic_desc_hint,
-                section="profile_pic",
-                config=cfg,
-            )
-            with st.spinner("Generating 800×800 avatar with highest Nano Banana tier (`Pro → 2.1`)..."):
-                raw_p, eng_p = _call_ai_image_generation(
-                    prompt=pack_pic["profile_pic_prompt"],
-                    reference_paths=[],
+        pic_tweak = st.text_input(
+            "Profile Pic Creative Tweak (optional):",
+            placeholder="e.g., golden hourglass emblem + dark royal glow",
+            label_visibility="collapsed",
+            key=f"ch_pic_tweak_{sel_cid}",
+        )
+        pic_b1, pic_b2 = st.columns(2)
+        with pic_b1:
+            if st.button(
+                "🍌 Generate 800×800 Pic",
+                use_container_width=True,
+                key=f"ch_pic_gen_nb_{sel_cid}",
+            ):
+                pic_niche = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
+                pic_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
+                mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+                mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
+                pack_pic = generate_channel_branding_copy(
+                    sel_title,
+                    niche=pic_niche,
+                    current_description=pic_desc_hint,
+                    section="profile_pic",
+                    include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
+                    avatar_style=av_style_ch,
+                    custom_tweak=pic_tweak,
                     config=cfg,
-                    nano_banana_tier="highest",
-                    flow_mcp_url=mcp_u_ch,
-                    prefer_flow_local=mcp_ok_ch,
-                    aspect_ratio="1:1",
                 )
-            if raw_p:
-                from PIL import Image as _PILPic, ImageOps as _PILOps
-                import io as _io_pic
+                with st.spinner("Generating 800×800 avatar with highest Nano Banana tier (`Pro → 2.1`)..."):
+                    raw_p, eng_p = _call_ai_image_generation(
+                        prompt=pack_pic["profile_pic_prompt"],
+                        reference_paths=active_avatar_refs,
+                        config=cfg,
+                        nano_banana_tier="highest",
+                        flow_mcp_url=mcp_u_ch,
+                        prefer_flow_local=mcp_ok_ch and not bool(active_avatar_refs),
+                        aspect_ratio="1:1",
+                    )
+                if raw_p:
+                    from PIL import Image as _PILPic, ImageOps as _PILOps
+                    import io as _io_pic
 
-                with _PILPic.open(_io_pic.BytesIO(raw_p)) as im_p:
-                    _PILOps.fit(im_p.convert("RGB"), (800, 800), method=_PILPic.Resampling.LANCZOS).save(saved_pic_p, format="PNG")
+                    with _PILPic.open(_io_pic.BytesIO(raw_p)) as im_p:
+                        _PILOps.fit(im_p.convert("RGB"), (800, 800), method=_PILPic.Resampling.LANCZOS).save(saved_pic_p, format="PNG")
+                    db.upsert_channel_profile(sel_cid, channel_title=sel_title, profile_pic_path=str(saved_pic_p))
+                    st.toast(f"Generated 800×800 Profile Pic via {eng_p}!", icon="🪪")
+                    st.rerun()
+                else:
+                    st.warning("Could not reach Nano Banana AI image endpoint — upload an avatar above instead.")
+        with pic_b2:
+            if st.button(
+                "💾 Update Pic Locally",
+                use_container_width=True,
+                disabled=_safe_file_size(saved_pic_p) <= 512,
+                key=f"ch_pic_upd_{sel_cid}",
+            ):
                 db.upsert_channel_profile(sel_cid, channel_title=sel_title, profile_pic_path=str(saved_pic_p))
-                st.toast(f"Generated 800×800 Profile Pic via {eng_p}!", icon="🪪")
-                st.rerun()
-            else:
-                st.warning("Could not reach Nano Banana AI image endpoint — upload an avatar above instead.")
+                st.success("✅ Profile pic updated locally! Use the Studio link below to set it on YouTube (Google restricts API avatar pushes).")
         if _safe_file_size(saved_pic_p) > 512:
             st.image(str(saved_pic_p), width=160)
             st.download_button(
@@ -2667,7 +2742,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             )
         st.caption(
             f"[Upload Profile Pic in YouTube Studio ↗](https://studio.youtube.com/channel/{sel_cid}/editing/images) "
-            "(Google's API supports Banner & Bio pushes directly, while YouTube restricts avatar changes to Studio UI)."
+            "(Google's API supports Banner, Bio & Keywords pushes directly, while YouTube restricts avatar changes to Studio UI)."
         )
 
     with vis_c2:
@@ -2682,43 +2757,76 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             db.upsert_channel_profile(sel_cid, channel_title=sel_title, banner_path=str(saved_ban_p))
             st.success("✅ Saved channel banner locally!")
 
-        if st.button(
-            "🍌 Generate 16:9 Channel Banner via Nano Banana (Highest Tier)",
-            use_container_width=True,
-            key=f"ch_ban_gen_nb_{sel_cid}",
-        ):
-            ban_niche = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
-            ban_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
-            mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
-            mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-            pack_ban = generate_channel_branding_copy(
-                sel_title,
-                niche=ban_niche,
-                current_description=ban_desc_hint,
-                section="banner",
-                config=cfg,
-            )
-            with st.spinner("Generating 2560×1440 channel banner with highest Nano Banana tier..."):
-                raw_b, eng_b = _call_ai_image_generation(
-                    prompt=pack_ban["banner_prompt"],
-                    reference_paths=[],
+        ban_tweak = st.text_input(
+            "Banner Creative Tweak (optional):",
+            placeholder="e.g., epic ancient ruins & warm cinematic rim light",
+            label_visibility="collapsed",
+            key=f"ch_ban_tweak_{sel_cid}",
+        )
+        ban_b1, ban_b2 = st.columns(2)
+        with ban_b1:
+            if st.button(
+                "🍌 Generate 16:9 Banner",
+                use_container_width=True,
+                key=f"ch_ban_gen_nb_{sel_cid}",
+            ):
+                ban_niche = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
+                ban_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
+                mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+                mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
+                pack_ban = generate_channel_branding_copy(
+                    sel_title,
+                    niche=ban_niche,
+                    current_description=ban_desc_hint,
+                    section="banner",
+                    include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
+                    avatar_style=av_style_ch,
+                    custom_tweak=ban_tweak,
                     config=cfg,
-                    nano_banana_tier="highest",
-                    flow_mcp_url=mcp_u_ch,
-                    prefer_flow_local=mcp_ok_ch,
-                    aspect_ratio="16:9",
                 )
-            if raw_b:
-                from PIL import Image as _PILBan, ImageOps as _PILBanOps
-                import io as _io_ban
+                with st.spinner("Generating 2560×1440 channel banner with highest Nano Banana tier..."):
+                    raw_b, eng_b = _call_ai_image_generation(
+                        prompt=pack_ban["banner_prompt"],
+                        reference_paths=active_avatar_refs,
+                        config=cfg,
+                        nano_banana_tier="highest",
+                        flow_mcp_url=mcp_u_ch,
+                        prefer_flow_local=mcp_ok_ch and not bool(active_avatar_refs),
+                        aspect_ratio="16:9",
+                    )
+                if raw_b:
+                    from PIL import Image as _PILBan, ImageOps as _PILBanOps
+                    import io as _io_ban
 
-                with _PILBan.open(_io_ban.BytesIO(raw_b)) as im_b:
-                    _PILBanOps.fit(im_b.convert("RGB"), (2560, 1440), method=_PILBan.Resampling.LANCZOS).save(saved_ban_p, format="PNG")
+                    with _PILBan.open(_io_ban.BytesIO(raw_b)) as im_b:
+                        _PILBanOps.fit(im_b.convert("RGB"), (2560, 1440), method=_PILBan.Resampling.LANCZOS).save(saved_ban_p, format="PNG")
+                    db.upsert_channel_profile(sel_cid, channel_title=sel_title, banner_path=str(saved_ban_p))
+                    st.toast(f"Generated 2560×1440 Channel Banner via {eng_b}!", icon="🖼️")
+                    st.rerun()
+                else:
+                    st.warning("Could not reach Nano Banana AI image endpoint — upload a banner image above instead.")
+        with ban_b2:
+            if st.button(
+                "🚀 Update Banner on YouTube" if auth_ok else "💾 Update Banner Locally",
+                use_container_width=True,
+                disabled=_safe_file_size(saved_ban_p) <= 512,
+                key=f"ch_ban_upd_yt_{sel_cid}",
+            ):
                 db.upsert_channel_profile(sel_cid, channel_title=sel_title, banner_path=str(saved_ban_p))
-                st.toast(f"Generated 2560×1440 Channel Banner via {eng_b}!", icon="🖼️")
-                st.rerun()
-            else:
-                st.warning("Could not reach Nano Banana AI image endpoint — upload a banner image above instead.")
+                if auth_ok:
+                    with st.spinner("Uploading 2560×1440 Banner live to YouTube..."):
+                        ok_bn, msg_bn = update_youtube_channel_branding(
+                            cfg,
+                            db,
+                            channel_id=sel_cid,
+                            banner_image_path=saved_ban_p,
+                        )
+                    if ok_bn:
+                        st.success(f"✅ {msg_bn}")
+                    else:
+                        st.error(msg_bn)
+                else:
+                    st.success("✅ Saved banner locally! Connect YouTube to push live.")
 
         if _safe_file_size(saved_ban_p) > 512:
             st.image(str(saved_ban_p), use_container_width=True)
@@ -2730,16 +2838,21 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 key=f"ch_ban_dl_{sel_cid}",
             )
 
-    m_c1, m_c1_btn, m_c2, m_c3 = st.columns([1.25, 0.55, 0.65, 0.65])
+    m_c1, m_c2, m_c3 = st.columns([1.4, 0.7, 0.7])
     with m_c1:
         ed_niche_ch = st.selectbox("🎯 Default Channel Niche:", options=niche_opts, key=f"ch_niche_in_{sel_cid}")
-    with m_c1_btn:
-        st.markdown("<div style='height: 27px;'></div>", unsafe_allow_html=True)
-        if st.button("✨ Auto-Detect Niche", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
+    with m_c2:
+        ed_country_ch = st.text_input("🌍 Country Code:", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
+    with m_c3:
+        ed_wlong_ch = st.number_input("Weekly Long Goal:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
+
+    meta_b1, meta_b2 = st.columns(2)
+    with meta_b1:
+        if st.button("✨ Auto-Detect Niche (Gemini 4 Carbon)", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
             pack_n = generate_channel_branding_copy(
                 sel_title,
-                current_description=prof.get("description", ""),
-                current_keywords=prof.get("keywords", ""),
+                current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
+                current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
                 section="niche",
                 config=cfg,
             )
@@ -2747,22 +2860,40 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.session_state[pending_key] = {f"ch_niche_in_{sel_cid}": pack_n["recommended_niche"]}
             st.toast(f"Detected Niche: {pack_n['recommended_niche']} ({pack_n.get('model_used', 'ai')})", icon="🎯")
             st.rerun()
-    with m_c2:
-        ed_country_ch = st.text_input("🌍 Country Code:", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
-    with m_c3:
-        ed_wlong_ch = st.number_input("Weekly Long Goal:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
+    with meta_b2:
+        if st.button(
+            "🚀 Update Niche & Country" if auth_ok else "💾 Update Niche & Country",
+            use_container_width=True,
+            key=f"ch_meta_upd_{sel_cid}",
+        ):
+            db.upsert_channel_profile(
+                sel_cid,
+                channel_title=sel_title,
+                default_niche=ed_niche_ch,
+                country=ed_country_ch,
+                weekly_long_goal=int(ed_wlong_ch),
+            )
+            if auth_ok:
+                with st.spinner("Updating Channel Country on YouTube..."):
+                    ok_mc, msg_mc = update_youtube_channel_branding(cfg, db, channel_id=sel_cid, country=ed_country_ch)
+                if ok_mc:
+                    st.success(f"✅ Niche/Goal saved locally + {msg_mc}")
+                else:
+                    st.warning(f"Saved locally (YouTube sync note: {msg_mc})")
+            else:
+                st.success("✅ Updated Default Niche, Country & Weekly Goal locally!")
 
-    desc_hdr_c1, desc_hdr_c2 = st.columns([1.7, 1.0])
+    desc_hdr_c1, desc_hdr_c2, desc_hdr_c3 = st.columns([1.2, 0.9, 0.9])
     with desc_hdr_c1:
         st.markdown("**📝 Channel Description (About / Bio):**")
     with desc_hdr_c2:
-        if st.button("✨ Generate Bio (Gemini 4 Carbon)", use_container_width=True, key=f"ch_desc_gen_{sel_cid}"):
+        if st.button("✨ Generate Bio", use_container_width=True, key=f"ch_desc_gen_{sel_cid}"):
             with st.spinner("Writing high-converting About/Bio with Gemini 4 Carbon..."):
                 pack_d = generate_channel_branding_copy(
                     sel_title,
                     niche=ed_niche_ch,
-                    current_description=prof.get("description", ""),
-                    current_keywords=prof.get("keywords", ""),
+                    current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
+                    current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
                     country=ed_country_ch,
                     weekly_long_goal=int(ed_wlong_ch),
                     weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
@@ -2780,6 +2911,23 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.session_state[pending_key] = {f"ch_desc_in_{sel_cid}": pack_d["description"]}
             st.toast(f"Generated Bio via {pack_d.get('model_used', 'gemini-4-carbon')}!", icon="📝")
             st.rerun()
+    with desc_hdr_c3:
+        if st.button(
+            "🚀 Update Bio on YouTube" if auth_ok else "💾 Update Bio",
+            use_container_width=True,
+            key=f"ch_desc_upd_yt_{sel_cid}",
+        ):
+            latest_desc = st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", ""))
+            db.upsert_channel_profile(sel_cid, channel_title=sel_title, description=latest_desc)
+            if auth_ok:
+                with st.spinner("Updating Channel Bio live on YouTube..."):
+                    ok_ds, msg_ds = update_youtube_channel_branding(cfg, db, channel_id=sel_cid, description=latest_desc)
+                if ok_ds:
+                    st.success(f"✅ {msg_ds}")
+                else:
+                    st.error(msg_ds)
+            else:
+                st.success("✅ Updated Channel Bio locally!")
 
     ed_desc_ch = st.text_area(
         "Channel Description (About / Bio):",
@@ -2789,17 +2937,17 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
         key=f"ch_desc_in_{sel_cid}",
     )
 
-    kw_hdr_c1, kw_hdr_c2 = st.columns([1.7, 1.0])
+    kw_hdr_c1, kw_hdr_c2, kw_hdr_c3 = st.columns([1.2, 0.9, 0.9])
     with kw_hdr_c1:
-        st.markdown("**🏷️ Channel Keywords / SEO Tags (space or comma separated):**")
+        st.markdown("**🏷️ Channel Keywords / SEO Tags:**")
     with kw_hdr_c2:
-        if st.button("✨ Generate SEO Keywords (Gemini 4 Carbon)", use_container_width=True, key=f"ch_kw_gen_{sel_cid}"):
+        if st.button("✨ Generate Keywords", use_container_width=True, key=f"ch_kw_gen_{sel_cid}"):
             with st.spinner("Generating searchable channel keywords with Gemini 4 Carbon..."):
                 pack_k = generate_channel_branding_copy(
                     sel_title,
                     niche=ed_niche_ch,
                     current_description=ed_desc_ch,
-                    current_keywords=prof.get("keywords", ""),
+                    current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
                     country=ed_country_ch,
                     weekly_long_goal=int(ed_wlong_ch),
                     weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
@@ -2817,6 +2965,23 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.session_state[pending_key] = {f"ch_kw_in_{sel_cid}": pack_k["keywords"]}
             st.toast(f"Generated SEO Keywords via {pack_k.get('model_used', 'gemini-4-carbon')}!", icon="🏷️")
             st.rerun()
+    with kw_hdr_c3:
+        if st.button(
+            "🚀 Update Keywords on YouTube" if auth_ok else "💾 Update Keywords",
+            use_container_width=True,
+            key=f"ch_kw_upd_yt_{sel_cid}",
+        ):
+            latest_kw = st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", ""))
+            db.upsert_channel_profile(sel_cid, channel_title=sel_title, keywords=latest_kw)
+            if auth_ok:
+                with st.spinner("Updating SEO Keywords live on YouTube..."):
+                    ok_kw, msg_kw = update_youtube_channel_branding(cfg, db, channel_id=sel_cid, keywords=latest_kw)
+                if ok_kw:
+                    st.success(f"✅ {msg_kw}")
+                else:
+                    st.error(msg_kw)
+            else:
+                st.success("✅ Updated SEO Keywords locally!")
 
     ed_kw_ch = st.text_input(
         "Channel Keywords / SEO Tags:",
@@ -2878,14 +3043,6 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
 def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
     """Per-Channel Monthly YouTube Strategy Calendar: weekly Long + 10 Shorts consistency tracker."""
     prof = db.get_channel_profile(sel_cid) or {}
-    niche_opts = list(SUPPORTED_NICHES)
-    cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
-    if cur_niche_val not in niche_opts:
-        cur_niche_val = niche_opts[0]
-    st.session_state.setdefault(f"ch_niche_in_{sel_cid}", cur_niche_val)
-    st.session_state.setdefault(f"ch_ctry_in_{sel_cid}", prof.get("country") or "IN")
-    st.session_state.setdefault(f"ch_desc_in_{sel_cid}", prof.get("description") or "")
-    st.session_state.setdefault(f"ch_kw_in_{sel_cid}", prof.get("keywords") or "")
     today_dt = datetime.date.today()
     month_choices = [
         (datetime.date(today_dt.year + (today_dt.month - 1 + m_off) // 12, ((today_dt.month - 1 + m_off) % 12) + 1, 1)).strftime("%Y-%m")

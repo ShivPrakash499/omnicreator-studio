@@ -222,13 +222,17 @@ def generate_channel_branding_copy(
     weekly_long_goal: int = 1,
     weekly_shorts_goal: int = 10,
     section: str = "all",
+    include_creator_avatar: bool = False,
+    avatar_style: str = "photoreal",
+    custom_tweak: str = "",
     config: Optional[OmniStudioConfig] = None,
 ) -> Dict[str, Any]:
     """
     Uses the highest frontier text models under the user's subscription
     (`gemini-4-carbon -> gemini-4-argon -> gemini-3.8-flash`) to generate high-CTR
     YouTube Channel Branding assets: Niche, Bio/Description, SEO Keywords, and
-    bespoke Nano Banana Pro prompts for 800x800 Profile Pic & 2560x1440 Banner.
+    bespoke Nano Banana Pro prompts for 800x800 Profile Pic & 2560x1440 Banner
+    (with optional creator avatar likeness & user refinements).
     """
     ctitle = (channel_title or "My YouTube Channel").strip()
     inferred_niche = (niche or "").strip()
@@ -241,6 +245,13 @@ def generate_channel_branding_copy(
     w_shorts = max(0, int(weekly_shorts_goal or 10))
     clean_slug = re.sub(r"[^a-zA-Z0-9\s]", " ", ctitle).strip() or ctitle
     niche_kw_part = re.sub(r"[^a-zA-Z0-9\s]", " ", inferred_niche).strip().lower()
+    tweak_clean = (custom_tweak or "").strip()
+    tweak_suffix = f" User creative direction: {tweak_clean}." if tweak_clean else ""
+    av_style_desc = (
+        "stylized 3D Pixar/Unreal character avatar preserving exact facial likeness from the reference photo(s)"
+        if (avatar_style or "").strip().lower() == "3d_stylized"
+        else "ultra-sharp photorealistic cinema portrait preserving the exact face, expression, and likeness of the creator in the reference photo(s)"
+    )
 
     fallback_desc = (
         f"Welcome to {ctitle} — your destination for high-clarity, visually immersive {inferred_niche} videos & 3D explainers!\n\n"
@@ -256,18 +267,31 @@ def generate_channel_branding_copy(
         else f'"{clean_slug}" "{niche_kw_part}" "{clean_slug} videos" "youtube shorts" '
         f'"3d explainer" "storytelling" "deep dive"'
     )
-    fallback_pic_prompt = (
-        f"Ultra-clean minimalist 1:1 circular-safe 3D emblem logo icon for YouTube channel '{ctitle}' "
-        f"in the '{inferred_niche}' niche. Dramatic studio rim lighting on deep obsidian backdrop, "
-        f"iconic sculptural 3D symbol centered inside circular safe area, vibrant emerald & gold accents, "
-        f"crystal-sharp octane render, zero small cluttered text."
-    )
-    fallback_ban_prompt = (
-        f"Widescreen 2560x1440 theatrical YouTube Channel Banner art for '{ctitle}' ({inferred_niche}). "
-        f"Bold atmospheric lighting along left and right edges, rich dramatic centerpiece framed inside the "
-        f"center horizontal TV/desktop/mobile safe zone, deep obsidian & vibrant cyan/gold gradient mood, "
-        f"no cameras, zero garbled text."
-    )
+    if include_creator_avatar:
+        fallback_pic_prompt = (
+            f"Create a 1:1 circular-safe 800x800 YouTube channel profile avatar featuring a {av_style_desc}, "
+            f"centered inside the circular crop as the charismatic host of '{ctitle}' ({inferred_niche}). "
+            f"Dramatic studio rim lighting matching the '{inferred_niche}' theme, deep obsidian backdrop with subtle glowing thematic accents, "
+            f"zero cluttered small text.{tweak_suffix}"
+        )
+        fallback_ban_prompt = (
+            f"Widescreen 2560x1440 theatrical YouTube Channel Banner for '{ctitle}' ({inferred_niche}) featuring a {av_style_desc} "
+            f"framed heroically on the right side of the center horizontal desktop/mobile safe zone, seamlessly color-matched "
+            f"to a dramatic glowing thematic scene on the left and atmospheric edges, zero cameras, zero garbled text.{tweak_suffix}"
+        )
+    else:
+        fallback_pic_prompt = (
+            f"Ultra-clean minimalist 1:1 circular-safe 3D emblem logo icon for YouTube channel '{ctitle}' "
+            f"in the '{inferred_niche}' niche. Dramatic studio rim lighting on deep obsidian backdrop, "
+            f"iconic sculptural 3D symbol centered inside circular safe area, vibrant emerald & gold accents, "
+            f"crystal-sharp octane render, zero small cluttered text.{tweak_suffix}"
+        )
+        fallback_ban_prompt = (
+            f"Widescreen 2560x1440 theatrical YouTube Channel Banner art for '{ctitle}' ({inferred_niche}). "
+            f"Bold atmospheric lighting along left and right edges, rich dramatic centerpiece framed inside the "
+            f"center horizontal TV/desktop/mobile safe zone, deep obsidian & vibrant cyan/gold gradient mood, "
+            f"no cameras, zero garbled text.{tweak_suffix}"
+        )
 
     out: Dict[str, Any] = {
         "recommended_niche": inferred_niche,
@@ -288,6 +312,12 @@ def generate_channel_branding_copy(
         resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
     ]
     niche_list_str = ", ".join(SUPPORTED_NICHES)
+    avatar_directive = (
+        f"- Creator Avatar Requirement: YES — BOTH `profile_pic_prompt` and `banner_prompt` MUST feature a {av_style_desc}.\n"
+        if include_creator_avatar
+        else "- Creator Avatar Requirement: No creator face; use bold iconic channel artwork/emblems.\n"
+    )
+    tweak_directive = f"- Custom Creative Tweak from Creator: {tweak_clean}\n" if tweak_clean else ""
     prompt = (
         f"You are an Elite YouTube Channel Strategist & Brand Art Director.\n"
         f"Generate cohesive, high-converting branding for this YouTube channel:\n"
@@ -296,12 +326,13 @@ def generate_channel_branding_copy(
         f"- Target Country: {country or 'IN'}\n"
         f"- Publishing Cadence: {w_long} Long-Form video(s)/week + {w_shorts} Shorts/week\n"
         f"- Existing Bio Hint: {current_description[:240] or '(none)'}\n"
-        f"- Existing Keywords Hint: {current_keywords[:200] or '(none)'}\n\n"
+        f"- Existing Keywords Hint: {current_keywords[:200] or '(none)'}\n"
+        f"{avatar_directive}{tweak_directive}\n"
         f"Return STRICT JSON ONLY (no markdown code fences) with these exact 5 keys:\n"
         f"1. \"recommended_niche\": MUST match ONE exact string from: [{niche_list_str}]\n"
         f"2. \"description\": Engaging 3-paragraph YouTube About/Bio (<850 chars) clearly stating viewer benefit, topics covered, weekly upload schedule ({w_long} Long + {w_shorts} Shorts/week), and Subscribe CTA.\n"
         f"3. \"keywords\": YouTube channel SEO tags formatted with double-quoted multi-word phrases separated by spaces (strictly under 450 characters total).\n"
-        f"4. \"profile_pic_prompt\": Crisp 1:1 square icon/avatar visual prompt tailored to Nano Banana Pro (bold central 3D symbol/mascot fitting cleanly in a circle crop, zero tiny unreadable text).\n"
+        f"4. \"profile_pic_prompt\": Crisp 1:1 square icon/avatar visual prompt tailored to Nano Banana Pro (bold central composition fitting cleanly in a circle crop, zero tiny unreadable text).\n"
         f"5. \"banner_prompt\": Crisp 16:9 widescreen 2560x1440 channel banner background prompt for Nano Banana Pro (rich thematic atmosphere with center horizontal safe-zone composition, zero garbled text).\n"
     )
     try:
@@ -328,10 +359,10 @@ def generate_channel_branding_copy(
                     out["keywords"] = kw_v[:480]
                 pic_p = str(parsed.get("profile_pic_prompt") or "").strip()
                 if len(pic_p) >= 20:
-                    out["profile_pic_prompt"] = pic_p
+                    out["profile_pic_prompt"] = f"{pic_p}{tweak_suffix}" if (tweak_clean and tweak_clean.lower() not in pic_p.lower()) else pic_p
                 ban_p = str(parsed.get("banner_prompt") or "").strip()
                 if len(ban_p) >= 20:
-                    out["banner_prompt"] = ban_p
+                    out["banner_prompt"] = f"{ban_p}{tweak_suffix}" if (tweak_clean and tweak_clean.lower() not in ban_p.lower()) else ban_p
                 used_m = getattr(inter, "model", None) or getattr(inter, "model_name", None) or model_chain[0]
                 out["model_used"] = str(used_m)
     except Exception as exc:

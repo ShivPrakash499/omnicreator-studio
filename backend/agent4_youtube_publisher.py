@@ -1633,14 +1633,17 @@ def update_youtube_channel_branding(
         ch_block = dict(branding.get("channel") or {})
         img_block = dict(branding.get("image") or {})
 
+        updated_parts: List[str] = []
         if description is not None:
             ch_block["description"] = description.strip()[:1000]
+            updated_parts.append("Channel Bio")
         if keywords is not None:
             ch_block["keywords"] = keywords.strip()[:500]
+            updated_parts.append("SEO Keywords")
         if country is not None and country.strip():
             ch_block["country"] = country.strip()[:8]
+            updated_parts.append("Country")
 
-        banner_note = ""
         if banner_image_path is not None and Path(banner_image_path).exists():
             bp = Path(banner_image_path)
             # Ensure banner meets YouTube minimum 2048x1152 dimensions (2560x1440 recommended)
@@ -1660,7 +1663,7 @@ def update_youtube_channel_branding(
             ext_url = (ban_res or {}).get("url", "")
             if ext_url:
                 img_block["bannerExternalUrl"] = ext_url
-                banner_note = " + Banner uploaded"
+                updated_parts.append("Channel Banner")
 
         branding["channel"] = ch_block
         if img_block:
@@ -1670,6 +1673,7 @@ def update_youtube_channel_branding(
             part="brandingSettings",
             body={"id": resolved_cid, "brandingSettings": branding},
         ).execute()
-        return True, f"Updated description, keywords{banner_note} live on YouTube!"
+        summary_str = ", ".join(updated_parts) if updated_parts else "channel branding"
+        return True, f"Updated {summary_str} live on YouTube!"
     except Exception as exc:
         return False, f"YouTube branding update failed: {exc}"

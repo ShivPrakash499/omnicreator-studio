@@ -177,18 +177,25 @@ class AppUISmokeTests(unittest.TestCase):
             unlock_btns[0].click().run()
             self.assertEqual(len(at.exception), 0, f"Step 0 after unlock raised: {at.exception}")
 
-            # Verify all Channel Branding Generate buttons are present & test clicking them cleanly
-            expected_gen_keys = [
+            # Verify all Channel Branding Generate + Per-Section Update buttons & Avatar checkbox are present
+            expected_btn_keys = [
                 "ch_brand_gen_all_UC_TEST_UI_SMOKE",
                 "ch_pic_gen_nb_UC_TEST_UI_SMOKE",
+                "ch_pic_upd_UC_TEST_UI_SMOKE",
                 "ch_ban_gen_nb_UC_TEST_UI_SMOKE",
+                "ch_ban_upd_yt_UC_TEST_UI_SMOKE",
                 "ch_niche_gen_UC_TEST_UI_SMOKE",
+                "ch_meta_upd_UC_TEST_UI_SMOKE",
                 "ch_desc_gen_UC_TEST_UI_SMOKE",
+                "ch_desc_upd_yt_UC_TEST_UI_SMOKE",
                 "ch_kw_gen_UC_TEST_UI_SMOKE",
+                "ch_kw_upd_yt_UC_TEST_UI_SMOKE",
             ]
             btn_by_key = {b.key: b for b in at.button if b.key}
-            for gk in expected_gen_keys:
-                self.assertIn(gk, btn_by_key, f"Missing branding generate button: {gk}")
+            for gk in expected_btn_keys:
+                self.assertIn(gk, btn_by_key, f"Missing branding button: {gk}")
+            chk_keys = {c.key for c in at.checkbox if c.key}
+            self.assertIn("ch_use_avatar_UC_TEST_UI_SMOKE", chk_keys, "Missing Use My Avatar checkbox on Step 0")
 
             import io as _io_smoke
 
@@ -219,6 +226,17 @@ class AppUISmokeTests(unittest.TestCase):
                 self.assertEqual(prof_after.get("default_niche"), "Education")
                 self.assertTrue(Path(prof_after.get("profile_pic_path", "")).exists())
                 self.assertTrue(Path(prof_after.get("banner_path", "")).exists())
+
+                # Click per-section Update buttons cleanly (Bio, Keywords, Niche/Country, Banner)
+                for upd_k in (
+                    "ch_meta_upd_UC_TEST_UI_SMOKE",
+                    "ch_desc_upd_yt_UC_TEST_UI_SMOKE",
+                    "ch_kw_upd_yt_UC_TEST_UI_SMOKE",
+                    "ch_ban_upd_yt_UC_TEST_UI_SMOKE",
+                    "ch_pic_upd_UC_TEST_UI_SMOKE",
+                ):
+                    [b for b in at.button if b.key == upd_k][0].click().run()
+                    self.assertEqual(len(at.exception), 0, f"Per-section update {upd_k} raised: {at.exception}")
 
             # Save Channel Branding locally
             brand_save_btns = [b for b in at.button if b.key == "ch_brand_save_UC_TEST_UI_SMOKE"]
@@ -251,6 +269,9 @@ class AppUISmokeTests(unittest.TestCase):
                     0,
                     f"Step {step} raised exception: {[ (e.message, e.stack_trace) for e in at.exception ]}",
                 )
+                if step == 3:
+                    chk_s3 = {c.key for c in at.checkbox if c.key}
+                    self.assertIn("s3_cnb_use_avatar_proj_ui_smoke", chk_s3, "Missing Step 3 Use My Avatar checkbox")
 
             # Confirm Thumbnail Regenerator rendered cleanly on Step 4
             regen_btns = [b for b in at.button if (b.key or "").endswith("btn_regen_th_box_proj_ui_smoke")]

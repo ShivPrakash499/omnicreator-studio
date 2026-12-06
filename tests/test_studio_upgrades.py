@@ -184,10 +184,24 @@ class StudioUpgradesTests(unittest.TestCase):
             models_arg = mock_call.call_args.kwargs.get("models") or []
             self.assertEqual(models_arg[0], "gemini-4-carbon")
 
-    def test_call_ai_image_generation_supports_aspect_ratio_1x1(self) -> None:
-        from unittest.mock import patch
+        # 3. Creator Avatar Likeness + Custom Tweak support
+        av_pack = generate_channel_branding_copy(
+            "Historic",
+            niche="History & Geopolitics",
+            include_creator_avatar=True,
+            avatar_style="3d_stylized",
+            custom_tweak="golden hourglass crown",
+            config=cfg_no_key,
+        )
+        self.assertIn("reference photo", av_pack["profile_pic_prompt"].lower())
+        self.assertIn("golden hourglass crown", av_pack["profile_pic_prompt"].lower())
+        self.assertIn("reference photo", av_pack["banner_prompt"].lower())
+        self.assertIn("golden hourglass crown", av_pack["banner_prompt"].lower())
 
-        cfg_no_key = OmniStudioConfig(gemini_api_key="")
+    def test_call_ai_image_generation_supports_aspect_ratio_1x1(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        cfg_no_key = MagicMock(has_valid_gemini_key=False, gemini_api_key="")
         with patch("render_engine.thumbnail_studio._try_flow_mcp_thumbnail", return_value=(b"fake_png", "flow(Nano Banana Pro)")) as mock_flow:
             raw, eng = _call_ai_image_generation(
                 prompt="Minimalist 1:1 logo emblem",
@@ -200,6 +214,35 @@ class StudioUpgradesTests(unittest.TestCase):
             self.assertEqual(raw, b"fake_png")
             self.assertIn("Nano Banana Pro", eng)
             self.assertEqual(mock_flow.call_args.kwargs.get("aspect_ratio"), "1:1")
+
+        # When creator reference photo is provided + cloud credentials exist, do NOT drop reference into Flow
+        ref_img = self.root / "creator_ref.png"
+        Image.new("RGB", (128, 128), (50, 90, 130)).save(ref_img, format="PNG")
+        cfg_with_key = MagicMock(has_valid_gemini_key=True, gemini_api_key="test-key")
+        fake_part = MagicMock()
+        fake_part.inline_data.data = b"vertex_avatar_png"
+        fake_cand = MagicMock()
+        fake_cand.content.parts = [fake_part]
+        fake_resp = MagicMock()
+        fake_resp.candidates = [fake_cand]
+        fake_client = MagicMock()
+        fake_client.models.generate_content.return_value = fake_resp
+        with (
+            patch("render_engine.thumbnail_studio._try_flow_mcp_thumbnail") as mock_flow_skip,
+            patch("render_engine.thumbnail_studio.get_genai_client", return_value=fake_client),
+            patch("render_engine.thumbnail_studio.get_vertex_adc_credentials", return_value=(MagicMock(), "proj-123")),
+        ):
+            raw2, eng2 = _call_ai_image_generation(
+                prompt="Creator avatar 1:1",
+                reference_paths=[ref_img],
+                config=cfg_with_key,
+                nano_banana_tier="highest",
+                prefer_flow_local=True,
+                aspect_ratio="1:1",
+            )
+            mock_flow_skip.assert_not_called()
+            self.assertEqual(raw2, b"vertex_avatar_png")
+            self.assertIn("gemini-3-pro-image", eng2)
 
 
 if __name__ == "__main__":
