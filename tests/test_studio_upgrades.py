@@ -336,6 +336,60 @@ class StudioUpgradesTests(unittest.TestCase):
                 samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float64) / 32768.0
             self.assertGreater(float(np.sqrt(np.mean(samples**2))), 0.01, f"{wp.name} appears silent")
 
+    def test_pure_english_language_lock_filters_hinglish_tags_prompts_and_db_sync(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import json as _json
+
+        from backend.agent1_seo_storyboard import (
+            _build_dynamic_baseline_storyboard,
+            _filter_tags_for_language,
+            run_agent1_seo_and_storyboard,
+        )
+        from backend.agent2_scene_scripter import _expand_deterministic_scenes
+
+        # 1. Tag filter strips Hindi/Hinglish autocomplete noise for pure English but preserves for Hinglish
+        mixed_tags = ["vietnam war", "vietnam war in hindi", "vietnam war hinglish", "cu chi tunnels", "tet offensive"]
+        en_tags = _filter_tags_for_language(mixed_tags, topic="Vietnam War", language_tone="English (Global Dynamic)")
+        self.assertEqual(en_tags, ["vietnam war", "cu chi tunnels", "tet offensive"])
+        hi_tags = _filter_tags_for_language(mixed_tags, topic="Vietnam War", language_tone="Hinglish (Spirited Indian Mentor)")
+        self.assertIn("vietnam war hinglish", hi_tags)
+
+        # 2. Agent 1 prompt injects strict pure-English lock and post-filters leaked Hinglish tags
+        baseline_en = _build_dynamic_baseline_storyboard(
+            "Vietnam War", "History & Geopolitics", "English (Global Dynamic)", 6.0, [], []
+        )
+        payload = baseline_en.model_dump()
+        payload["tags"] = ["vietnam war in hindi", "vietnam war hinglish"] + [f"vietnam history {i}" for i in range(1, 22)]
+        fake_inter = MagicMock()
+        fake_inter.output_text = _json.dumps(payload)
+        cfg_key = OmniStudioConfig(gemini_api_key="test-valid-key-placeholder")
+        with (
+            patch("backend.agent1_seo_storyboard.scan_youtube_top_videos", return_value=[]),
+            patch("backend.agent1_seo_storyboard.fetch_youtube_autocomplete_keywords", return_value=[]),
+            patch("backend.agent1_seo_storyboard.get_genai_client", return_value=MagicMock()),
+            patch("backend.agent1_seo_storyboard.call_interaction_with_fallback", return_value=fake_inter) as mock_call,
+        ):
+            a1_en = run_agent1_seo_and_storyboard(
+                "Vietnam War",
+                "History & Geopolitics",
+                "English (Global Dynamic)",
+                config=cfg_key,
+            )
+            prompt_sent = mock_call.call_args.kwargs.get("input", "")
+            self.assertIn("100% PURE GLOBAL ENGLISH ONLY", prompt_sent)
+            self.assertTrue(all("hindi" not in t.lower() and "hinglish" not in t.lower() for t in a1_en.tags))
+
+        # 3. Agent 2 deterministic expansion uses global narrator cues (NOT Indian creator tone) for English
+        a2_en = _expand_deterministic_scenes(baseline_en, desired_scene_count=8)
+        self.assertTrue(all("global documentary narrator" in s.ssml_voice_cues.lower() for s in a2_en.scenes))
+        self.assertTrue(all("indian creator" not in s.ssml_voice_cues.lower() for s in a2_en.scenes))
+
+        # 4. SQLite update_project_stage syncs projects.language_tone from Hinglish -> English
+        pid = self.db.create_project("Vietnam War", "History & Geopolitics", "Hinglish (Spirited Indian Mentor)", 6.0)
+        self.db.update_project_stage(pid, agent1_data=baseline_en.model_dump())
+        reloaded = self.db.get_project(pid)
+        self.assertEqual(reloaded["language_tone"], "English (Global Dynamic)")
+
 
 if __name__ == "__main__":
     unittest.main()

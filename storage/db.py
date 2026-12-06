@@ -521,6 +521,9 @@ class OmniDatabase:
         *,
         current_step: Optional[int] = None,
         status: Optional[str] = None,
+        niche: Optional[str] = None,
+        language_tone: Optional[str] = None,
+        target_minutes: Optional[float] = None,
         agent1_data: Optional[Dict[str, Any]] = None,
         agent2_data: Optional[Dict[str, Any]] = None,
         agent3_data: Optional[Dict[str, Any]] = None,
@@ -543,6 +546,24 @@ class OmniDatabase:
         if status is not None:
             fields.append("status = ?")
             values.append(status)
+
+        eff_niche = niche or (str(agent1_data.get("niche") or "").strip() if isinstance(agent1_data, dict) else "")
+        eff_lang = language_tone or (str(agent1_data.get("language_tone") or "").strip() if isinstance(agent1_data, dict) else "")
+        eff_mins = (
+            target_minutes
+            if target_minutes is not None
+            else (agent1_data.get("target_duration_minutes") if isinstance(agent1_data, dict) else None)
+        )
+        if eff_niche:
+            fields.append("niche = ?")
+            values.append(eff_niche)
+        if eff_lang:
+            fields.append("language_tone = ?")
+            values.append(eff_lang)
+        if eff_mins is not None:
+            fields.append("target_minutes = ?")
+            values.append(float(eff_mins))
+
         if agent1_data is not None:
             fields.append("agent1_json = ?")
             values.append(json.dumps(agent1_data, ensure_ascii=False))

@@ -121,9 +121,54 @@ def scan_youtube_top_videos(
         return []
 
 
-def fetch_youtube_autocomplete_keywords(topic: str, niche: str) -> List[str]:
+_NON_ENGLISH_TAG_MARKERS = (
+    "hindi",
+    "hinglish",
+    "urdu",
+    "bhojpuri",
+    "marathi",
+    "tamil",
+    "telugu",
+    "kannada",
+    "malayalam",
+    "gujarati",
+    "punjabi",
+    "bengali",
+    "bangla",
+)
+
+
+def _is_pure_english_language(language_tone: str) -> bool:
+    low = (language_tone or "").lower()
+    return ("english" in low) and ("hinglish" not in low) and ("hindi" not in low)
+
+
+def _filter_tags_for_language(tags: List[str], *, topic: str, language_tone: str) -> List[str]:
+    if not _is_pure_english_language(language_tone):
+        return tags
+    topic_low = (topic or "").lower()
+    cleaned: List[str] = []
+    for raw in tags:
+        tok = str(raw or "").strip()
+        if not tok:
+            continue
+        low = tok.lower()
+        if any((m in low and m not in topic_low) for m in _NON_ENGLISH_TAG_MARKERS):
+            continue
+        if low not in {c.lower() for c in cleaned}:
+            cleaned.append(tok)
+    return cleaned
+
+
+def fetch_youtube_autocomplete_keywords(
+    topic: str,
+    niche: str,
+    *,
+    language_tone: str = "",
+) -> List[str]:
     """Fetches real-time YouTube search suggestions for keyword & tag mining."""
     niche_root = niche.split("&")[0].strip()
+    pure_en = _is_pure_english_language(language_tone)
     seeds = [
         topic,
         f"{topic} explained",
@@ -133,9 +178,13 @@ def fetch_youtube_autocomplete_keywords(topic: str, niche: str) -> List[str]:
     ]
     suggestions: List[str] = []
     headers = {"User-Agent": "Mozilla/5.0"}
+    geo_q = "&gl=US" if pure_en else ""
     for q in seeds:
         try:
-            url = f"https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en&q={urllib.parse.quote_plus(q)}"
+            url = (
+                f"https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en{geo_q}"
+                f"&q={urllib.parse.quote_plus(q)}"
+            )
             resp = requests.get(url, headers=headers, timeout=3.5)
             if resp.status_code == 200:
                 data = resp.json()
@@ -146,7 +195,7 @@ def fetch_youtube_autocomplete_keywords(topic: str, niche: str) -> List[str]:
                             suggestions.append(tok)
         except Exception:
             continue
-    return suggestions
+    return _filter_tags_for_language(suggestions, topic=topic, language_tone=language_tone)
 
 
 def _build_dynamic_baseline_storyboard(
@@ -471,7 +520,7 @@ def run_agent1_seo_and_storyboard(
     """
     cfg = config or OmniStudioConfig()
     competitors = scan_youtube_top_videos(topic, niche, api_key=cfg.youtube_api_key, max_results=6)
-    autocomplete_kws = fetch_youtube_autocomplete_keywords(topic, niche)
+    autocomplete_kws = fetch_youtube_autocomplete_keywords(topic, niche, language_tone=language_tone)
     baseline = _build_dynamic_baseline_storyboard(
         topic,
         niche,
@@ -488,6 +537,37 @@ def run_agent1_seo_and_storyboard(
     try:
         client = get_genai_client(cfg.gemini_api_key)
         prof = get_niche_profile(niche)
+        pure_en = _is_pure_english_language(language_tone)
+        is_hinglish_req = "hinglish" in (language_tone or "").lower()
+        is_hindi_req = ("hindi" in (language_tone or "").lower()) and not is_hinglish_req
+        if pure_en:
+            strict_lang_directive = (
+                "CRITICAL STRICT LANGUAGE LOCK — 100% PURE GLOBAL ENGLISH ONLY:\n"
+                "- Write EVERY SINGLE FIELD (`title_options`, `selected_title`, `seo_description`, `tags`, "
+                "`thumbnail_hook_headline`, `thumbnail_badge_label`, `common_audience_questions`, `storyboard_beats`, "
+                "`hook_script_0_45s`, `climax_misconception_aha`, `outro_cta_script`, `short_hook_script`) "
+                "STRICTLY in crisp, natural International English.\n"
+                "- ABSOLUTELY ZERO Hindi, Hinglish, Romanized Hindi, or Urdu words anywhere (NEVER write "
+                "'kya', 'kyun', 'kaise', 'hai', 'mein', 'aur', 'aap', 'hinglish', 'in hindi', 'samajhne', etc.).\n"
+            )
+            thumb_lang_rule = "clean pure International English ONLY (ZERO Hindi or Hinglish words!)"
+        elif is_hinglish_req:
+            strict_lang_directive = (
+                "LANGUAGE STYLE: Conversational Roman-script Hinglish (natural Indian creator cadence mixing "
+                "Romanized Hindi sentences with crisp English concepts) for `seo_description`, `hook_script_0_45s`, "
+                "`climax_misconception_aha`, `outro_cta_script`, and `short_hook_script`.\n"
+            )
+            thumb_lang_rule = "punchy Roman English or Hinglish"
+        elif is_hindi_req:
+            strict_lang_directive = (
+                "LANGUAGE STYLE: Natural expressive Hindi in clean Devanagari script for `seo_description`, "
+                "`hook_script_0_45s`, `climax_misconception_aha`, `outro_cta_script`, and `short_hook_script`.\n"
+            )
+            thumb_lang_rule = "clean crisp Hindi Devanagari"
+        else:
+            strict_lang_directive = f"LANGUAGE STYLE: Strictly follow '{language_tone}' across all copy, scripts, and metadata.\n"
+            thumb_lang_rule = f"the exact script of {language_tone}"
+
         comp_summary = [
             {"title": c.title, "channel": c.channel_title, "views": c.view_count}
             for c in competitors[:6]
@@ -508,6 +588,7 @@ def run_agent1_seo_and_storyboard(
             f"Target Topic: {topic}\n"
             f"Niche: {niche}\n"
             f"Language & Tone: {language_tone}\n"
+            f"{strict_lang_directive}"
             f"Target Video Duration: {target_duration_minutes:.1f} minutes ({int(target_duration_minutes * 60)} seconds)\n"
             f"Niche Visual Aesthetic: {prof['visual_style']}\n"
             f"Top YouTube Videos Discovered via API: {json.dumps(comp_summary, ensure_ascii=False)}\n"
@@ -515,17 +596,17 @@ def run_agent1_seo_and_storyboard(
             f"{series_block}\n"
             f"INSTRUCTIONS:\n"
             f"1. Research current facts, high-retention hooks, and common viewer questions for '{topic}' using Google Search.\n"
-            f"2. Write 3 genuinely irresistible, SEO-rich high-CTR YouTube titles (< 70 chars each) and set `selected_title`.\n"
-            f"3. Provide at least 22 targeted search tags in `tags`.\n"
+            f"2. Write 3 genuinely irresistible, SEO-rich high-CTR YouTube titles (< 70 chars each) strictly in {language_tone} and set `selected_title`.\n"
+            f"3. Provide at least 22 targeted search tags in `tags` matching {language_tone} ONLY (and write `seo_description` strictly in {language_tone}).\n"
             f"4. Build 6 to 8 `storyboard_beats` totaling ~{int(target_duration_minutes * 60)}s:\n"
             f"   - Beat 1 MUST be `Visual_Hook_0_45s` (0:00-0:45 max, immediate mystery/application, zero intro monologue).\n"
             f"   - Include `Micro_Retention_Loop` beats every 60-90 seconds.\n"
             f"   - Include a `Climax_Aha` beat exposing the #1 misconception/mistake.\n"
             f"   - End with an `Outro_CTA` beat driving comments & subscriptions.\n"
             f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable real-world locations, physical subjects in motion, lighting atmosphere, and camera framing (e.g., rain-soaked twilight streets, glowing macro hardware, sweeping aerial landscapes). NEVER ask for flat charts, PowerPoint slides, summary cards, wireframe grids, or text panels.\n"
-            f"5. Write `hook_script_0_45s`, `climax_misconception_aha`, and `outro_cta_script` authentically in {language_tone}.\n"
+            f"5. Write `hook_script_0_45s`, `climax_misconception_aha`, and `outro_cta_script` strictly and authentically in {language_tone}.\n"
             f"6. Craft `bgm_style_reference` specifically matched to the exact culture, era, and emotional soul of '{topic}' for Google Lyria-002 instrumental scoring (e.g. expressive bansuri flute, warm tanpura drone, sitar/sarangi, subtle temple pakhawaj & sweeping Indian orchestral strings for Indian devotional/mythological stories; deep cello & brass for history; analog synth for AI; strictly instrumental, zero vocals/singing).\n"
-            f"7. Craft `thumbnail_hook_headline` (2-4 punchy words — use clean Roman English/Hinglish if language is English or Hinglish, or clean crisp Hindi Devanagari ONLY if language is Hindi), `thumbnail_badge_label` (1-2 crisp words in the same script), and "
+            f"7. Craft `thumbnail_hook_headline` (2-4 punchy words in {thumb_lang_rule}), `thumbnail_badge_label` (1-2 crisp words in {thumb_lang_rule}), and "
             f"`thumbnail_graphic_concept` (dramatic, photorealistic, high-contrast theatrical subject/scene symbolizing '{topic}' with glowing volumetric rim light — zero flat clipart or garbled text).\n"
             f"8. CRITICAL — CHARACTER IDENTITY LOCK (`character_bible` & `character_anchor_prompt`):\n"
             f"   - If '{topic}' features a recurring main human, historical figure, warrior, deity, or protagonist (e.g., Barbarik, Shri Krishna, Shivaji, Nikola Tesla, etc.), you MUST fill BOTH:\n"
@@ -576,9 +657,19 @@ def run_agent1_seo_and_storyboard(
                     parsed["character_bible"] = str(series_context["character_bible"])
                 if series_context.get("character_anchor_prompt"):
                     parsed["character_anchor_prompt"] = str(series_context["character_anchor_prompt"])
-            # Guarantee >= 20 tags
-            if len(parsed.get("tags", [])) < 20:
-                parsed["tags"] = list(dict.fromkeys(list(parsed.get("tags", [])) + baseline.tags))[:26]
+            # Guarantee >= 20 clean language-appropriate tags
+            raw_tags = _filter_tags_for_language(
+                list(parsed.get("tags") or []),
+                topic=topic,
+                language_tone=language_tone,
+            )
+            if len(raw_tags) < 20:
+                raw_tags = _filter_tags_for_language(
+                    list(dict.fromkeys(raw_tags + baseline.tags)),
+                    topic=topic,
+                    language_tone=language_tone,
+                )[:26]
+            parsed["tags"] = raw_tags[:26]
             validated = Agent1Output.model_validate(parsed)
             # Re-sync exact timestamps in seo_description from storyboard beats
             cursor = 0.0

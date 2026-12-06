@@ -13,6 +13,7 @@ from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 import storage.db as db_mod
+import worker as worker_mod
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output, SceneClipSpec, StoryboardBeat
 from storage.db import OmniDatabase
 
@@ -22,6 +23,7 @@ class AppUISmokeTests(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tmpdir.name)
         self.prev_singleton = db_mod._DB_SINGLETON
+        self.prev_worker = worker_mod._WORKER_SINGLETON
         self.prev_pin = os.environ.get("STUDIO_LOCK_PIN")
         self.prev_db_path = os.environ.get("OMNI_DB_PATH")
         self.prev_disable_gcs = os.environ.get("OMNI_DISABLE_CLOUD_SYNC")
@@ -31,6 +33,7 @@ class AppUISmokeTests(unittest.TestCase):
         os.environ["OMNI_DISABLE_CLOUD_SYNC"] = "1"
         self.tmp_db = OmniDatabase(self.root / "ui_smoke.db")
         db_mod._DB_SINGLETON = self.tmp_db
+        worker_mod._WORKER_SINGLETON = None
 
         # Stamp on-disk mtimes for local modules so app._reload_stale_local_modules() skips reloading patched modules
         for mname in (
@@ -59,6 +62,7 @@ class AppUISmokeTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         db_mod._DB_SINGLETON = self.prev_singleton
+        worker_mod._WORKER_SINGLETON = self.prev_worker
         for env_k, prev_v in (
             ("STUDIO_LOCK_PIN", self.prev_pin),
             ("OMNI_DB_PATH", self.prev_db_path),
@@ -276,6 +280,93 @@ class AppUISmokeTests(unittest.TestCase):
             # Confirm Thumbnail Regenerator rendered cleanly on Step 4
             regen_btns = [b for b in at.button if (b.key or "").endswith("btn_regen_th_box_proj_ui_smoke")]
             self.assertTrue(regen_btns, "Thumbnail Regenerator button missing on Step 4")
+
+    def test_step1_language_switch_hinglish_to_english_refreshes_all_fields(self) -> None:
+        mock_ch = [{"channel_id": "UC_TEST_UI_LANG", "channel_title": "Historic Channel", "source": "mock"}]
+        a1_hi, _, _ = self._build_sample_outputs()
+        a1_hi["topic"] = "Vietnam War"
+        a1_hi["niche"] = "History & Geopolitics"
+        a1_hi["language_tone"] = "Hinglish (Spirited Indian Mentor)"
+        a1_hi["seo_description"] = "Vietnam War Explained in Hinglish! Kya aap jaante hain America kyun haara?"
+        a1_hi["tags"] = ["vietnam war", "vietnam war in hindi", "vietnam war hinglish"] + [f"tag{i}" for i in range(1, 20)]
+        a1_hi["thumbnail_hook_headline"] = "AMERICA KYUN HAARA?"
+
+        a1_en = dict(a1_hi)
+        a1_en["language_tone"] = "English (Global Dynamic)"
+        a1_en["title_options"] = [
+            "Why a Superpower Lost to a 250-Mile Underground City",
+            "The Vietnam War Secret That Changed Modern Strategy",
+            "How Vietnam Outlasted the World's Strongest Military",
+        ]
+        a1_en["selected_title"] = a1_en["title_options"][0]
+        a1_en["seo_description"] = "Pure English documentary breakdown of the Cu Chi tunnels and the Vietnam War."
+        a1_en["tags"] = ["vietnam war", "vietnam war documentary", "cu chi tunnels"] + [f"history_{i}" for i in range(1, 20)]
+        a1_en["thumbnail_hook_headline"] = "250 MILES UNDERGROUND"
+        a1_en["hook_script_0_45s"] = "In 1966, the US Army built a fortress directly above a 250-mile underground city."
+        a1_en_model = Agent1Output.model_validate(a1_en)
+
+        self.tmp_db.create_project(
+            topic="Vietnam War",
+            niche="History & Geopolitics",
+            language_tone="Hinglish (Spirited Indian Mentor)",
+            target_minutes=6.0,
+            project_id="proj_lang_switch",
+        )
+        self.tmp_db.update_project_stage("proj_lang_switch", current_step=1, agent1_data=a1_hi)
+
+        with (
+            patch("storage.db.get_db", return_value=self.tmp_db),
+            patch("backend.agent4_youtube_publisher.list_connected_youtube_channels", return_value=mock_ch),
+            patch("backend.agent4_youtube_publisher.list_user_youtube_playlists", return_value=[]),
+            patch("backend.agent4_youtube_publisher.get_valid_youtube_credentials", return_value=(None, "mock offline")),
+            patch("backend.agent1_seo_storyboard.run_agent1_seo_and_storyboard", return_value=a1_en_model),
+        ):
+            app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+            at = AppTest.from_file(app_path, default_timeout=45)
+            at.run()
+            at.text_input(key="omni_pin_input").set_value("9999")
+            [b for b in at.button if "Unlock Studio" in (b.label or "")][0].click().run()
+
+            # Load Step 1 with the old Hinglish plan mounted in widgets first
+            at.session_state["omni_project_id"] = "proj_lang_switch"
+            at.session_state["omni_topic"] = "Vietnam War"
+            at.session_state["omni_niche"] = "History & Geopolitics"
+            at.session_state["omni_language"] = "Hinglish (Spirited Indian Mentor)"
+            at.session_state["agent1_output"] = a1_hi
+            at.session_state["omni_step"] = 1
+            at.run()
+            self.assertEqual(len(at.exception), 0, f"Step 1 Hinglish render failed: {at.exception}")
+
+            desc_before = [ta.value for ta in at.text_area if (ta.key or "").startswith("a1_desc_edit_")][0]
+            self.assertIn("Hinglish", desc_before)
+
+            # Switch Language & Voice Style to English (Global Dynamic) and regenerate plan
+            at.selectbox(key="input_lang_field").select("English (Global Dynamic)").run()
+            self.assertEqual(len(at.exception), 0)
+            self.assertTrue(
+                any("Language is now set to" in (w.value or "") for w in at.warning),
+                "Expected language-mismatch warning before regenerating",
+            )
+
+            gen_btns = [b for b in at.button if "Create Video Plan, Titles & Storyboard" in (b.label or "")]
+            self.assertTrue(gen_btns, "Create Video Plan button not found")
+            gen_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Step 1 English regen raised: {at.exception}")
+
+            # Every single Step 1 widget MUST now show the fresh pure English text (zero stale Hinglish!)
+            desc_after = [ta.value for ta in at.text_area if (ta.key or "").startswith("a1_desc_edit_")][0]
+            tags_after = [ta.value for ta in at.text_area if (ta.key or "").startswith("a1_tags_edit_")][0]
+            hl_after = [ti.value for ti in at.text_input if (ti.key or "").startswith("a1_th_hl_")][0]
+            hook_after = [ta.value for ta in at.text_area if (ta.key or "").startswith("a1_hook_edit_")][0]
+            self.assertIn("Pure English documentary breakdown", desc_after)
+            self.assertNotIn("Hinglish", desc_after)
+            self.assertNotIn("hinglish", tags_after.lower())
+            self.assertEqual(hl_after, "250 MILES UNDERGROUND")
+            self.assertIn("250-mile underground city", hook_after)
+
+            # SQLite project row language_tone MUST also be updated to English (Global Dynamic)
+            saved_proj = self.tmp_db.get_project("proj_lang_switch")
+            self.assertEqual(saved_proj["language_tone"], "English (Global Dynamic)")
 
 
 if __name__ == "__main__":

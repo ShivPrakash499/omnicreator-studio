@@ -125,13 +125,18 @@ def _expand_deterministic_scenes(
 
             split_char = "।" if "।" in vo else "."
             vo_parts = [p.strip() for p in vo.split(split_char) if p.strip()]
+            tone_tag = (
+                "[Energetic, warm Indian creator tone]"
+                if (is_hinglish or is_hindi)
+                else "[Authoritative, engaging global documentary narrator tone]"
+            )
             if len(vo_parts) >= 2:
                 ssml_cues = (
-                    f"[Energetic, warm Indian creator tone] {vo_parts[0]}{split_char} "
+                    f"{tone_tag} {vo_parts[0]}{split_char} "
                     f"<break time=\"0.4s\"/> {f'{split_char} '.join(vo_parts[1:])}{split_char}"
                 )
             else:
-                ssml_cues = f"[Energetic, warm Indian creator tone] {vo}"
+                ssml_cues = f"{tone_tag} {vo}"
 
             choreo = CINEMATIC_SHOT_CHOREOGRAPHY[(scene_idx - 1) % len(CINEMATIC_SHOT_CHOREOGRAPHY)]
             cam = f"{choreo['shot_type']}: {choreo['camera_move']}. {choreo['lighting']}."
@@ -237,6 +242,19 @@ def run_agent2_scene_scripting(
             resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-carbon"),
         ]
 
+        lang_low = (agent1.language_tone or "").lower()
+        is_pure_en = ("english" in lang_low) and ("hinglish" not in lang_low) and ("hindi" not in lang_low)
+        vo_lang_rule = (
+            "STRICT PURE GLOBAL ENGLISH ONLY — 100% International English with ZERO Hindi, Hinglish, or Romanized Hindi words anywhere!"
+            if is_pure_en
+            else f"strictly in {agent1.language_tone}"
+        )
+        ssml_style_desc = (
+            "dynamic global documentary narrator emotion cues"
+            if is_pure_en
+            else "expressive Indian creator emotion cues"
+        )
+
         for b_start in range(0, len(baseline.scenes), batch_size):
             slice_scenes = baseline.scenes[b_start : b_start + batch_size]
             char_bible_block = (
@@ -286,8 +304,8 @@ def run_agent2_scene_scripting(
                 f"{prev_story_block}"
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
                 f"into breathtaking, filmable, high-retention cinema (8-12 seconds each):\n"
-                f"1. `voiceover_text`: Natural, punchy, non-repetitive narration strictly in {agent1.language_tone} (~18-26 spoken words per 10s scene so it aligns tightly with 8-12s cuts).\n"
-                f"2. `ssml_voice_cues`: Same narration enhanced with expressive Indian creator emotion cues and `<break time=\"0.4s\"/>` dramatic pauses before reveals.\n"
+                f"1. `voiceover_text`: Natural, punchy, non-repetitive narration ({vo_lang_rule}; ~18-26 spoken words per 10s scene so it aligns tightly with 8-12s cuts).\n"
+                f"2. `ssml_voice_cues`: Same narration enhanced with {ssml_style_desc} and `<break time=\"0.4s\"/>` dramatic pauses before reveals.\n"
                 f"3. `visual_prompt_veo_omni` (CRITICAL — STRICT ZERO-DEFECT CINEMA FORMULA FOR GEMINI OMNI 1.2 FLASH & VEO 3.1):\n"
                 f"   Every single scene prompt MUST be 55-95 words of PURE ASCII ENGLISH (NEVER mix Hindi/Devanagari or foreign words inside `visual_prompt_veo_omni`!) containing ALL FIVE layers:\n"
                 f"   (a) PURE FRAMING & PERSPECTIVE (strictly alternate consecutive scenes: Wide Aerial Establishing -> Low-Angle Forward Tracking -> Intimate Macro Close-Up -> Smooth Circular Orbital View -> High Bird's-Eye Overhead -> Graceful Slow-Motion Close-Up -> Foreground Parallax Reveal -> Horizon Pull-Back). NEVER write film hardware or rig names ('ARRI', 'Panavision', 'RED', 'Kodak', 'Steadicam', 'gimbal', 'dolly', 'crane', 'drone', 'tripod', 'Camera') — AI video models literally draw physical video cameras in the middle of the scene when you name them!\n"

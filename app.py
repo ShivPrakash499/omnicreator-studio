@@ -845,10 +845,22 @@ def _get_active_series_context(a1_obj: Optional[Agent1Output] = None) -> Optiona
 
 
 def _clear_step1_widget_keys() -> None:
-    """Clears cached Step 1 form widget state when switching/regenerating a project."""
+    """Clears cached Step 1 & Step 2 form widget state and bumps form revision nonces so browser inputs never show stale text."""
     for k in list(st.session_state.keys()):
+        if k in ("a1_form_rev", "a2_form_rev"):
+            continue
         if k.startswith(("a1_", "beat_", "sc_")):
             st.session_state.pop(k, None)
+    st.session_state["a1_form_rev"] = int(st.session_state.get("a1_form_rev", 0)) + 1
+    st.session_state["a2_form_rev"] = int(st.session_state.get("a2_form_rev", 0)) + 1
+
+
+def _bump_step2_widget_rev() -> None:
+    """Clears cached Step 2 scene inputs and bumps revision nonce so regenerated scenes render fresh voiceovers & prompts."""
+    for k in list(st.session_state.keys()):
+        if k != "a2_form_rev" and k.startswith("sc_"):
+            st.session_state.pop(k, None)
+    st.session_state["a2_form_rev"] = int(st.session_state.get("a2_form_rev", 0)) + 1
 
 
 def _reset_workspace() -> None:
@@ -858,6 +870,10 @@ def _reset_workspace() -> None:
         "omni_project_id",
         "omni_topic",
         "omni_episode_number",
+        "input_topic_field",
+        "input_niche_field",
+        "input_lang_field",
+        "input_dur_field",
         "agent1_output",
         "agent2_output",
         "agent3_output",
@@ -877,13 +893,16 @@ def _load_project_into_session(project_id: str) -> None:
     if not proj:
         return
     _clear_step1_widget_keys()
+    for k in ("input_topic_field", "input_niche_field", "input_lang_field", "input_dur_field"):
+        st.session_state.pop(k, None)
+    a1_saved = proj.get("agent1_data") if isinstance(proj.get("agent1_data"), dict) else {}
+    eff_niche = (a1_saved.get("niche") or proj.get("niche") or SUPPORTED_NICHES[0])
+    eff_lang = (a1_saved.get("language_tone") or proj.get("language_tone") or SUPPORTED_LANGUAGES[0])
     st.session_state["omni_project_id"] = proj["id"]
     st.session_state["omni_topic"] = proj["topic"]
-    st.session_state["omni_niche"] = proj["niche"] if proj["niche"] in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
-    st.session_state["omni_language"] = (
-        proj["language_tone"] if proj["language_tone"] in SUPPORTED_LANGUAGES else SUPPORTED_LANGUAGES[0]
-    )
-    st.session_state["omni_target_minutes"] = float(proj.get("target_minutes") or 6.0)
+    st.session_state["omni_niche"] = eff_niche if eff_niche in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    st.session_state["omni_language"] = eff_lang if eff_lang in SUPPORTED_LANGUAGES else SUPPORTED_LANGUAGES[0]
+    st.session_state["omni_target_minutes"] = float(a1_saved.get("target_duration_minutes") or proj.get("target_minutes") or 6.0)
     if proj.get("target_channel_id"):
         st.session_state["omni_channel_id"] = proj.get("target_channel_id") or ""
         st.session_state["omni_channel_title"] = proj.get("target_channel_title") or ""
@@ -3601,6 +3620,9 @@ elif step == 1:
                         pid,
                         current_step=1,
                         status="step1_ready",
+                        niche=niche_val,
+                        language_tone=lang_val,
+                        target_minutes=float(dur_val),
                         agent1_data=a1_obj.model_dump(),
                         target_channel_id=st.session_state.get("omni_channel_id", ""),
                         target_channel_title=st.session_state.get("omni_channel_title", ""),
@@ -3612,12 +3634,26 @@ elif step == 1:
                     st.session_state["agent2_output"] = None
                     st.session_state["agent3_output"] = None
                     st.session_state["agent4_output"] = None
+                    st.session_state["a1_just_generated_msg"] = (
+                        f"✅ Your titles, description & storyboard are ready in **{lang_val}** — customize anything below."
+                    )
                     plan_status.update(label="✅ Video plan & storyboard ready!", state="complete", expanded=False)
-                st.success("✅ Your titles, description & storyboard are ready below — customize anything you like.")
+                st.rerun()
+
+    just_gen_msg = st.session_state.pop("a1_just_generated_msg", None)
+    if just_gen_msg:
+        st.success(just_gen_msg)
 
     a1_data = st.session_state.get("agent1_output")
     if a1_data:
         a1 = Agent1Output.model_validate(a1_data)
+        a1_rev = int(st.session_state.get("a1_form_rev", 0))
+        cur_selected_lang_s1 = st.session_state.get("input_lang_field", st.session_state.get("omni_language", a1.language_tone))
+        if st.session_state.get("omni_creation_mode") != "series" and cur_selected_lang_s1 and cur_selected_lang_s1 != a1.language_tone:
+            st.warning(
+                f"⚠️ Language is now set to **{cur_selected_lang_s1}**, while the saved plan below was generated in **{a1.language_tone}**. "
+                f"Click **✨ Create Video Plan, Titles & Storyboard** above to regenerate the titles, description, tags & storyboard in **{cur_selected_lang_s1}**."
+            )
 
         with st.expander("📊 Audience Insights & Trending Inspiration", expanded=False):
             if a1.competitor_insights:
@@ -3633,37 +3669,39 @@ elif step == 1:
         with st.expander("📝 Video Title, Description & Thumbnail Concept", expanded=True):
             t_options = list(a1.title_options)
             default_idx = t_options.index(a1.selected_title) if a1.selected_title in t_options else 0
+            title_pick_k = f"a1_title_pick_{a1_rev}"
+            title_edit_k = f"a1_title_edit_{a1_rev}"
 
-            def _sync_selected_title_to_input() -> None:
-                st.session_state["a1_title_edit"] = st.session_state.get("a1_title_pick", t_options[default_idx])
+            def _sync_selected_title_to_input(pk: str = title_pick_k, ek: str = title_edit_k) -> None:
+                st.session_state[ek] = st.session_state.get(pk, t_options[default_idx])
 
             picked_title = st.radio(
                 "Pick Your Favorite Title:",
                 options=t_options,
                 index=default_idx,
-                key="a1_title_pick",
+                key=title_pick_k,
                 on_change=_sync_selected_title_to_input,
             )
-            if "a1_title_edit" not in st.session_state:
-                st.session_state["a1_title_edit"] = a1.selected_title or picked_title
-            edited_title = st.text_input("Refine Selected Title:", key="a1_title_edit")
-            edited_desc = st.text_area("YouTube Description:", value=a1.seo_description, height=160, key="a1_desc_edit")
-            edited_tags_str = st.text_area("Search Tags (comma-separated):", value=", ".join(a1.tags), height=82, key="a1_tags_edit")
+            if title_edit_k not in st.session_state:
+                st.session_state[title_edit_k] = a1.selected_title or picked_title
+            edited_title = st.text_input("Refine Selected Title:", key=title_edit_k)
+            edited_desc = st.text_area("YouTube Description:", value=a1.seo_description, height=160, key=f"a1_desc_edit_{a1_rev}")
+            edited_tags_str = st.text_area("Search Tags (comma-separated):", value=", ".join(a1.tags), height=82, key=f"a1_tags_edit_{a1_rev}")
 
             th_c1, th_c2 = st.columns(2)
             with th_c1:
-                edited_thumb_hl = st.text_input("Thumbnail Headline (2–4 punchy words):", value=a1.thumbnail_hook_headline, key="a1_th_hl")
+                edited_thumb_hl = st.text_input("Thumbnail Headline (2–4 punchy words):", value=a1.thumbnail_hook_headline, key=f"a1_th_hl_{a1_rev}")
             with th_c2:
-                edited_thumb_badge = st.text_input("Thumbnail Corner Badge:", value=a1.thumbnail_badge_label, key="a1_th_badge")
+                edited_thumb_badge = st.text_input("Thumbnail Corner Badge:", value=a1.thumbnail_badge_label, key=f"a1_th_badge_{a1_rev}")
             edited_thumb_concept = st.text_input(
                 "Thumbnail Visual Scene Idea:",
                 value=a1.thumbnail_graphic_concept,
-                key="a1_th_concept",
+                key=f"a1_th_concept_{a1_rev}",
             )
             edited_bgm_style = st.text_input(
                 "🎼 Background Music Mood:",
                 value=a1.bgm_style_reference,
-                key="a1_bgm_style",
+                key=f"a1_bgm_style_{a1_rev}",
             )
             edited_char_bible = st.text_area(
                 "🎭 Main Character Look Lock (Same Face Across Every Scene):",
@@ -3674,19 +3712,19 @@ elif step == 1:
                     "(e.g., Barbarik: young Indian warrior, early 20s, sharp jawline, red-saffron tilak, golden armor, saffron drape, 3 glowing arrows)."
                 ),
                 help="Locks one consistent face & costume across every AI scene and video clip. Leave empty if your video has no recurring main character.",
-                key="a1_char_bible",
+                key=f"a1_char_bible_{a1_rev}",
             )
 
         with st.expander("🎬 Storyboard & Key Moments", expanded=True):
-            edited_hook = st.text_area("⚡ Opening Hook (First 45 Seconds):", value=a1.hook_script_0_45s, height=90, key="a1_hook_edit")
-            edited_climax = st.text_area("💡 Big Reveal / Climax:", value=a1.climax_misconception_aha, height=85, key="a1_climax_edit")
-            edited_cta = st.text_area("📣 Closing Call-to-Action:", value=a1.outro_cta_script, height=80, key="a1_cta_edit")
+            edited_hook = st.text_area("⚡ Opening Hook (First 45 Seconds):", value=a1.hook_script_0_45s, height=90, key=f"a1_hook_edit_{a1_rev}")
+            edited_climax = st.text_area("💡 Big Reveal / Climax:", value=a1.climax_misconception_aha, height=85, key=f"a1_climax_edit_{a1_rev}")
+            edited_cta = st.text_area("📣 Closing Call-to-Action:", value=a1.outro_cta_script, height=80, key=f"a1_cta_edit_{a1_rev}")
             edited_next_cliff = (
                 st.text_area(
                     f"🎞️ Next Episode Cliffhanger Teaser (Flows into Ep {max(1, a1.episode_number) + 1:02d}):",
                     value=a1.next_episode_cliffhanger,
                     height=74,
-                    key="a1_next_cliff_edit",
+                    key=f"a1_next_cliff_edit_{a1_rev}",
                 )
                 if a1.series_id
                 else ""
@@ -3697,7 +3735,7 @@ elif step == 1:
                 height=78,
                 placeholder="Leave blank to auto-generate a punchy 10–20s curiosity/fear hook when building your Short.",
                 help="26–38 spoken words (~12–18 seconds) opening with a shocking question/fear and pointing viewers to the full video link in the description.",
-                key="a1_short_hook_edit",
+                key=f"a1_short_hook_edit_{a1_rev}",
             )
 
             st.markdown("**Chapter Breakdown (with Retention Hooks):**")
@@ -3717,7 +3755,7 @@ elif step == 1:
                         bt = st.text_input(
                             f"Chapter {b.beat_id} · {format_timestamp(b.start_sec)} · {phase_tag}:",
                             value=b.beat_title,
-                            key=f"beat_title_{b.beat_id}",
+                            key=f"beat_title_{b.beat_id}_{a1_rev}",
                         )
                     with bc2:
                         bd = st.number_input(
@@ -3726,13 +3764,13 @@ elif step == 1:
                             max_value=120.0,
                             value=float(b.duration_sec),
                             step=5.0,
-                            key=f"beat_dur_{b.beat_id}",
+                            key=f"beat_dur_{b.beat_id}_{a1_rev}",
                         )
-                    bs = st.text_area("Story Beat Summary:", value=b.narrative_summary, height=64, key=f"beat_sum_{b.beat_id}")
+                    bs = st.text_area("Story Beat Summary:", value=b.narrative_summary, height=64, key=f"beat_sum_{b.beat_id}_{a1_rev}")
                     br = st.text_input(
                         "🎯 Retention Hook (Keeps Viewers Watching):",
                         value=b.retention_device,
-                        key=f"beat_ret_{b.beat_id}",
+                        key=f"beat_ret_{b.beat_id}_{a1_rev}",
                         help="Curiosity loop, pattern interrupt, or mid-video hook injected by the scriptwriter at this chapter.",
                     )
                     b_dict = b.model_dump()
@@ -3756,6 +3794,9 @@ elif step == 1:
         proceed_s2 = st.button("Build Scene-by-Scene Script ➡️", type="primary", use_container_width=True)
         if proceed_s2:
             edited_a1_dict = a1.model_dump()
+            if st.session_state.get("omni_creation_mode") != "series" and cur_selected_lang_s1:
+                edited_a1_dict["language_tone"] = cur_selected_lang_s1
+                st.session_state["omni_language"] = cur_selected_lang_s1
             edited_a1_dict["selected_title"] = edited_title.strip() or a1.selected_title
             edited_a1_dict["seo_description"] = edited_desc.strip() or a1.seo_description
             edited_a1_dict["tags"] = [t.strip() for t in edited_tags_str.split(",") if t.strip()]
@@ -3796,6 +3837,7 @@ elif step == 1:
                 )
                 st.write("☁️ Saving scenes to your Cloud Studio workspace...")
                 st.session_state["agent2_output"] = a2_obj.model_dump()
+                _bump_step2_widget_rev()
                 st.session_state["omni_step"] = 2
                 st.session_state["scene_page"] = 1
                 pid = st.session_state["omni_project_id"]
@@ -3803,6 +3845,7 @@ elif step == 1:
                     pid,
                     current_step=2,
                     status="step2_ready",
+                    language_tone=committed_a1.language_tone,
                     agent1_data=committed_a1.model_dump(),
                     agent2_data=a2_obj.model_dump(),
                 )
@@ -3865,12 +3908,7 @@ elif step == 2:
                     )
                     st.session_state["agent2_output"] = boosted_a2.model_dump()
                     db.update_project_stage(pid, agent2_data=boosted_a2.model_dump())
-                    for s_i in range(1, len(boosted_a2.scenes) + 1):
-                        st.session_state.pop(f"sc_vprompt_{s_i}", None)
-                        st.session_state.pop(f"sc_sfx_{s_i}", None)
-                        st.session_state.pop(f"sc_mode_{s_i}", None)
-                        st.session_state.pop(f"sc_mg_{s_i}", None)
-                        st.session_state.pop(f"sc_char_{s_i}", None)
+                    _bump_step2_widget_rev()
                     up_st.update(label="✅ All scene visuals enhanced!", state="complete", expanded=False)
                 st.rerun()
 
@@ -3901,10 +3939,7 @@ elif step == 2:
                     )
                     st.session_state["agent2_output"] = fresh_a2.model_dump()
                     db.update_project_stage(pid, agent2_data=fresh_a2.model_dump())
-                    for s_i in range(1, len(fresh_a2.scenes) + 1):
-                        st.session_state.pop(f"sc_vprompt_{s_i}", None)
-                        st.session_state.pop(f"sc_mode_{s_i}", None)
-                        st.session_state.pop(f"sc_mg_{s_i}", None)
+                    _bump_step2_widget_rev()
                     rg_st.update(label="✅ Scenes regenerated!", state="complete", expanded=False)
                 st.rerun()
 
@@ -4466,6 +4501,7 @@ elif step == 2:
         start_idx = (int(current_page) - 1) * per_page
         end_idx = min(len(a2.scenes), start_idx + per_page)
         scenes_dicts = [s.model_dump() for s in a2.scenes]
+        a2_rev = int(st.session_state.get("a2_form_rev", 0))
 
         for idx in range(start_idx, end_idx):
             sc = scenes_dicts[idx]
@@ -4480,20 +4516,20 @@ elif step == 2:
                     "🎙️ Voiceover Script:",
                     value=sc["voiceover_text"],
                     height=74,
-                    key=f"sc_vo_{s_num}",
+                    key=f"sc_vo_{s_num}_{a2_rev}",
                 )
                 new_vis_prompt = st.text_area(
                     "🎥 Visual Scene Description:",
                     value=sc["visual_prompt_veo_omni"],
                     height=82,
-                    key=f"sc_vprompt_{s_num}",
+                    key=f"sc_vprompt_{s_num}_{a2_rev}",
                 )
                 s_col1, s_col2 = st.columns([2.2, 0.8])
                 with s_col1:
                     new_sfx = st.text_input(
                         "🔊 Sound Effects:",
                         value=sc.get("sfx_cue", ""),
-                        key=f"sc_sfx_{s_num}",
+                        key=f"sc_sfx_{s_num}_{a2_rev}",
                     )
                 with s_col2:
                     new_dur = st.number_input(
@@ -4502,13 +4538,13 @@ elif step == 2:
                         max_value=14.0,
                         value=float(sc["duration_sec"]),
                         step=0.5,
-                        key=f"sc_dur_{s_num}",
+                        key=f"sc_dur_{s_num}_{a2_rev}",
                     )
 
                 uploaded_asset = st.file_uploader(
                     "📁 Optional: Upload Your Own Clip or Image (supports Google Flow exports)",
                     type=["mp4", "mov", "png", "jpg", "jpeg"],
-                    key=f"sc_upload_{s_num}",
+                    key=f"sc_upload_{s_num}_{a2_rev}",
                 )
                 new_mode = sc["asset_mode"]
                 new_mg = sc.get("motion_graphic_type") or "none"
@@ -4520,7 +4556,7 @@ elif step == 2:
                     new_feat_char = st.checkbox(
                         "🎭 Lock Main Character Face in This Scene",
                         value=new_feat_char,
-                        key=f"sc_char_{s_num}",
+                        key=f"sc_char_{s_num}_{a2_rev}",
                     )
                     ac1, ac2 = st.columns(2)
                     with ac1:
@@ -4529,7 +4565,7 @@ elif step == 2:
                             "Visual Source:",
                             options=modes,
                             index=modes.index(sc["asset_mode"]) if sc["asset_mode"] in modes else 0,
-                            key=f"sc_mode_{s_num}",
+                            key=f"sc_mode_{s_num}_{a2_rev}",
                         )
                     with ac2:
                         mg_opts = ["none", "manim_formula", "data_chart", "comparison_chart", "timeline_chart"]
@@ -4537,17 +4573,17 @@ elif step == 2:
                             "Graphic Overlay:",
                             options=mg_opts,
                             index=mg_opts.index(new_mg) if new_mg in mg_opts else 0,
-                            key=f"sc_mg_{s_num}",
+                            key=f"sc_mg_{s_num}_{a2_rev}",
                         )
                     new_ssml = st.text_input(
                         "Vocal Pacing Notes:",
                         value=sc.get("ssml_voice_cues", ""),
-                        key=f"sc_ssml_{s_num}",
+                        key=f"sc_ssml_{s_num}_{a2_rev}",
                     )
                     new_callout = st.text_input(
                         "Scene Title Tag:",
                         value=sc.get("on_screen_callout", ""),
-                        key=f"sc_callout_{s_num}",
+                        key=f"sc_callout_{s_num}_{a2_rev}",
                     )
 
                 if uploaded_asset is not None:
