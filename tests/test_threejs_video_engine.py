@@ -155,6 +155,66 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
         self.assertEqual(bp_night["lighting_mood"], "tense_night")
         self.assertEqual(bp_night["set_variant"], "jungle_patrol")
 
+    def test_narrative_acting_sets_tv_despair_protest_letter_tunnels_and_no_forced_titles(self) -> None:
+        a1_v, a2_v = self._sample_project(niche="History & Geopolitics", topic="Vietnam War")
+
+        # 1. TV broadcast in despair
+        sc_tv = a2_v.scenes[0].model_copy(
+            update={
+                "chapter_label": "Shock on Evening News",
+                "voiceover_text": "Families watched on television in shock as breaking news announced the US lost the war.",
+                "visual_prompt_veo_omni": "American living room family watching TV news broadcast in despair",
+            }
+        )
+        bp_tv = plan_threejs_scene_blueprint(sc_tv, a1_v, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_tv["set_variant"], "tv_broadcast_living_room")
+        self.assertEqual(bp_tv["tv_headline"], "U.S. LOSES VIETNAM WAR")
+        self.assertFalse(bp_tv["show_callout"])
+        self.assertFalse(bp_tv["show_role_badges"])
+
+        # 2. Street crowd protest & despair
+        sc_pr = a2_v.scenes[1].model_copy(
+            update={
+                "chapter_label": "Nationwide Backlash",
+                "voiceover_text": "Anti-war protesters marched through American streets in despair and public outrage.",
+                "visual_prompt_veo_omni": "Crowds marching with protest signs outside city buildings",
+            }
+        )
+        bp_pr = plan_threejs_scene_blueprint(sc_pr, a1_v, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_pr["set_variant"], "street_crowd_despair_protest")
+
+        # 3. Underground Cu Chi tunnel cutaway
+        sc_tun = a2_v.scenes[2].model_copy(
+            update={
+                "chapter_label": "250-Mile Underground City",
+                "voiceover_text": "Beneath the jungle floor lay the 250-mile underground Cu Chi tunnel network.",
+                "visual_prompt_veo_omni": "Subterranean tunnels hidden below jungle patrols",
+            }
+        )
+        bp_tun = plan_threejs_scene_blueprint(sc_tun, a1_v, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_tun["set_variant"], "underground_tunnel_cutaway")
+
+        # 4. Oval Office unread letter desk
+        sc_let = a2_v.scenes[3].model_copy(
+            update={
+                "chapter_label": "The Unread Letter",
+                "voiceover_text": "In 1946, Ho Chi Minh's unread letter sat ignored on President Truman's desk in Washington.",
+                "visual_prompt_veo_omni": "Presidential desk with unread diplomatic letter",
+            }
+        )
+        bp_let = plan_threejs_scene_blueprint(sc_let, a1_v, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_let["set_variant"], "oval_office_desk_letter")
+        self.assertEqual(bp_let["document_title"], "HANOI · 1946")
+
+        # 5. Real WebGL render of multi-shot TV Broadcast Living Room
+        out_tv = self.root / "tv_room_test.mp4"
+        prev_tv = self.root / "tv_room_test.png"
+        render_threejs_scene_clip(bp_tv, out_tv, preview_png=prev_tv, width=640, height=360, fps=10, duration_sec=2.0)
+        self.assertTrue(out_tv.exists())
+        self.assertGreater(out_tv.stat().st_size, 15000)
+        arr = np.asarray(Image.open(prev_tv))
+        self.assertGreater(float(arr.std()), 20.0)
+
     def test_real_webgl_renders_bright_daylight_embassy_with_backdrop_plate(self) -> None:
         # Synthesize a bright sunlit Saigon skyline panorama plate (mimicking Nano Banana backdrop)
         h_bg, w_bg = 360, 640

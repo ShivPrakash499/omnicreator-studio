@@ -43,15 +43,15 @@ RENDER_SCRIPT_PATH: Path = THREEJS_STUDIO_DIR / "render_scene.mjs"
 
 THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     "roblox_history_3d": {
-        "label": "🧱 Roblox 3D History & Documentary (Embassy, War, Jungle, Daylight & Flags)",
-        "short_name": "Roblox 3D History",
-        "description": "Identified Roblox characters (US Flag/Communist badges on coat & cap), animated choppers/vehicles, dynamic daylight/sunset lighting + Nano Banana backdrops.",
+        "label": "🧱 Roblox 3D Narrative Documentary (Multi-Shot Acting, TV/Crowd/Desk/Tunnels/War)",
+        "short_name": "Roblox 3D Narrative",
+        "description": "True narrative 3D acting with 3-shot hard cuts: living-room TV broadcasts in despair, 11-person protest crowds, Oval Office letters, 3D underground tunnel cutaways, bombing trenches, Huey evacuations & clean film framing (no forced scene labels).",
         "default_palette": ["#b45309", "#991b1b", "#1e3a8a", "#fbbf24"],
     },
     "topperslab_edu_3d": {
         "label": "🔬 ToppersLab 3D Science & Education Lab (Optics, Atoms & Math)",
         "short_name": "ToppersLab 3D Lab",
-        "description": "Interactive 3D Physics/Optics ray diagrams, atoms, DNA, gears, and holographic formula cards.",
+        "description": "Interactive 3D Physics/Optics ray diagrams, atoms, DNA, gears, and clean 3D teaching studio.",
         "default_palette": ["#00d4aa", "#38bdf8", "#fbbf24", "#f43f5e"],
     },
     "fern_noir_3d": {
@@ -63,12 +63,26 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     "pixel_explainer_3d": {
         "label": "🧊 Pixel / Voxel 3D Explainer (Isometric Studio)",
         "short_name": "Pixel / Voxel 3D",
-        "description": "Clean isometric colorful voxel stacks with floating 3D callout cards.",
+        "description": "Clean isometric colorful voxel stacks with crisp 3D storytelling.",
         "default_palette": ["#00d4aa", "#38bdf8", "#f59e0b", "#a855f7"],
     },
 }
 
+_BESPOKE_STAGED_VARIANTS = {
+    "tv_broadcast_living_room",
+    "tv_news_studio",
+    "street_crowd_despair_protest",
+    "oval_office_desk_letter",
+    "underground_tunnel_cutaway",
+    "battlefield_trench_bombing",
+}
 _HISTORY_VARIANTS = (
+    "tv_broadcast_living_room",
+    "tv_news_studio",
+    "street_crowd_despair_protest",
+    "oval_office_desk_letter",
+    "underground_tunnel_cutaway",
+    "battlefield_trench_bombing",
     "embassy_rooftop_evac",
     "embassy_briefing_room",
     "jungle_patrol",
@@ -225,10 +239,63 @@ def _build_story_cast(blob: str, set_variant: str, scene_index: int) -> Tuple[Li
     ], [fac_main or "us_flag", "vietnam_communist"]
 
 
-def _heuristic_scene_blueprint(scene: SceneClipSpec, agent1: Agent1Output, style_id: str) -> Dict[str, Any]:
-    """Zero-cost choreographer generating script-matched sets, daylight/sunset lighting, faction cast & movement paths."""
+def _extract_diegetic_props(scene: SceneClipSpec, blob: str) -> Dict[str, Any]:
+    """Extracts crisp in-world TV screen headlines, desk document titles & protest sign text from narration."""
+    raw_callout = (scene.on_screen_callout or scene.chapter_label or "").strip()
+    short_hl = re.sub(r"[^A-Za-z0-9\s\-\.\']", "", raw_callout).strip().upper()[:30]
+
+    if any(k in blob for k in ("lost the war", "u.s. lost", "us lost", "defeat", "fall of saigon", "saigon fell", "saigon falls", "withdraw", "surrender")):
+        tv_headline = "U.S. LOSES VIETNAM WAR"
+        tv_subline = "SAIGON FALLS · NATION IN SHOCK"
+        tv_mood = "defeat"
+    elif any(k in blob for k in ("tet offensive", "tet ", "embassy attack", "shocked america")):
+        tv_headline = "TET OFFENSIVE SHOCKS U.S."
+        tv_subline = "HEAVY FIGHTING REPORTED LIVE"
+        tv_mood = "crisis"
+    elif any(k in blob for k in ("pentagon papers", "secret", "leak", "lied", "deception")):
+        tv_headline = "SECRET WAR FILES LEAKED"
+        tv_subline = "PUBLIC TRUST SHATTERED"
+        tv_mood = "crisis"
+    else:
+        tv_headline = short_hl or "VIETNAM WAR BREAKING NEWS"
+        tv_subline = "LIVE SPECIAL REPORT · NATION WATCHES"
+        tv_mood = "crisis"
+
+    if any(k in blob for k in ("1946", "unread letter", "ho chi minh", "truman")):
+        doc_title = "HANOI · 1946"
+    elif any(k in blob for k in ("pentagon papers", "classified", "leak")):
+        doc_title = "TOP SECRET"
+    elif any(k in blob for k in ("treaty", "paris", "accord", "peace")):
+        doc_title = "PARIS ACCORDS"
+    else:
+        doc_title = (short_hl[:18] or "CLASSIFIED MEMO")
+
+    sign_texts = ["END THE WAR", "BRING THEM HOME", "PEACE NOW", "NO MORE WAR"]
+    if any(k in blob for k in ("draft", "student", "campus", "kent")):
+        sign_texts = ["STOP THE DRAFT", "END THE WAR", "BRING THEM HOME", "PEACE NOW"]
+
+    return {
+        "tv_headline": tv_headline,
+        "tv_subline": tv_subline,
+        "tv_mood": tv_mood,
+        "document_title": doc_title,
+        "sign_texts": sign_texts,
+    }
+
+
+def _heuristic_scene_blueprint(
+    scene: SceneClipSpec,
+    agent1: Agent1Output,
+    style_id: str,
+    *,
+    show_callout: bool = False,
+    show_role_badges: bool = False,
+    prev_variant: str = "",
+) -> Dict[str, Any]:
+    """Zero-cost narrative choreographer choosing real story-acted sets, lighting, diegetic props & clean film framing."""
     idx = int(scene.scene_index)
-    blob = f"{scene.chapter_label} {scene.voiceover_text} {scene.visual_prompt_veo_omni} {scene.on_screen_callout} {agent1.topic}".lower()
+    scene_blob = f"{scene.chapter_label} {scene.voiceover_text} {scene.visual_prompt_veo_omni} {scene.on_screen_callout}".lower()
+    blob = f"{scene_blob} {agent1.topic}".lower()
 
     callout = (scene.on_screen_callout or scene.chapter_label or f"SCENE {idx:02d}").strip()
     if len(callout) > 46:
@@ -254,6 +321,8 @@ def _heuristic_scene_blueprint(scene: SceneClipSpec, agent1: Agent1Output, style
             "lighting_mood": "indoor_bright",
             "palette": THREEJS_STYLE_PRESETS["topperslab_edu_3d"]["default_palette"],
             "callout": callout,
+            "show_callout": bool(show_callout),
+            "show_role_badges": bool(show_role_badges),
             "chapter_label": scene.chapter_label or "TOPPERSLAB 3D",
             "camera_shot": camera_shot if idx % 3 != 0 else "isometric_float",
         }
@@ -265,6 +334,8 @@ def _heuristic_scene_blueprint(scene: SceneClipSpec, agent1: Agent1Output, style
             "lighting_mood": _infer_lighting_mood(blob, "saigon_daylight_street", idx),
             "palette": THREEJS_STYLE_PRESETS["fern_noir_3d"]["default_palette"],
             "callout": callout,
+            "show_callout": bool(show_callout),
+            "show_role_badges": bool(show_role_badges),
             "chapter_label": scene.chapter_label or "CASE FILE",
             "camera_shot": camera_shot,
         }
@@ -276,32 +347,64 @@ def _heuristic_scene_blueprint(scene: SceneClipSpec, agent1: Agent1Output, style
             "lighting_mood": "daylight_clear",
             "palette": THREEJS_STYLE_PRESETS["pixel_explainer_3d"]["default_palette"],
             "callout": callout,
+            "show_callout": bool(show_callout),
+            "show_role_badges": bool(show_role_badges),
             "chapter_label": scene.chapter_label or "3D EXPLAINER",
             "camera_shot": "isometric_float" if idx % 2 == 1 else camera_shot,
         }
 
-    # roblox_history_3d — rich modern + historical documentary sets!
-    if any(k in blob for k in ("helicopter", "huey", "rooftop", "evacuat", "airlift", "chopper")):
+    # roblox_history_3d — Narrative-First Staging matching the ACTUAL narration events!
+    if any(k in scene_blob for k in ("tv", "television", "broadcast", "living room", "watching news", "families watched", "american homes", "evening news", "on screen", "watched in horror", "watched in shock", "lost the war")):
+        set_variant = "tv_broadcast_living_room"
+    elif any(k in scene_blob for k in ("news anchor", "cronkite", "journalist", "media", "reporter", "cbs", "nbc", "press room", "headline", "televised")):
+        set_variant = "tv_news_studio"
+    elif any(k in scene_blob for k in ("protest", "anti-war", "antiwar", "demonstrat", "rally", "despair", "grief", "public outrage", "backlash", "campus", "student", "crowd", "americans wept", "marched")):
+        set_variant = "street_crowd_despair_protest"
+    elif any(k in scene_blob for k in ("tunnel", "underground", "cu chi", "subterranean", "250-mile", "250 mile", "250 km", "beneath the", "trapdoor", "buried city")):
+        set_variant = "underground_tunnel_cutaway"
+    elif any(k in scene_blob for k in ("letter", "unread", "truman", "white house", "oval office", "president", "desk", "telegram", "cable", "pentagon papers", "signed", "nixon", "johnson", "kennedy", "kissinger")):
+        set_variant = "oval_office_desk_letter"
+    elif any(k in scene_blob for k in ("helicopter", "huey", "rooftop", "evacuat", "airlift", "chopper", "frequent wind")):
         set_variant = "embassy_rooftop_evac"
-    elif any(k in blob for k in ("embassy", "diplomat", "white house", "pentagon", "briefing", "office", "president", "kissinger", "treaty", "classified")):
-        set_variant = "embassy_briefing_room"
-    elif any(k in blob for k in ("jungle", "forest", "viet cong", "guerrilla", "tunnel", "patrol", "river", "monsoon", "village")):
+    elif any(k in scene_blob for k in ("bomb", "airstrike", "b-52", "napalm", "rolling thunder", "trench", "shelling", "artillery", "firepower", "jet", "explosion", "tet offensive")):
+        set_variant = "battlefield_trench_bombing"
+    elif any(k in scene_blob for k in ("jungle", "forest", "viet cong", "guerrilla", "patrol", "river", "monsoon", "village", "ambush")):
         set_variant = "jungle_patrol"
-    elif any(k in blob for k in ("saigon", "street", "city", "town", "protest", "crowd", "refugee", "march", "boulevard", "gate")):
-        set_variant = "saigon_daylight_street"
-    elif any(k in blob for k in ("map", "strategy", "plan", "council", "border", "spy")):
+    elif any(k in scene_blob for k in ("map", "strategy", "war room", "plan", "council", "domino theory")):
         set_variant = "war_room_map"
-    elif any(k in blob for k in ("battle", "army", "soldier", "fort", "siege", "invasion", "tank", "artillery", "offensive", "tet")):
+    elif any(k in scene_blob for k in ("embassy", "diplomat", "pentagon", "briefing", "treaty", "classified")):
+        set_variant = "embassy_briefing_room"
+    elif any(k in scene_blob for k in ("saigon", "street", "city", "town", "refugee", "boulevard", "gate", "palace")):
+        set_variant = "saigon_daylight_street"
+    elif any(k in scene_blob for k in ("battle", "army", "soldier", "fort", "siege", "invasion", "tank", "offensive")):
         set_variant = "battlefield_fortress"
-    elif any(k in blob for k in ("temple", "ancient", "god", "shrine", "monk", "ritual", "hanuman", "ram", "shiva", "myth")):
+    elif any(k in scene_blob for k in ("temple", "ancient", "god", "shrine", "monk", "ritual", "hanuman", "ram", "shiva", "myth")):
         set_variant = "ancient_temple"
     else:
-        modern_cycle = ("embassy_rooftop_evac", "saigon_daylight_street", "embassy_briefing_room", "jungle_patrol", "battlefield_fortress")
+        modern_cycle = (
+            "tv_broadcast_living_room",
+            "underground_tunnel_cutaway",
+            "street_crowd_despair_protest",
+            "oval_office_desk_letter",
+            "battlefield_trench_bombing",
+            "embassy_rooftop_evac",
+            "jungle_patrol",
+            "saigon_daylight_street",
+        )
         set_variant = modern_cycle[(idx - 1) % len(modern_cycle)]
+        if set_variant == prev_variant:
+            set_variant = modern_cycle[idx % len(modern_cycle)]
 
     lighting_mood = _infer_lighting_mood(blob, set_variant, idx)
-    chars, flags = _build_story_cast(blob, set_variant, idx)
-    weather = "rain" if any(k in blob for k in ("rain", "monsoon", "storm")) else "clear"
+    diegetic = _extract_diegetic_props(scene, scene_blob)
+    weather = "rain" if any(k in scene_blob for k in ("rain", "monsoon", "storm")) else "clear"
+
+    # Bespoke furniture/crowd-staged worlds keep their exact couch/desk/TV/tunnel-aligned cast
+    if set_variant in _BESPOKE_STAGED_VARIANTS:
+        chars: List[Dict[str, Any]] = []
+        flags = ["us_flag", "vietnam_communist"]
+    else:
+        chars, flags = _build_story_cast(blob, set_variant, idx)
 
     return {
         "style_id": "roblox_history_3d",
@@ -311,9 +414,12 @@ def _heuristic_scene_blueprint(scene: SceneClipSpec, agent1: Agent1Output, style
         "flags": flags,
         "palette": THREEJS_STYLE_PRESETS["roblox_history_3d"]["default_palette"],
         "callout": callout,
+        "show_callout": bool(show_callout),
+        "show_role_badges": bool(show_role_badges),
         "chapter_label": scene.chapter_label or "HISTORY 3D",
         "camera_shot": camera_shot,
         "characters": chars,
+        **diegetic,
     }
 
 
@@ -384,13 +490,23 @@ def plan_threejs_scene_blueprint(
     config: Optional[OmniStudioConfig] = None,
     use_ai_director: bool = True,
     generate_custom_js: bool = False,
+    show_callout: bool = False,
+    show_role_badges: bool = False,
+    prev_variant: str = "",
 ) -> Dict[str, Any]:
     """
-    Plans a rich 3D Three.js scene blueprint using smart heuristics, optionally upgraded
-    by Gemini 3.8 Flash choreographer (choosing bright/sunset/indoor lighting, faction outfits,
-    flag badges, and real character movement paths!).
+    Plans a rich multi-shot 3D Three.js narrative scene blueprint matching the exact narration
+    (TV living room in despair, newsroom broadcast, protest crowds, Oval Office letter desk,
+    3D underground tunnel cutaways, bombing trenches, Huey evacuations) with clean film framing.
     """
-    bp = _heuristic_scene_blueprint(scene, agent1, style_id)
+    bp = _heuristic_scene_blueprint(
+        scene,
+        agent1,
+        style_id,
+        show_callout=show_callout,
+        show_role_badges=show_role_badges,
+        prev_variant=prev_variant,
+    )
     cfg = config or OmniStudioConfig()
 
     if not use_ai_director or not getattr(cfg, "has_valid_gemini_key", False):
@@ -400,25 +516,31 @@ def plan_threejs_scene_blueprint(
         client = get_genai_client(cfg.gemini_api_key, location="global")
         allowed_sets = _EDU_VARIANTS if style_id == "topperslab_edu_3d" else _HISTORY_VARIANTS
         prompt = (
-            f"You are a 3D Documentary Cinematography Director for Three.js Roblox/3D scenes.\n"
+            f"You are an Award-Winning Roblox 3D Documentary Director (Zack D. Films / Fern style).\n"
             f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
             f"Scene {scene.scene_index}: {scene.chapter_label}\n"
-            f"Voiceover: {scene.voiceover_text[:280]}\n"
-            f"Visual cue: {scene.visual_prompt_veo_omni[:280]}\n\n"
+            f"Narration to ACT OUT visually: {scene.voiceover_text[:340]}\n"
+            f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
+            f"Previous scene set_variant (avoid repeating if narration moves forward): {prev_variant or 'none'}\n\n"
+            f"PICK THE EXACT NARRATIVE WORLD that visually acts out the narration:\n"
+            f"- 'tv_broadcast_living_room': American families seated on a sofa watching Breaking News on a vintage CRT TV in shock & despair (e.g., news of losing the war, shock on the home front, evening TV reports)\n"
+            f"- 'tv_news_studio': Retro TV evening news anchor at desk with glowing live Special Report screen\n"
+            f"- 'street_crowd_despair_protest': 11-person American street crowd grieving/kneeling in front of a glowing TV shop window + protesters marching with picket signs\n"
+            f"- 'oval_office_desk_letter': President/Leader seated at executive desk reading/slamming an unread letter, telegram, treaty, or classified Pentagon dossier\n"
+            f"- 'underground_tunnel_cutaway': Literal 3D cross-section cutaway showing jungle & US patrol ABOVE and lit underground Cu Chi tunnel fighters BELOW\n"
+            f"- 'battlefield_trench_bombing': Soldiers crouched taking cover behind sandbags while fighter jets & smoke plumes erupt overhead\n"
+            f"- 'embassy_rooftop_evac': Daylight embassy rooftop helipad with hovering Huey chopper & urgent evacuees\n"
+            f"- 'embassy_briefing_room' / 'war_room_map': Strategy table & tactical Vietnam map\n"
+            f"- 'jungle_patrol' / 'saigon_daylight_street' / 'battlefield_fortress' / 'ancient_temple'\n\n"
             f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
             f"- set_variant: one of {list(allowed_sets)}\n"
-            f"- lighting_mood: one of {list(_LIGHTING_MOODS)} (use daylight_clear, tropical_overcast, golden_sunset, or indoor_bright unless script is explicitly at night!)\n"
-            f"- camera_shot: one of {list(_CAMERA_SHOTS)}\n"
-            f"- callout: crisp <=36 char on-screen headline/year/formula in English\n"
+            f"- lighting_mood: one of {list(_LIGHTING_MOODS)} (bright/sunset/indoor unless script is explicitly night)\n"
             f"- weather: 'clear' or 'rain'\n"
-            f"- characters: 3 to 4 objects matching the EXACT people in the narration, each with:\n"
-            f"  role_label (e.g. 'US EMBASSY', 'COMMUNIST FORCE', 'US OFFICER', 'PRESS'),\n"
-            f"  outfit (us_embassy_officer|us_soldier|communist_officer|communist_soldier|press|diplomat|standard),\n"
-            f"  faction (us_flag|communist_star|vietnam_communist|south_vietnam|soviet_star|press|india_flag|un_blue|none),\n"
-            f"  prop (briefcase|radio|clipboard|flag_pole|torch|scroll|spear|book|pointer|none),\n"
-            f"  expression (neutral|serious|happy|surprised|determined),\n"
-            f"  action (evacuate_run|march|walk|salute|radio_call|brief_map|point_command|crowd_rally|talk_gesture),\n"
-            f"  x (-3.5..3.5), z (-2.0..2.2), endX (-3.5..3.5), endZ (-2.0..2.2)\n"
+            f"- tv_headline: crisp 2-5 word ALL-CAPS headline shown ON the TV screen (e.g. 'U.S. LOSES VIETNAM WAR')\n"
+            f"- tv_subline: crisp 3-6 word ALL-CAPS lower-third chyron on the TV screen\n"
+            f"- tv_mood: 'defeat' or 'crisis'\n"
+            f"- document_title: crisp 2-3 word cover title stamped on the physical desk letter/file (e.g. 'HANOI 1946')\n"
+            f"- sign_texts: array of 4 short protest picket sign slogans (2-3 words each)\n"
         )
         inter = call_interaction_with_fallback(
             client,
@@ -435,36 +557,27 @@ def plan_threejs_scene_blueprint(
                     bp["set_variant"] = parsed["set_variant"]
                 if parsed.get("lighting_mood") in _LIGHTING_MOODS:
                     bp["lighting_mood"] = parsed["lighting_mood"]
-                if parsed.get("camera_shot") in _CAMERA_SHOTS:
-                    bp["camera_shot"] = parsed["camera_shot"]
                 if parsed.get("weather") in ("clear", "rain"):
                     bp["weather"] = parsed["weather"]
-                if isinstance(parsed.get("callout"), str) and parsed["callout"].strip():
-                    bp["callout"] = parsed["callout"].strip()[:46]
-                if isinstance(parsed.get("characters"), list) and len(parsed["characters"]) >= 2:
-                    cleaned_chars: List[Dict[str, Any]] = []
-                    for ci, ch in enumerate(parsed["characters"][:4]):
-                        if not isinstance(ch, dict):
-                            continue
-                        sx = float(ch.get("x", -2.2 + ci * 1.5))
-                        sz = float(ch.get("z", 0.8))
-                        ex = float(ch.get("endX", sx + (0.9 if ci % 2 == 0 else -0.9)))
-                        ez = float(ch.get("endZ", sz))
-                        cleaned_chars.append({
-                            "role_label": str(ch.get("role_label") or "")[:24],
-                            "outfit": str(ch.get("outfit") or "standard"),
-                            "faction": str(ch.get("faction") or "none"),
-                            "prop": str(ch.get("prop") or "none"),
-                            "expression": str(ch.get("expression") or "determined"),
-                            "action": str(ch.get("action") or "talk_gesture"),
-                            "x": max(-4.2, min(4.2, sx)),
-                            "z": max(-2.8, min(2.6, sz)),
-                            "endX": max(-4.2, min(4.2, ex)),
-                            "endZ": max(-2.8, min(2.6, ez)),
-                            "rotY": 0.4 if sx < 0 else -0.4,
-                        })
-                    if cleaned_chars:
-                        bp["characters"] = cleaned_chars
+                for k_str, max_len in (("tv_headline", 34), ("tv_subline", 38), ("document_title", 22)):
+                    if isinstance(parsed.get(k_str), str) and parsed[k_str].strip():
+                        bp[k_str] = parsed[k_str].strip().upper()[:max_len]
+                if parsed.get("tv_mood") in ("defeat", "crisis"):
+                    bp["tv_mood"] = parsed["tv_mood"]
+                if isinstance(parsed.get("sign_texts"), list) and len(parsed["sign_texts"]) >= 2:
+                    bp["sign_texts"] = [str(s).strip().upper()[:18] for s in parsed["sign_texts"][:4] if str(s).strip()]
+
+                # Keep bespoke furniture-staged worlds using their exact couch/desk/tunnel/crowd casts!
+                if bp["set_variant"] in _BESPOKE_STAGED_VARIANTS:
+                    bp["characters"] = []
+                elif not bp.get("characters"):
+                    c_list, f_list = _build_story_cast(
+                        f"{scene.chapter_label} {scene.voiceover_text} {agent1.topic}".lower(),
+                        bp["set_variant"],
+                        int(scene.scene_index),
+                    )
+                    bp["characters"] = c_list
+                    bp["flags"] = f_list
     except Exception as exc:
         logger.debug("AI 3D blueprint enrichment fell back to heuristic: %s", exc)
 
@@ -573,6 +686,8 @@ def run_threejs_batch_pipeline(
     use_ai_director: bool = True,
     generate_custom_js: bool = False,
     use_nanobanana_backdrops: bool = True,
+    show_callout: bool = False,
+    show_role_badges: bool = False,
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     config: Optional[OmniStudioConfig] = None,
@@ -642,6 +757,7 @@ def run_threejs_batch_pipeline(
         return summary
 
     total = len(targets)
+    last_variant = ""
     for pos_i, sc in enumerate(targets, start=1):
         s_idx = int(sc.scene_index)
         pct_base = int(((pos_i - 1) / total) * 92) + 4
@@ -654,8 +770,12 @@ def run_threejs_batch_pipeline(
                 config=cfg,
                 use_ai_director=use_ai_director,
                 generate_custom_js=generate_custom_js,
+                show_callout=bool(show_callout),
+                show_role_badges=bool(show_role_badges),
+                prev_variant=last_variant,
             )
-            if use_nanobanana_backdrops:
+            last_variant = str(spec.get("set_variant") or "")
+            if use_nanobanana_backdrops and last_variant != "tv_news_studio":
                 bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
                 gen_bd = generate_threejs_scenic_backdrop(
                     sc,

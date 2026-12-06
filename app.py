@@ -5070,23 +5070,38 @@ elif step == 3:
                         key=f"s3_3js_fps_{pid}",
                     )
 
-                tj_o1, tj_o2 = st.columns(2)
+                tj_o1, tj_o2, tj_o_t1, tj_o_t2 = st.columns(4)
                 with tj_o1:
                     tj_nb_bg = st.checkbox(
-                        "🍌 Nano Banana Realistic Scenic Backdrops (Recommended)",
+                        "🍌 Nano Banana Scenic Backdrops",
                         value=True,
                         help=(
                             "Generates realistic environment panorama backdrops behind the 3D stage "
-                            "(e.g. Saigon skyline, US Embassy rooftop, daylight jungle, historic halls) "
-                            "matching the script's time of day instead of flat dark backgrounds."
+                            "(e.g. Saigon skyline, US Embassy rooftop, daylight jungle, living-room window) "
+                            "matching the script's time of day."
                         ),
                         key=f"s3_3js_nb_bg_{pid}",
                     )
                 with tj_o2:
                     tj_skip = st.checkbox(
                         "⏭️ Skip already attached scenes",
-                        value=True,
+                        value=False,
+                        help="Unchecked by default so re-rendering overwrites older clips with the latest 3D acting engine.",
                         key=f"s3_3js_skip_{pid}",
+                    )
+                with tj_o_t1:
+                    tj_show_titles = st.checkbox(
+                        "🏷️ Show Scene Title Boxes",
+                        value=False,
+                        help="OFF by default for a clean movie look (no scene name stamped over every clip).",
+                        key=f"s3_3js_show_titles_{pid}",
+                    )
+                with tj_o_t2:
+                    tj_show_badges = st.checkbox(
+                        "🪪 Show Floating Name Tags",
+                        value=False,
+                        help="OFF by default so characters are identified naturally by uniforms, flags & acting without floating labels.",
+                        key=f"s3_3js_show_badges_{pid}",
                     )
 
                 tj_o3, tj_o4, tj_o5 = st.columns(3)
@@ -5157,6 +5172,8 @@ elif step == 3:
                             "use_ai_director": bool(tj_ai_dir),
                             "generate_custom_js": bool(tj_custom_js),
                             "use_nanobanana_backdrops": bool(tj_nb_bg),
+                            "show_callout": bool(tj_show_titles),
+                            "show_role_badges": bool(tj_show_badges),
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "nano_banana_tier": "highest",
                             "config": cfg,

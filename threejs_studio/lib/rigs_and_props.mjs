@@ -165,6 +165,58 @@ export function createUniformTorsoTexture(THREE, opts = {}) {
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(0, 0, w, h);
       drawFactionEmblem(ctx, 'press', w * 0.18, h * 0.24, w * 0.64, h * 0.34);
+    } else if (outfit === 'news_anchor_suit' || outfit === 'president_suit') {
+      // Crisp 1960s/70s broadcast / presidential suit with white shirt, tie & lapel pin
+      ctx.fillStyle = outfit === 'president_suit' ? '#172554' : '#1f2937';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.33, 0); ctx.lineTo(w * 0.67, 0); ctx.lineTo(w * 0.5, h * 0.62);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = outfit === 'president_suit' ? '#dc2626' : '#0284c7';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.45, 0); ctx.lineTo(w * 0.55, 0); ctx.lineTo(w * 0.57, h * 0.58);
+      ctx.lineTo(w * 0.5, h * 0.68); ctx.lineTo(w * 0.43, h * 0.58);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(w * 0.65, h * 0.30, 34, 10); // pocket square
+      if (faction && faction !== 'none') {
+        drawFactionEmblem(ctx, faction, w * 0.65, h * 0.14, 48, 30);
+      }
+    } else if (outfit === 'civilian_plaid') {
+      ctx.fillStyle = torsoColor;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      for (let i = 0; i < w; i += 32) ctx.fillRect(i, 0, 10, h);
+      for (let j = 0; j < h; j += 32) ctx.fillRect(0, j, w, 10);
+      ctx.fillStyle = accentColor;
+      for (let i = 16; i < w; i += 64) ctx.fillRect(i, 0, 4, h);
+      for (let j = 16; j < h; j += 64) ctx.fillRect(0, j, w, 4);
+      ctx.fillStyle = '#1e293b';
+      for (let b = 0; b < 4; b++) ctx.fillRect(w * 0.48, 38 + b * 48, 10, 10);
+    } else if (outfit === 'civilian_sweater' || outfit === 'civilian_dress') {
+      ctx.fillStyle = torsoColor;
+      ctx.fillRect(0, 0, w, h);
+      // Warm knit collar + horizontal retro 1970s stripe band
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(w / 2, 0, 46, 0, Math.PI);
+      ctx.fill();
+      ctx.fillStyle = accentColor;
+      ctx.fillRect(0, h * 0.38, w, h * 0.14);
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.fillRect(0, h * 0.54, w, h * 0.05);
+    } else if (outfit === 'civilian_jacket' || outfit === 'protester_denim') {
+      ctx.fillStyle = torsoColor;
+      ctx.fillRect(0, 0, w, h);
+      // Inner t-shirt + open retro jacket lapels + pockets
+      ctx.fillStyle = accentColor;
+      ctx.fillRect(w * 0.35, 0, w * 0.30, h);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(w * 0.33, 0, 8, h);
+      ctx.fillRect(w * 0.65, 0, 8, h);
+      ctx.fillRect(w * 0.10, h * 0.54, w * 0.18, h * 0.24);
+      ctx.fillRect(w * 0.72, h * 0.54, w * 0.18, h * 0.24);
     } else {
       // Standard sash / chest emblem
       ctx.fillStyle = accentColor;
@@ -327,51 +379,130 @@ export function createProceduralTextures(THREE) {
   return { stoneTex, cobbleTex, grassTex, concreteTex, woodTex, blueprintTex, parchmentTex };
 }
 
-export function createRobloxFaceTexture(THREE, expression = 'determined', skinColor = '#f1c27d') {
+export function createRobloxFaceTexture(THREE, expression = 'determined', skinColor = '#f1c27d', opts = {}) {
+  const blink = Boolean(opts.blink);
+  const mouthOpen = Boolean(opts.mouthOpen);
   return makeCanvasTexture(THREE, 256, 256, (ctx, w, h) => {
     ctx.fillStyle = skinColor;
     ctx.fillRect(0, 0, w, h);
 
-    ctx.fillStyle = 'rgba(220, 120, 95, 0.18)';
-    ctx.beginPath(); ctx.arc(64, 154, 22, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(192, 154, 22, 0, Math.PI * 2); ctx.fill();
+    // Subtle top/chin painted shading for crisp toy depth (inspired by viral R6 story shorts)
+    const topShade = ctx.createLinearGradient(0, 0, 0, 44);
+    topShade.addColorStop(0, 'rgba(70, 30, 22, 0.22)');
+    topShade.addColorStop(1, 'rgba(70, 30, 22, 0.0)');
+    ctx.fillStyle = topShade;
+    ctx.fillRect(0, 0, w, 44);
 
-    ctx.fillStyle = '#14171f';
-    const drawEye = (ex, ey, rY = 16) => {
-      ctx.beginPath(); ctx.ellipse(ex, ey, 11, rY, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath(); ctx.arc(ex - 3, ey - 5, 3.8, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#14171f';
+    // Warm radial cheek blush
+    const blush = (cx, cy) => {
+      const rg = ctx.createRadialGradient(cx, cy, 4, cx, cy, 26);
+      rg.addColorStop(0, 'rgba(225, 105, 92, 0.28)');
+      rg.addColorStop(1, 'rgba(225, 105, 92, 0)');
+      ctx.fillStyle = rg;
+      ctx.beginPath(); ctx.arc(cx, cy, 26, 0, Math.PI * 2); ctx.fill();
     };
-    drawEye(88, 114, expression === 'surprised' ? 19 : 15);
-    drawEye(168, 114, expression === 'surprised' ? 19 : 15);
+    blush(64, 152);
+    blush(192, 152);
 
-    ctx.strokeStyle = '#2b1b12';
-    ctx.lineWidth = 7;
+    // Eyes (with blinking, hollow shock, squeezed cry, angry, and gleaming white highlights)
+    ctx.strokeStyle = '#14171f';
+    ctx.fillStyle = '#14171f';
     ctx.lineCap = 'round';
-    if (expression === 'serious' || expression === 'determined') {
-      ctx.beginPath(); ctx.moveTo(64, 82); ctx.lineTo(106, 94); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(192, 82); ctx.lineTo(150, 94); ctx.stroke();
-    } else if (expression === 'surprised') {
-      ctx.beginPath(); ctx.moveTo(66, 80); ctx.lineTo(106, 74); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(190, 80); ctx.lineTo(150, 74); ctx.stroke();
+    const drawDotEye = (ex, ey, rX = 12, rY = 17) => {
+      ctx.fillStyle = '#14171f';
+      ctx.beginPath(); ctx.ellipse(ex, ey, rX, rY, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(ex - 3.5, ey - 5.5, 4.2, 0, Math.PI * 2); ctx.fill();
+    };
+
+    if (blink) {
+      ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(70, 114); ctx.lineTo(106, 114); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(150, 114); ctx.lineTo(186, 114); ctx.stroke();
+    } else if (expression === 'cry') {
+      // Squeezed shut crying eyes (> <) + glistening blue tear streaks!
+      ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(70, 104); ctx.lineTo(104, 116); ctx.lineTo(70, 128); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(186, 104); ctx.lineTo(152, 116); ctx.lineTo(186, 128); ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.ellipse(84, 146, 7, 15, 0.12, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(172, 146, 7, 15, -0.12, 0, Math.PI * 2); ctx.fill();
+    } else if (expression === 'shock' || expression === 'surprised' || expression === 'scream') {
+      // Hollow wide shocked eyes with small pinprick pupils
+      for (const ex of [88, 168]) {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.ellipse(ex, 114, 18, 22, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#14171f'; ctx.lineWidth = 6; ctx.stroke();
+        ctx.fillStyle = '#14171f';
+        ctx.beginPath(); ctx.arc(ex, 116, 6.5, 0, Math.PI * 2); ctx.fill();
+      }
+    } else if (expression === 'despair' || expression === 'worried') {
+      drawDotEye(88, 118, 12, 16);
+      drawDotEye(168, 118, 12, 16);
+      if (expression === 'despair') {
+        // Glistening teardrops beneath worried eyes
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.88)';
+        ctx.beginPath(); ctx.ellipse(80, 145, 5.5, 11, 0.1, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(176, 145, 5.5, 11, -0.1, 0, Math.PI * 2); ctx.fill();
+      }
     } else {
-      ctx.beginPath(); ctx.moveTo(68, 86); ctx.lineTo(104, 84); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(152, 84); ctx.lineTo(188, 86); ctx.stroke();
+      drawDotEye(88, 114, 12, 16);
+      drawDotEye(168, 114, 12, 16);
     }
 
+    // Expressive Bold Eyebrows (0.03 * S stroke for distance legibility!)
     ctx.strokeStyle = '#231610';
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    if (expression === 'happy') {
-      ctx.arc(128, 154, 32, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-    } else if (expression === 'surprised') {
-      ctx.fillStyle = '#2b1010';
-      ctx.beginPath(); ctx.ellipse(128, 174, 15, 20, 0, 0, Math.PI * 2); ctx.fill();
-    } else if (expression === 'serious') {
-      ctx.moveTo(100, 174); ctx.lineTo(156, 170); ctx.stroke();
+    ctx.lineWidth = 8.5;
+    if (expression === 'angry' || expression === 'serious' || expression === 'determined') {
+      const dip = expression === 'angry' ? 22 : 13;
+      ctx.beginPath(); ctx.moveTo(62, 78); ctx.lineTo(108, 78 + dip); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(194, 78); ctx.lineTo(148, 78 + dip); ctx.stroke();
+    } else if (expression === 'despair' || expression === 'worried' || expression === 'cry') {
+      // Upturned inner worried/grief brows
+      ctx.beginPath(); ctx.moveTo(62, 94); ctx.lineTo(108, 76); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(194, 94); ctx.lineTo(148, 76); ctx.stroke();
+    } else if (expression === 'shock' || expression === 'surprised' || expression === 'scream') {
+      ctx.beginPath(); ctx.moveTo(64, 74); ctx.lineTo(108, 66); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(192, 74); ctx.lineTo(148, 66); ctx.stroke();
     } else {
-      ctx.arc(128, 160, 24, 0.1 * Math.PI, 0.72 * Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(66, 84); ctx.lineTo(106, 82); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(150, 82); ctx.lineTo(190, 84); ctx.stroke();
+    }
+
+    // Mouths (with talking animation override for non-extreme mouths)
+    ctx.strokeStyle = '#231610';
+    ctx.lineWidth = 7.5;
+    if (mouthOpen && !['shock', 'surprised', 'scream', 'cry', 'despair'].includes(expression)) {
+      ctx.fillStyle = '#3b1111';
+      ctx.beginPath(); ctx.ellipse(128, 174, 22, 15, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath(); ctx.ellipse(128, 182, 12, 5, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (expression === 'happy') {
+      ctx.beginPath(); ctx.arc(128, 154, 32, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+    } else if (expression === 'shock' || expression === 'surprised') {
+      ctx.fillStyle = '#2b1010';
+      ctx.beginPath(); ctx.ellipse(128, 176, 17, 23, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.stroke();
+    } else if (expression === 'scream' || expression === 'cry') {
+      ctx.fillStyle = '#3b1111';
+      ctx.beginPath(); ctx.roundRect(96, 158, 64, 38, 14); ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(102, 161, 52, 8);
+    } else if (expression === 'despair' || expression === 'worried') {
+      // Deeply downturned sad/devastated frown
+      ctx.beginPath();
+      ctx.arc(128, 198, 28, 1.18 * Math.PI, 1.82 * Math.PI);
+      ctx.stroke();
+    } else if (expression === 'angry') {
+      ctx.beginPath();
+      ctx.moveTo(96, 180); ctx.quadraticCurveTo(128, 162, 160, 180);
+      ctx.stroke();
+    } else if (expression === 'serious') {
+      ctx.beginPath(); ctx.moveTo(100, 174); ctx.lineTo(156, 172); ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(128, 162, 24, 0.14 * Math.PI, 0.78 * Math.PI); ctx.stroke();
     }
   });
 }
@@ -590,18 +721,33 @@ export function createRobloxCharacter(THREE, opts = {}) {
   const faction = opts.faction || 'none';
   const defaultTorso =
     outfit === 'us_embassy_officer' || outfit === 'diplomat' ? '#1e293b'
+      : outfit === 'president_suit' ? '#172554'
+      : outfit === 'news_anchor_suit' ? '#1f2937'
       : outfit === 'us_soldier' ? '#4b5d3b'
       : (outfit === 'communist_soldier' || outfit === 'communist_officer') ? '#6b6f47'
+      : outfit === 'civilian_plaid' ? '#9a3412'
+      : outfit === 'civilian_sweater' ? '#b45309'
+      : outfit === 'civilian_jacket' ? '#334155'
+      : outfit === 'civilian_dress' ? '#9f1239'
+      : outfit === 'protester_denim' ? '#1d4ed8'
       : (opts.torsoColor || '#1e3a8a');
   const torsoColor = opts.torsoColor || defaultTorso;
-  const limbColor = opts.limbColor || (outfit === 'us_embassy_officer' ? '#0f172a' : '#2f3a28');
+  const limbColor = opts.limbColor || (
+    outfit === 'us_embassy_officer' || outfit === 'president_suit' || outfit === 'news_anchor_suit' ? '#0f172a'
+      : outfit.startsWith('civilian') || outfit === 'protester_denim' ? '#334155'
+      : '#2f3a28'
+  );
   const accentColor = opts.accentColor || (faction === 'communist_star' ? '#dc2626' : '#fbbf24');
   const expression = opts.expression || 'determined';
+  const midExpression = opts.midExpression || '';
+  const hairColor = opts.hairColor || '#261b14';
   const headgear = opts.headgear || (
     outfit === 'us_embassy_officer' ? 'officer_cap'
       : outfit === 'us_soldier' ? 'helmet'
       : (outfit === 'communist_soldier' || outfit === 'communist_officer') ? 'communist_cap'
-      : 'hair'
+      : outfit === 'civilian_dress' ? 'bob_hair'
+      : outfit === 'president_suit' ? 'slick_back'
+      : 'short_part'
   );
   const propType = opts.prop || 'none';
   const scale = Number(opts.scale || 1.0);
@@ -609,14 +755,37 @@ export function createRobloxCharacter(THREE, opts = {}) {
   const root = new THREE.Group();
   root.scale.setScalar(scale);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.55, metalness: 0.05 });
-  const torsoBaseMat = new THREE.MeshStandardMaterial({ color: torsoColor, roughness: 0.48, metalness: 0.1 });
-  const torsoFrontTex = createUniformTorsoTexture(THREE, { torsoColor, accentColor, outfit, faction });
-  const torsoFrontMat = new THREE.MeshStandardMaterial({ map: torsoFrontTex, roughness: 0.45, metalness: 0.1 });
-  const legMat = new THREE.MeshStandardMaterial({ color: limbColor, roughness: 0.6 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.35, metalness: 0.35 });
+  // Soft radial contact shadow directly beneath feet so characters feel grounded (no floating look!)
+  const shadowTex = makeCanvasTexture(THREE, 128, 128, (ctx, w, h) => {
+    const grd = ctx.createRadialGradient(w / 2, h / 2, 6, w / 2, h / 2, w * 0.46);
+    grd.addColorStop(0, 'rgba(0,0,0,0.62)');
+    grd.addColorStop(0.65, 'rgba(0,0,0,0.22)');
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.75, 1.45),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+  );
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.025;
+  root.add(contactShadow);
 
-  // Torso with crisp faction uniform + flag/star badge rendered right on front chest & coat!
+  // Crisp matte toy materials (roughness 0.84, metalness 0 — authentic Roblox storytelling look!)
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.72, metalness: 0.0 });
+  const torsoBaseMat = new THREE.MeshStandardMaterial({ color: torsoColor, roughness: 0.84, metalness: 0.02 });
+  const torsoFrontTex = createUniformTorsoTexture(THREE, { torsoColor, accentColor, outfit, faction });
+  const torsoFrontMat = new THREE.MeshStandardMaterial({ map: torsoFrontTex, roughness: 0.82, metalness: 0.02 });
+  const legMat = new THREE.MeshStandardMaterial({ color: limbColor, roughness: 0.86, metalness: 0.0 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.55, metalness: 0.15 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.85, metalness: 0.0 });
+
+  // Body container (allows sitting/kneeling/crouching Y shifts without moving contactShadow below floor!)
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  // Torso with crisp faction uniform / civilian clothes
   const torso = new THREE.Mesh(
     new THREE.BoxGeometry(1.06, 1.12, 0.56),
     [torsoBaseMat, torsoBaseMat, torsoBaseMat, torsoBaseMat, torsoFrontMat, torsoBaseMat]
@@ -624,16 +793,26 @@ export function createRobloxCharacter(THREE, opts = {}) {
   torso.position.set(0, 1.65, 0);
   torso.castShadow = true;
   torso.receiveShadow = true;
-  root.add(torso);
+  bodyGroup.add(torso);
 
-  // Head pivot
+  // Head pivot + dynamic expression/blink/lip-sync face texture cache!
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 2.22, 0);
-  const faceTex = createRobloxFaceTexture(THREE, expression, skinColor);
-  const headMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.72, 16), [skinMat, skinMat, skinMat]);
+  const faceCache = {
+    base: createRobloxFaceTexture(THREE, expression, skinColor),
+    blink: createRobloxFaceTexture(THREE, expression, skinColor, { blink: true }),
+    talk: createRobloxFaceTexture(THREE, expression, skinColor, { mouthOpen: true }),
+  };
+  if (midExpression && midExpression !== expression) {
+    faceCache.mid = createRobloxFaceTexture(THREE, midExpression, skinColor);
+    faceCache.midBlink = createRobloxFaceTexture(THREE, midExpression, skinColor, { blink: true });
+    faceCache.midTalk = createRobloxFaceTexture(THREE, midExpression, skinColor, { mouthOpen: true });
+  }
+  const faceMat = new THREE.MeshStandardMaterial({ map: faceCache.base, roughness: 0.72, metalness: 0.0 });
+  const headMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.72, 20), [skinMat, skinMat, skinMat]);
   headMesh.position.y = 0.38;
   headMesh.castShadow = true;
-  const facePlate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.62, 0.08), new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.5 }));
+  const facePlate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.62, 0.08), faceMat);
   facePlate.position.set(0, 0.38, 0.39);
   headPivot.add(headMesh, facePlate);
 
@@ -646,7 +825,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
   if (headgear === 'officer_cap') {
     const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.50, 0.42, 0.24, 16), torsoBaseMat);
     capTop.position.set(0, 0.80, 0);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.42), new THREE.MeshStandardMaterial({ color: '#0b0f19', roughness: 0.3 }));
+    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.42), new THREE.MeshStandardMaterial({ color: '#0b0f19', roughness: 0.35 }));
     brim.position.set(0, 0.67, 0.40);
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.08, 16), accentMat);
     band.position.set(0, 0.70, 0);
@@ -657,7 +836,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
       headPivot.add(emb);
     }
   } else if (headgear === 'communist_cap' || headgear === 'pith_helmet') {
-    const capMat = new THREE.MeshStandardMaterial({ color: '#55613b', roughness: 0.65 });
+    const capMat = new THREE.MeshStandardMaterial({ color: '#55613b', roughness: 0.82 });
     const dome = new THREE.Mesh(new THREE.SphereGeometry(0.48, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), capMat);
     dome.position.set(0, 0.56, 0);
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 0.06, 16), capMat);
@@ -676,7 +855,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
       headPivot.add(spike);
     }
   } else if (headgear === 'helmet') {
-    const hMat = new THREE.MeshStandardMaterial({ color: outfit === 'us_soldier' ? '#3d4f32' : accentColor, roughness: 0.5 });
+    const hMat = new THREE.MeshStandardMaterial({ color: outfit === 'us_soldier' ? '#3d4f32' : accentColor, roughness: 0.75 });
     const helm = new THREE.Mesh(new THREE.SphereGeometry(0.48, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.50), hMat);
     helm.position.y = 0.60;
     headPivot.add(helm);
@@ -692,13 +871,38 @@ export function createRobloxCharacter(THREE, opts = {}) {
     topCap.position.y = 0.76;
     headPivot.add(turb, topCap);
   } else if (headgear === 'glasses') {
-    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.24, 0.86), legMat);
+    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.24, 0.86), hairMat);
     hair.position.set(0, 0.72, -0.02);
-    const frameMat = new THREE.MeshStandardMaterial({ color: '#0ea5e9', metalness: 0.7, roughness: 0.2 });
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.35 });
     const gL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.15, 0.06), frameMat);
     gL.position.set(-0.16, 0.41, 0.45);
     const gR = gL.clone(); gR.position.x = 0.16;
     headPivot.add(hair, gL, gR);
+  } else if (headgear === 'bob_hair' || headgear === 'ponytail') {
+    const topH = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.26, 0.90), hairMat);
+    topH.position.set(0, 0.72, -0.03);
+    const backH = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.72, 0.22), hairMat);
+    backH.position.set(0, 0.36, -0.40);
+    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.62), hairMat);
+    sideL.position.set(-0.44, 0.42, -0.10);
+    const sideR = sideL.clone(); sideR.position.x = 0.44;
+    headPivot.add(topH, backH, sideL, sideR);
+    if (headgear === 'ponytail') {
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.58, 0.26), hairMat);
+      tail.position.set(0, 0.35, -0.56); tail.rotation.x = 0.28;
+      headPivot.add(tail);
+    }
+  } else if (headgear === 'afro_70s') {
+    const afro = new THREE.Mesh(new THREE.SphereGeometry(0.58, 16, 14), hairMat);
+    afro.position.set(0, 0.66, -0.06);
+    headPivot.add(afro);
+  } else if (headgear === 'slick_back' || headgear === 'balding_president') {
+    const sMat = new THREE.MeshStandardMaterial({ color: opts.hairColor || '#94a3b8', roughness: 0.78 });
+    const topH = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.18, 0.84), sMat);
+    topH.position.set(0, 0.72, -0.04);
+    const backH = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.42, 0.16), sMat);
+    backH.position.set(0, 0.50, -0.38);
+    headPivot.add(topH, backH);
   } else if (headgear === 'cap') {
     const dome = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.24, 0.88), accentMat);
     dome.position.set(0, 0.72, 0);
@@ -711,22 +915,26 @@ export function createRobloxCharacter(THREE, opts = {}) {
       headPivot.add(emb);
     }
   } else {
-    const topHair = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.24, 0.88), new THREE.MeshStandardMaterial({ color: '#1e1b18', roughness: 0.75 }));
+    // Classic clean blocky Roblox parted hair
+    const topHair = new THREE.Mesh(new THREE.BoxGeometry(0.90, 0.24, 0.88), hairMat);
     topHair.position.set(0, 0.72, -0.02);
-    headPivot.add(topHair);
+    const backHair = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.44, 0.16), hairMat);
+    backHair.position.set(0, 0.48, -0.38);
+    const fringe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 0.14), hairMat);
+    fringe.position.set(-0.14, 0.64, 0.42);
+    headPivot.add(topHair, backHair, fringe);
   }
-  root.add(headPivot);
+  bodyGroup.add(headPivot);
 
-  // Arms with shoulder flag patch!
+  // Arms with shoulder flag patch (for uniformed factions)
   const makeArm = (side) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.76, 2.12, 0);
     const armMesh = new THREE.Mesh(new THREE.BoxGeometry(0.40, 1.05, 0.44), skinMat);
     armMesh.position.y = -0.45; armMesh.castShadow = true;
-    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.56, 0.46), torsoBaseMat);
-    sleeve.position.y = -0.22;
+    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.64, 0.46), torsoBaseMat);
+    sleeve.position.y = -0.26;
     pivot.add(armMesh, sleeve);
-    // Add faction shoulder patch on right/left sleeve!
     if (faction && faction !== 'none') {
       const shTex = makeCanvasTexture(THREE, 96, 64, (ctx, w, h) => drawFactionEmblem(ctx, faction, 0, 0, w, h));
       const patch = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.18), new THREE.MeshBasicMaterial({ map: shTex }));
@@ -738,12 +946,78 @@ export function createRobloxCharacter(THREE, opts = {}) {
   };
   const leftArmPivot = makeArm(-1);
   const rightArmPivot = makeArm(1);
-  root.add(leftArmPivot, rightArmPivot);
+  bodyGroup.add(leftArmPivot, rightArmPivot);
 
-  // Held props
+  // Held narrative props (including 3D Protest Picket Signs, Newspapers, Lanterns, Binoculars, Dossiers!)
   let flameLight = null;
-  if (propType === 'briefcase') {
-    const bcase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.58), new THREE.MeshStandardMaterial({ color: '#3b2412', roughness: 0.5 }));
+  if (propType === 'protest_sign') {
+    const signTxt = String(opts.signText || 'END THE WAR').toUpperCase().slice(0, 18);
+    // Group counter-rotated so when arm raises to -1.25 rad, the picket pole stands straight vertical & text is RIGHT-SIDE UP!
+    const signHolder = new THREE.Group();
+    signHolder.position.set(0, -0.92, 0.14);
+    signHolder.rotation.x = 1.25;
+    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.25, 0.08), new THREE.MeshStandardMaterial({ color: '#8b5a2b', roughness: 0.85 }));
+    pole.position.set(0, 0.85, 0);
+    const sTex = makeCanvasTexture(THREE, 256, 160, (ctx, w, h) => {
+      ctx.fillStyle = '#f5eedc'; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 12; ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#111827'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '900 34px Inter, Arial, sans-serif';
+      const words = signTxt.split(' ');
+      if (words.length >= 2) {
+        const mid = Math.ceil(words.length / 2);
+        ctx.fillText(words.slice(0, mid).join(' '), w / 2, h * 0.36, w - 34);
+        ctx.fillText(words.slice(mid).join(' '), w / 2, h * 0.68, w - 34);
+      } else {
+        ctx.fillText(signTxt, w / 2, h / 2, w - 34);
+      }
+    });
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(1.55, 0.96, 0.07),
+      [
+        new THREE.MeshStandardMaterial({ color: '#d6cbb8' }),
+        new THREE.MeshStandardMaterial({ color: '#d6cbb8' }),
+        new THREE.MeshStandardMaterial({ color: '#d6cbb8' }),
+        new THREE.MeshStandardMaterial({ color: '#d6cbb8' }),
+        new THREE.MeshStandardMaterial({ map: sTex, roughness: 0.85 }),
+        new THREE.MeshStandardMaterial({ map: sTex, roughness: 0.85 }),
+      ]
+    );
+    board.position.set(0, 1.95, 0);
+    board.castShadow = true;
+    signHolder.add(pole, board);
+    rightArmPivot.add(signHolder);
+  } else if (propType === 'newspaper') {
+    const nTex = makeCanvasTexture(THREE, 256, 180, (ctx, w, h) => {
+      ctx.fillStyle = '#f1ece1'; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#111827'; ctx.fillRect(10, 12, w - 20, 34);
+      ctx.fillStyle = '#ffffff'; ctx.font = '900 22px Georgia, serif'; ctx.textAlign = 'center';
+      ctx.fillText('DAILY CHRONICLE', w / 2, 36);
+      ctx.fillStyle = '#b91c1c'; ctx.font = '900 26px Inter, Arial, sans-serif';
+      ctx.fillText(String(opts.headline || 'WAR NEWS').slice(0, 16), w / 2, 76);
+      ctx.fillStyle = '#64748b';
+      for (let i = 0; i < 4; i++) ctx.fillRect(16, 98 + i * 16, w - 32, 6);
+    });
+    const paper = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.44, 0.03), new THREE.MeshStandardMaterial({ map: nTex, roughness: 0.9 }));
+    paper.position.set(-0.22, -0.78, 0.44);
+    paper.rotation.x = -0.35;
+    rightArmPivot.add(paper);
+  } else if (propType === 'lantern') {
+    const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.34, 8), new THREE.MeshStandardMaterial({ color: '#3f3f46', roughness: 0.6 }));
+    cage.position.set(0, -1.04, 0.24);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 10), new THREE.MeshBasicMaterial({ color: '#fbbf24' }));
+    bulb.position.set(0, -1.04, 0.24);
+    flameLight = new THREE.PointLight('#fb923c', 4.5, 10);
+    flameLight.position.set(0, -1.04, 0.35);
+    rightArmPivot.add(cage, bulb, flameLight);
+  } else if (propType === 'binoculars') {
+    const bMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.4 });
+    const bL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.10, 0.32, 10), bMat);
+    bL.rotation.x = Math.PI / 2; bL.position.set(-0.10, -0.88, 0.30);
+    const bR = bL.clone(); bR.position.x = 0.10;
+    rightArmPivot.add(bL, bR);
+  } else if (propType === 'briefcase') {
+    const bcase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.58), new THREE.MeshStandardMaterial({ color: '#3b2412', roughness: 0.65 }));
     bcase.position.set(0, -1.08, 0.08);
     rightArmPivot.add(bcase);
   } else if (propType === 'radio') {
@@ -752,8 +1026,9 @@ export function createRobloxCharacter(THREE, opts = {}) {
     const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.6, 6), new THREE.MeshStandardMaterial({ color: '#94a3b8' }));
     ant.position.set(0, -0.58, 0.22);
     rightArmPivot.add(body, ant);
-  } else if (propType === 'clipboard' || propType === 'book') {
-    const board = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.54), new THREE.MeshStandardMaterial({ color: '#e2e8f0' }));
+  } else if (propType === 'clipboard' || propType === 'book' || propType === 'dossier') {
+    const col = propType === 'dossier' ? '#d4b483' : '#e2e8f0';
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.54), new THREE.MeshStandardMaterial({ color: col, roughness: 0.8 }));
     board.position.set(0, -0.92, 0.28);
     rightArmPivot.add(board);
   } else if (propType === 'flag_pole') {
@@ -796,47 +1071,76 @@ export function createRobloxCharacter(THREE, opts = {}) {
   };
   const leftLegPivot = makeLeg(-1);
   const rightLegPivot = makeLeg(1);
-  root.add(leftLegPivot, rightLegPivot);
+  bodyGroup.add(leftLegPivot, rightLegPivot);
 
-  // Floating role identity badge above head (e.g., "US EMBASSY", "COMMUNIST FORCES")
-  if (opts.role_label) {
+  // Floating role badge is strictly OPT-IN (default OFF for clean cinematic look!)
+  if (opts.show_role_badge === true && opts.role_label) {
     const badge = createRoleBadgeBillboard(THREE, opts.role_label, faction);
     if (badge) {
       badge.position.set(0, 3.45, 0);
-      root.add(badge);
+      bodyGroup.add(badge);
     }
   }
 
   return {
     root,
+    bodyGroup,
     torso,
     headPivot,
     leftArmPivot,
     rightArmPivot,
     leftLegPivot,
     rightLegPivot,
+    faceMat,
+    faceCache,
+    hasMidFace: Boolean(faceCache.mid),
     flameLight,
     basePos: new THREE.Vector3(),
     endPos: null,
     baseRotY: 0,
+    lookAtTarget: null,
   };
 }
 
 export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOffset = 0, progressU = 0) {
   const s = t + phaseOffset;
+  const u = Math.max(0, Math.min(1, progressU));
   if (rig.flameLight) {
-    rig.flameLight.intensity = 3.0 + Math.sin(t * 14 + phaseOffset) * 0.8;
+    rig.flameLight.intensity = 3.2 + Math.sin(t * 14 + phaseOffset) * 0.7;
   }
 
+  // Reset pose cleanly every frame
+  if (rig.bodyGroup) {
+    rig.bodyGroup.position.set(0, 0, 0);
+    rig.bodyGroup.rotation.set(0, 0, 0);
+  }
   rig.headPivot.rotation.set(0, 0, 0);
   rig.leftArmPivot.rotation.set(0, 0, 0);
   rig.rightArmPivot.rotation.set(0, 0, 0);
   rig.leftLegPivot.rotation.set(0, 0, 0);
   rig.rightLegPivot.rotation.set(0, 0, 0);
 
+  // Live automatic blinking (every ~3.1s seeded by phaseOffset) + mid-scene expression swap + lip-sync!
+  if (rig.faceMat && rig.faceCache) {
+    const useMid = rig.hasMidFace && u >= 0.36;
+    const blinkCycle = (s * 0.34 + 0.17) % 1.0;
+    const isBlinking = blinkCycle > 0.965;
+    const isTalking = ['news_anchor', 'talk_gesture', 'radio_call', 'point_command', 'point_explain'].includes(action)
+      && (Math.sin(s * 15.0) > 0.15);
+    let nextTex = useMid ? rig.faceCache.mid : rig.faceCache.base;
+    if (isBlinking) {
+      nextTex = useMid ? rig.faceCache.midBlink : rig.faceCache.blink;
+    } else if (isTalking) {
+      nextTex = useMid ? rig.faceCache.midTalk : rig.faceCache.talk;
+    }
+    if (rig.faceMat.map !== nextTex) {
+      rig.faceMat.map = nextTex;
+      rig.faceMat.needsUpdate = true;
+    }
+  }
+
   // Interpolate actual 3D world movement path if `endPos` is specified!
   if (rig.endPos) {
-    const u = Math.max(0, Math.min(1, progressU));
     rig.root.position.x = rig.basePos.x + (rig.endPos.x - rig.basePos.x) * u;
     rig.root.position.z = rig.basePos.z + (rig.endPos.z - rig.basePos.z) * u;
     const dx = rig.endPos.x - rig.basePos.x;
@@ -846,13 +1150,122 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     }
   }
 
-  if (action === 'walk' || action === 'march' || action === 'evacuate_run') {
-    const spd = action === 'evacuate_run' ? 9.5 : (action === 'march' ? 6.8 : 4.8);
-    const amp = action === 'evacuate_run' ? 0.92 : 0.65;
+  // True Narrative Acting Poses!
+  if (action === 'sit_watch_tv' || action === 'sit_despair') {
+    // Actually seated on sofa/chair (hips lowered, legs bent 90 deg forward!)
+    if (rig.bodyGroup) rig.bodyGroup.position.y = -0.56;
+    rig.leftLegPivot.rotation.x = -Math.PI * 0.48;
+    rig.rightLegPivot.rotation.x = -Math.PI * 0.48;
+    const inDespair = action === 'sit_despair' || u >= 0.36;
+    if (inDespair) {
+      // Shocked & grieving: hands raised OUTWARD beside temples/cheeks so tearful shocked FACE stays 100% visible!
+      const rise = action === 'sit_despair' ? 1.0 : Math.min(1.0, (u - 0.36) / 0.14);
+      if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.12 * rise;
+      rig.leftArmPivot.rotation.x = -0.60 - 1.35 * rise;
+      rig.rightArmPivot.rotation.x = -0.60 - 1.35 * rise;
+      rig.leftArmPivot.rotation.z = 0.34 * rise;
+      rig.rightArmPivot.rotation.z = -0.34 * rise;
+      rig.headPivot.rotation.x = 0.10 * rise;
+      rig.headPivot.rotation.y = Math.sin(s * 2.4) * 0.14 * rise;
+    } else {
+      // Leaning slightly forward watching the TV screen intently
+      if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.06;
+      rig.leftArmPivot.rotation.x = -0.65;
+      rig.rightArmPivot.rotation.x = -0.65;
+      rig.headPivot.rotation.y = Math.sin(s * 0.9) * 0.06;
+    }
+  } else if (action === 'despair_head_in_hands' || action === 'crowd_despair') {
+    // Standing devastation: hands raised beside head/cheeks (leaving shocked/tearful face visible!), shaking head in grief!
+    const react = action === 'despair_head_in_hands' ? 1.0 : Math.min(1.0, Math.max(0.35, (u - 0.10) / 0.2));
+    if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.10 * react;
+    rig.leftArmPivot.rotation.x = -1.95 * react - 0.3 * (1 - react);
+    rig.rightArmPivot.rotation.x = -1.95 * react - 0.3 * (1 - react);
+    rig.leftArmPivot.rotation.z = 0.38 * react;
+    rig.rightArmPivot.rotation.z = -0.38 * react;
+    rig.headPivot.rotation.x = 0.14 * react;
+    rig.headPivot.rotation.y = Math.sin(s * 2.1) * 0.16;
+  } else if (action === 'kneel_despair') {
+    // Collapsed onto knees on the ground in deep grief & shock (arms framing face clearly!)
+    if (rig.bodyGroup) {
+      rig.bodyGroup.position.y = -0.68;
+      rig.bodyGroup.rotation.x = 0.20;
+    }
+    rig.leftLegPivot.rotation.x = 1.35;
+    rig.rightLegPivot.rotation.x = 1.35;
+    rig.leftArmPivot.rotation.x = -1.75;
+    rig.rightArmPivot.rotation.x = -1.75;
+    rig.leftArmPivot.rotation.z = 0.36;
+    rig.rightArmPivot.rotation.z = -0.36;
+    rig.headPivot.rotation.x = 0.16;
+    rig.headPivot.rotation.y = Math.sin(s * 1.9) * 0.14;
+  } else if (action === 'crowd_protest') {
+    // Marching protesters holding vertical picket signs RIGHT-SIDE UP and pumping rhythmically!
+    const pump = Math.sin(s * 5.0);
+    rig.rightArmPivot.rotation.x = -1.25 + pump * 0.16;
+    rig.leftArmPivot.rotation.x = -1.85 - pump * 0.22;
+    rig.leftArmPivot.rotation.z = 0.22;
+    rig.leftLegPivot.rotation.x = Math.sin(s * 4.2) * 0.30;
+    rig.rightLegPivot.rotation.x = -Math.sin(s * 4.2) * 0.30;
+    rig.root.position.y = rig.basePos.y + Math.abs(Math.sin(s * 4.2)) * 0.06;
+    rig.headPivot.rotation.y = Math.sin(s * 1.6) * 0.12;
+  } else if (action === 'sit_desk_read' || action === 'slam_desk') {
+    // Seated behind executive / Oval Office desk reading document or slamming desk!
+    if (rig.bodyGroup) rig.bodyGroup.position.y = -0.52;
+    rig.leftLegPivot.rotation.x = -Math.PI * 0.48;
+    rig.rightLegPivot.rotation.x = -Math.PI * 0.48;
+    if (action === 'slam_desk' || u >= 0.42) {
+      const slamWave = Math.max(0, Math.sin((s * 3.8) % (Math.PI * 2)));
+      if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.18 + slamWave * 0.14;
+      rig.leftArmPivot.rotation.x = -1.15 - slamWave * 0.65;
+      rig.rightArmPivot.rotation.x = -1.25 - slamWave * 0.72;
+      rig.headPivot.rotation.x = 0.12;
+    } else {
+      if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.12;
+      rig.leftArmPivot.rotation.x = -0.95;
+      rig.rightArmPivot.rotation.x = -0.95;
+      rig.headPivot.rotation.x = 0.26;
+      rig.headPivot.rotation.y = Math.sin(s * 1.3) * 0.16;
+    }
+  } else if (action === 'news_anchor') {
+    // Seated behind TV News Desk delivering breaking report with subtle authoritative nods
+    if (rig.bodyGroup) rig.bodyGroup.position.y = -0.52;
+    rig.leftLegPivot.rotation.x = -Math.PI * 0.48;
+    rig.rightLegPivot.rotation.x = -Math.PI * 0.48;
+    rig.leftArmPivot.rotation.x = -0.98 + Math.sin(s * 2.2) * 0.08;
+    rig.rightArmPivot.rotation.x = -1.08 + Math.cos(s * 2.6) * 0.14;
+    rig.headPivot.rotation.x = Math.sin(s * 3.2) * 0.07;
+    rig.headPivot.rotation.y = Math.sin(s * 1.1) * 0.10;
+  } else if (action === 'take_cover') {
+    // Deep frontline crouch behind sandbags looking up nervously at jets/blasts
+    if (rig.bodyGroup) {
+      rig.bodyGroup.position.y = -0.52;
+      rig.bodyGroup.rotation.x = 0.34;
+    }
+    rig.leftLegPivot.rotation.x = -0.85;
+    rig.rightLegPivot.rotation.x = 0.75;
+    rig.leftArmPivot.rotation.x = -1.9 + Math.sin(s * 4.0) * 0.12;
+    rig.rightArmPivot.rotation.x = -1.8 + Math.cos(s * 3.5) * 0.12;
+    rig.headPivot.rotation.x = -0.18 + Math.sin(s * 2.5) * 0.12;
+    rig.headPivot.rotation.y = Math.sin(s * 1.9) * 0.24;
+  } else if (action === 'crawl_tunnel') {
+    // Low crouched stealth advance through underground Cu Chi tunnel holding lantern/gear
+    if (rig.bodyGroup) {
+      rig.bodyGroup.position.y = -0.44;
+      rig.bodyGroup.rotation.x = 0.45;
+    }
+    const sw = Math.sin(s * 5.5) * 0.48;
+    rig.leftLegPivot.rotation.x = sw;
+    rig.rightLegPivot.rotation.x = -sw;
+    rig.rightArmPivot.rotation.x = -1.35 + Math.sin(s * 2.4) * 0.08;
+    rig.leftArmPivot.rotation.x = -0.65 - sw * 0.4;
+    rig.headPivot.rotation.x = -0.32;
+  } else if (action === 'climb_evac' || action === 'evacuate_run' || action === 'walk' || action === 'march') {
+    const spd = (action === 'evacuate_run' || action === 'climb_evac') ? 9.5 : (action === 'march' ? 6.8 : 4.8);
+    const amp = (action === 'evacuate_run' || action === 'climb_evac') ? 0.92 : 0.65;
     const sw = Math.sin(s * spd) * amp;
     rig.leftLegPivot.rotation.x = sw;
     rig.rightLegPivot.rotation.x = -sw;
-    rig.leftArmPivot.rotation.x = -sw * 0.85;
+    rig.leftArmPivot.rotation.x = action === 'climb_evac' ? (-2.1 + Math.sin(s * 6.5) * 0.25) : (-sw * 0.85);
     rig.rightArmPivot.rotation.x = sw * 0.75;
     rig.root.position.y = rig.basePos.y + Math.abs(Math.sin(s * spd)) * (action === 'evacuate_run' ? 0.14 : 0.08);
     rig.headPivot.rotation.y = Math.sin(s * 1.4) * 0.12;
@@ -880,9 +1293,10 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     rig.leftArmPivot.rotation.z = 0.18;
     rig.headPivot.rotation.y = Math.sin(s * 1.2) * 0.15;
   } else {
-    rig.leftArmPivot.rotation.x = -0.35 + Math.sin(s * 3.6) * 0.28;
-    rig.rightArmPivot.rotation.x = -0.55 + Math.cos(s * 3.1) * 0.34;
-    rig.headPivot.rotation.y = Math.sin(s * 2.1) * 0.18;
+    // Snappy measured conversational posture (no wild flapping!)
+    rig.leftArmPivot.rotation.x = -0.28 + Math.sin(s * 2.2) * 0.14;
+    rig.rightArmPivot.rotation.x = -0.42 + Math.cos(s * 2.5) * 0.18;
+    rig.headPivot.rotation.y = Math.sin(s * 1.6) * 0.12;
   }
 }
 
@@ -1169,14 +1583,16 @@ export function buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex = n
       ];
 
   const dur = Number(spec.duration_sec || 8.0);
-  const chars = charSpecs.slice(0, 5).map((cs, idx) => {
-    const rig = createRobloxCharacter(THREE, cs);
+  const showBadges = spec.show_role_badges === true;
+  const chars = charSpecs.slice(0, 16).map((cs, idx) => {
+    const rig = createRobloxCharacter(THREE, { ...cs, show_role_badge: showBadges });
     const sx = Number(cs.x ?? (-2.4 + idx * 1.6));
+    const sy = Number(cs.y ?? 0);
     const sz = Number(cs.z ?? (variant === 'war_room_map' || variant === 'embassy_briefing_room' ? (idx % 2 === 0 ? 2.3 : -2.6) : 0.8));
-    rig.basePos.set(sx, 0, sz);
+    rig.basePos.set(sx, sy, sz);
     rig.root.position.copy(rig.basePos);
     if (cs.endX !== undefined || cs.endZ !== undefined) {
-      rig.endPos = new THREE.Vector3(Number(cs.endX ?? sx), 0, Number(cs.endZ ?? sz));
+      rig.endPos = new THREE.Vector3(Number(cs.endX ?? sx), sy, Number(cs.endZ ?? sz));
     }
     rig.baseRotY = Number(cs.rotY ?? (idx === 0 ? 0.35 : -0.35));
     rig.root.rotation.y = rig.baseRotY;
@@ -1184,7 +1600,8 @@ export function buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex = n
     return { rig, action: cs.action || 'talk_gesture', offset: idx * 1.4 };
   });
 
-  if (spec.callout) {
+  // Scene title billboard is strictly OPT-IN (default OFF so clips look like real cinema!)
+  if (spec.show_callout === true && spec.callout) {
     const bb = createCalloutBillboard(THREE, spec.callout, palette[3] || '#fbbf24', spec.chapter_label || 'DOCUMENTARY');
     if (bb) {
       bb.position.set(0, 4.85, -1.2);
@@ -1350,14 +1767,15 @@ export function buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex = nu
 
   const presenter = createRobloxCharacter(THREE, {
     torsoColor: '#0f766e', limbColor: '#0f172a', accentColor: '#00d4aa',
-    headgear: 'glasses', prop: 'pointer', expression: 'happy', role_label: 'TOPPERSLAB 3D', scale: 0.92,
+    headgear: 'glasses', prop: 'pointer', expression: 'happy', role_label: 'TOPPERSLAB 3D',
+    show_role_badge: spec.show_role_badges === true, scale: 0.92,
   });
   presenter.basePos.set(-4.3, 0, 1.6);
   presenter.root.position.copy(presenter.basePos);
   presenter.root.rotation.y = 0.55;
   scene.add(presenter.root);
 
-  if (spec.callout) {
+  if (spec.show_callout === true && spec.callout) {
     const bb = createCalloutBillboard(THREE, spec.callout, accent, spec.chapter_label || 'TOPPERSLAB 3D');
     if (bb) { bb.position.set(0.3, 4.55, -0.5); scene.add(bb); }
   }
@@ -1375,11 +1793,12 @@ export function buildFernNoir3DScene(THREE, scene, spec, tex, backdropTex = null
 
   const inv = createRobloxCharacter(THREE, {
     outfit: 'us_embassy_officer', faction: 'press', prop: 'clipboard', expression: 'serious', role_label: 'INVESTIGATOR',
+    show_role_badge: spec.show_role_badges === true,
   });
   inv.basePos.set(-1.2, 0, 1.4); inv.endPos = new THREE.Vector3(0.8, 0, 0.6);
   inv.root.position.copy(inv.basePos);
   scene.add(inv.root);
-  if (spec.callout) {
+  if (spec.show_callout === true && spec.callout) {
     const bb = createCalloutBillboard(THREE, spec.callout, '#ef4444', spec.chapter_label || 'CASE FILE');
     if (bb) { bb.position.set(0, 4.5, -0.8); scene.add(bb); }
   }
@@ -1404,7 +1823,7 @@ export function buildVoxelExplainer3DScene(THREE, scene, spec, tex, backdropTex 
       }
     }
   }
-  if (spec.callout) {
+  if (spec.show_callout === true && spec.callout) {
     const bb = createCalloutBillboard(THREE, spec.callout, '#38bdf8', spec.chapter_label || 'EXPLAINED');
     if (bb) { bb.position.set(0, 4.4, -1.0); scene.add(bb); }
   }
@@ -1416,25 +1835,65 @@ export function buildVoxelExplainer3DScene(THREE, scene, spec, tex, backdropTex 
   };
 }
 
-export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', targetVec) {
+export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', targetVec, shots = null) {
   const u = Math.max(0, Math.min(1, t / Math.max(1, duration)));
-  const tgt = targetVec;
 
-  if (shotType === 'dolly_in') {
-    camera.position.set(Math.sin(u * 0.8) * 1.1, 2.9 - u * 0.35, 9.8 - u * 3.2);
+  // True Multi-Shot Hard-Cut Cinematography (2–3 dramatic shots per scene, zero repetitive spinning!)
+  if (Array.isArray(shots) && shots.length > 0) {
+    let active = shots[shots.length - 1];
+    for (const sh of shots) {
+      const s0 = Number(sh.startU ?? 0);
+      const s1 = Number(sh.endU ?? 1);
+      if (u >= s0 && u <= s1) {
+        active = sh;
+        break;
+      }
+    }
+    const s0 = Number(active.startU ?? 0);
+    const s1 = Math.max(s0 + 0.01, Number(active.endU ?? 1));
+    const lu = Math.max(0, Math.min(1, (u - s0) / (s1 - s0)));
+    const fp = active.fromPos || [0, 3.0, 9.0];
+    const tp = active.toPos || fp;
+    const ft = active.fromTarget || [0, 1.8, 0];
+    const tt = active.toTarget || ft;
+
+    let cx = fp[0] + (tp[0] - fp[0]) * lu;
+    let cy = fp[1] + (tp[1] - fp[1]) * lu;
+    let cz = fp[2] + (tp[2] - fp[2]) * lu;
+    let tx = ft[0] + (tt[0] - ft[0]) * lu;
+    let ty = ft[1] + (tt[1] - ft[1]) * lu;
+    let tz = ft[2] + (tt[2] - ft[2]) * lu;
+
+    if (active.shake && Number(active.shake) > 0) {
+      const shAmp = Number(active.shake);
+      cx += Math.sin(t * 37.0) * shAmp;
+      cy += Math.cos(t * 43.0) * shAmp * 0.8;
+    }
+    if (active.fov && Math.abs(camera.fov - Number(active.fov)) > 0.5) {
+      camera.fov = Number(active.fov);
+      camera.updateProjectionMatrix();
+    }
+    camera.position.set(cx, cy, cz);
+    camera.lookAt(tx, ty, tz);
+    return;
+  }
+
+  const tgt = targetVec;
+  if (shotType === 'dolly_in' || shotType === 'hero_dolly_in') {
+    camera.position.set(Math.sin(u * 0.6) * 0.7, 2.75 - u * 0.25, 8.8 - u * 2.4);
   } else if (shotType === 'low_angle_push') {
-    camera.position.set(-1.6 + u * 2.4, 1.55 + u * 0.5, 8.2 - u * 2.0);
+    camera.position.set(-1.3 + u * 2.0, 1.65 + u * 0.35, 7.8 - u * 1.8);
   } else if (shotType === 'crane_reveal') {
-    camera.position.set(Math.sin(u * 1.1) * 2.2, 6.0 - u * 2.4, 10.6 - u * 2.0);
+    camera.position.set(Math.sin(u * 0.9) * 1.8, 5.4 - u * 2.0, 9.8 - u * 1.8);
   } else if (shotType === 'pan_tracking') {
-    camera.position.set(-3.8 + u * 7.6, 3.0, 9.0);
+    camera.position.set(-3.2 + u * 6.4, 2.8, 8.4);
   } else if (shotType === 'isometric_float') {
-    const ang = 0.55 + u * 0.48;
-    camera.position.set(Math.sin(ang) * 9.8, 5.2 + Math.sin(u * Math.PI) * 0.5, Math.cos(ang) * 9.8);
+    const ang = 0.55 + u * 0.38;
+    camera.position.set(Math.sin(ang) * 9.2, 4.8 + Math.sin(u * Math.PI) * 0.4, Math.cos(ang) * 9.2);
   } else {
-    const ang = -0.32 + u * 0.64;
-    const rad = 9.4 - u * 0.9;
-    camera.position.set(Math.sin(ang) * rad, 3.1 + Math.sin(u * Math.PI) * 0.4, Math.cos(ang) * rad);
+    const ang = -0.24 + u * 0.48;
+    const rad = 8.8 - u * 0.9;
+    camera.position.set(Math.sin(ang) * rad, 2.9 + Math.sin(u * Math.PI) * 0.3, Math.cos(ang) * rad);
   }
   camera.lookAt(tgt);
 }

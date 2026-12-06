@@ -32,12 +32,24 @@
       buildVoxelExplainer3DScene,
       updateCameraRig,
     } from './lib/rigs_and_props.mjs';
+    import {
+      createVintageCRTTelevision,
+      buildTvBroadcastLivingRoom,
+      buildTvNewsStudio,
+      buildStreetCrowdDespairProtest,
+      buildOvalOfficeDeskLetter,
+      buildUndergroundTunnelCutaway,
+      buildBattlefieldTrenchBombing,
+      getDefaultMultiShots,
+    } from './lib/narrative_scenes.mjs';
 
     let renderer = null;
     let scene = null;
     let camera = null;
+    let camFillLight = null;
     let tickFn = null;
     let activeSpec = {};
+    let activeShots = null;
     let sceneDuration = 8.0;
     let lookTarget = new THREE.Vector3(0, 1.9, -0.5);
 
@@ -82,6 +94,11 @@
       const aspect = width / Math.max(1, height);
       camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 45, aspect, 0.1, 160);
       lookTarget = new THREE.Vector3(0, spec.style_id === 'topperslab_edu_3d' ? 2.1 : 1.9, -0.5);
+      activeShots = null;
+
+      // Soft camera-side fill light so character faces stay readable on reverse close-up shots!
+      camFillLight = new THREE.PointLight('#fff6e8', 2.2, 24);
+      scene.add(camFillLight);
 
       const tex = createProceduralTextures(THREE);
       const backdropTex = await loadBackdropTexture(spec.backdrop_url || '');
@@ -102,6 +119,7 @@
             createAnimatedFlagPole: (fac, h) => createAnimatedFlagPole(THREE, fac, h),
             createHueyHelicopter: () => createHueyHelicopter(THREE),
             createMilitaryVehicle: (fac) => createMilitaryVehicle(THREE, fac),
+            createVintageCRTTelevision: (hl, sub, mood, sc) => createVintageCRTTelevision(THREE, hl, sub, mood, sc),
           });
           if (typeof customRes === 'function') {
             tickFn = customRes;
@@ -110,12 +128,15 @@
         } catch (err) {
           console.warn('Custom JS fallback to built-in builder:', err);
           scene = new THREE.Scene();
+          camFillLight = new THREE.PointLight('#fff6e8', 2.2, 24);
+          scene.add(camFillLight);
           usedCustom = false;
         }
       }
 
       if (!usedCustom) {
         const sid = String(spec.style_id || 'roblox_history_3d');
+        const variant = String(spec.set_variant || '');
         if (sid === 'topperslab_edu_3d') {
           tickFn = buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex);
         } else if (sid === 'fern_noir_3d') {
@@ -123,7 +144,24 @@
         } else if (sid === 'pixel_explainer_3d') {
           tickFn = buildVoxelExplainer3DScene(THREE, scene, spec, tex, backdropTex);
         } else {
-          tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex);
+          if (variant === 'tv_broadcast_living_room') {
+            tickFn = buildTvBroadcastLivingRoom(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'tv_news_studio') {
+            tickFn = buildTvNewsStudio(THREE, scene, spec, tex);
+          } else if (variant === 'street_crowd_despair_protest') {
+            tickFn = buildStreetCrowdDespairProtest(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'oval_office_desk_letter') {
+            tickFn = buildOvalOfficeDeskLetter(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'underground_tunnel_cutaway') {
+            tickFn = buildUndergroundTunnelCutaway(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'battlefield_trench_bombing') {
+            tickFn = buildBattlefieldTrenchBombing(THREE, scene, spec, tex, backdropTex);
+          } else {
+            tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex);
+          }
+          activeShots = (Array.isArray(spec.shots) && spec.shots.length > 0)
+            ? spec.shots
+            : getDefaultMultiShots(variant || 'embassy_rooftop_evac', aspect < 1);
         }
       }
 
@@ -138,7 +176,10 @@
       if (typeof tickFn === 'function') {
         tickFn(t, dt, Number(frameIdx || 0), Number(totalFrames || 1));
       }
-      updateCameraRig(camera, t, sceneDuration, activeSpec.camera_shot || 'slow_orbit', lookTarget);
+      updateCameraRig(camera, t, sceneDuration, activeSpec.camera_shot || 'slow_orbit', lookTarget, activeShots);
+      if (camFillLight) {
+        camFillLight.position.set(camera.position.x * 0.85, camera.position.y + 1.2, camera.position.z * 0.85);
+      }
       renderer.render(scene, camera);
       return renderer.domElement.toDataURL('image/jpeg', 0.92);
     };
