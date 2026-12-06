@@ -47,7 +47,10 @@ _LOCAL_RELOAD_ORDER = (
     "backend.reel_miner",
     "backend.channel_calendar",
     "backend.series_engine",
+    "render_engine.foley_sfx",
     "render_engine.audio_mixer",
+    "render_engine.motion_graphics",
+    "render_engine.subtitle_engine",
     "render_engine.thumbnail_studio",
     "backend.agent1_seo_storyboard",
     "backend.agent2_scene_scripter",
@@ -59,6 +62,9 @@ _CORE_CASCADE_MODULES = {
     "backend.config",
     "backend.renderers.ai_video",
     "storage.db",
+    "render_engine.foley_sfx",
+    "render_engine.audio_mixer",
+    "render_engine.thumbnail_studio",
 }
 
 
