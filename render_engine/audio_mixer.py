@@ -26,9 +26,10 @@ import subprocess
 import urllib.request
 import wave
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import imageio_ffmpeg
+import numpy as np
 from google.auth.transport.requests import Request as GoogleAuthRequest
 
 from backend.config import (
@@ -497,6 +498,269 @@ def _normalize_wav_lufs(src_wav: Path, dst_wav: Path, *, target_i: float = -15.0
         return dst_wav
 
 
+def _apply_hollywood_eq_master(src_wav: Path, dst_wav: Path, *, mode: str = "bgm", target_i: float = -14.5) -> Path:
+    """
+    Applies broadcast Hollywood bass/treble EQ + glue compression via FFmpeg and
+    safe zero-DC RMS normalization:
+    - `bgm`: Punchy sub-bass (+5.2dB @ 78Hz), speech-pocket dip (-3.2dB @ 1.35kHz),
+      crisp treble sparkle (+4.8dB @ 5.4kHz), gentle cinema compressor.
+    - `voice`: Clean rumble cut (75Hz), warm broadcast chest (+2.4dB @ 165Hz),
+      crisp vocal presence (+2.8dB @ 3.2kHz), smooth leveling.
+    """
+    if not src_wav.exists() or src_wav.stat().st_size < 256:
+        return dst_wav
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    af = (
+        "highpass=f=32,"
+        "bass=g=5.2:f=78:w=0.6,"
+        "equalizer=f=1350:width_type=q:w=0.9:g=-3.2,"
+        "treble=g=4.8:f=5400:w=0.65,"
+        "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=140"
+        if mode == "bgm"
+        else (
+            "highpass=f=75,"
+            "equalizer=f=165:width_type=q:w=1.1:g=2.4,"
+            "equalizer=f=3200:width_type=q:w=1.0:g=2.8,"
+            "acompressor=threshold=-20dB:ratio=2.2:attack=12:release=110"
+        )
+    )
+    eq_tmp = dst_wav.with_suffix(f".eq_{mode}.wav")
+    try:
+        subprocess.run(
+            [
+                ffmpeg_exe, "-y",
+                "-i", str(src_wav),
+                "-af", af,
+                "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                str(eq_tmp),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        _normalize_wav_lufs(eq_tmp, dst_wav, target_i=target_i)
+        eq_tmp.unlink(missing_ok=True)
+        return dst_wav
+    except Exception as exc:
+        logger.debug("Hollywood EQ master (%s) fell back to plain norm: %s", mode, exc)
+        eq_tmp.unlink(missing_ok=True)
+        return _normalize_wav_lufs(src_wav, dst_wav, target_i=target_i)
+
+
+def _synthesize_hollywood_script_synced_score(
+    output_wav: Path,
+    *,
+    duration_sec: float,
+    topic: str,
+    niche: str,
+    bgm_preset: str,
+    bgm_style_reference: str,
+    scene_timeline: Optional[List[Dict[str, Any]]] = None,
+) -> Path:
+    """
+    Fast vectorized NumPy Hollywood cinema score generator synced to `scene_timeline`:
+    combines deep sub-bass pulses, harmonic brass swells, rhythmic spiccato cello/synth
+    ostinato, taiko/cinematic drums, crisp treble ticks/air, and beat-synced risers &
+    sub-bass impact hits on Hook / Retention / Climax cuts.
+    """
+    sr = 24000
+    total_dur = max(8.0, float(duration_sec) + 3.0)
+    n = int(round(total_dur * sr))
+    t = np.arange(n, dtype=np.float32) / float(sr)
+
+    low_t = f"{topic} {niche} {bgm_preset} {bgm_style_reference}".lower()
+    is_devotional = any(
+        k in low_t
+        for k in (
+            "religious", "devotional", "bhakti", "shyam", "krishna", "khatu", "ram", "shiv",
+            "mahabharat", "hanuman", "temple", "spirit", "myth", "vedic", "gita", "bansuri", "tanpura",
+        )
+    )
+    is_edu_tech = (not is_devotional) and any(
+        k in low_t
+        for k in ("education", "science", "physics", "math", "topper", "tech", "ai", "space", "finance", "gadget", "startup")
+    )
+
+    intensity = np.full(n, 0.72, dtype=np.float32)
+    impact_times: List[float] = [0.08]
+    riser_times: List[float] = []
+
+    if scene_timeline:
+        high_kw = ("war", "vietnam", "embassy", "helicopter", "attack", "battle", "crisis", "panic", "collapse", "communist", "shock", "secret", "betray", "explosion", "escape", "climax", "breakthrough", "danger")
+        calm_kw = ("outro", "subscribe", "peace", "aftermath", "lesson", "summary", "quiet", "morning")
+        for sc_idx, item in enumerate(scene_timeline):
+            s0 = max(0.0, float(item.get("start_sec", 0.0)))
+            sd = max(1.0, float(item.get("duration_sec", 8.0)))
+            i0 = min(n, int(s0 * sr))
+            i1 = min(n, int((s0 + sd) * sr))
+            if i1 <= i0:
+                continue
+            phase = str(item.get("beat_phase", "")).lower()
+            blob = f"{item.get('chapter_label', '')} {item.get('voiceover_text', '')} {item.get('sfx_cue', '')}".lower()
+            lvl = 0.72
+            if "hook" in phase:
+                lvl = 0.94
+                if s0 > 0.2:
+                    impact_times.append(s0 + 0.06)
+            elif "climax" in phase:
+                lvl = 1.05
+                if s0 > 1.2:
+                    riser_times.append(s0)
+                impact_times.append(s0 + 0.05)
+            elif "retention" in phase:
+                lvl = 0.92
+                if s0 > 1.2:
+                    riser_times.append(s0)
+                impact_times.append(s0 + 0.05)
+            elif "outro" in phase:
+                lvl = 0.62
+            if any(k in blob for k in high_kw):
+                lvl = min(1.08, lvl + 0.14)
+                if sc_idx % 2 == 0 and s0 > 1.0:
+                    impact_times.append(s0 + 0.05)
+            elif any(k in blob for k in calm_kw):
+                lvl = max(0.50, lvl - 0.14)
+            intensity[i0:i1] = lvl
+        win = max(1, int(0.8 * sr))
+        kernel = np.ones(win, dtype=np.float32) / float(win)
+        intensity = np.convolve(intensity, kernel, mode="same").astype(np.float32)
+
+    if is_devotional:
+        bpm = 96.0
+        roots = np.array([73.42, 73.42, 55.00, 65.41], dtype=np.float32)
+        melody = np.array([293.66, 329.63, 369.99, 440.00, 493.88, 587.33, 659.25], dtype=np.float32)
+        is_minor = False
+    elif is_edu_tech:
+        bpm = 116.0
+        roots = np.array([55.00, 65.41, 73.42, 49.00], dtype=np.float32)
+        melody = np.array([220.00, 261.63, 329.63, 392.00, 440.00, 523.25, 659.25], dtype=np.float32)
+        is_minor = True
+    else:
+        bpm = 112.0
+        roots = np.array([73.42, 58.27, 65.41, 55.00], dtype=np.float32)
+        melody = np.array([293.66, 329.63, 349.23, 440.00, 466.16, 587.33, 659.25, 698.46], dtype=np.float32)
+        is_minor = True
+
+    beat_sec = 60.0 / bpm
+    bar_sec = beat_sec * 4.0
+    bar_idx = (np.floor(t / bar_sec).astype(np.int32)) % len(roots)
+    root_f = roots[bar_idx]
+    third_ratio = np.float32(1.1892 if is_minor else 1.2599)
+
+    dt = np.float32(1.0 / sr)
+    ph_root = np.cumsum(2.0 * np.pi * root_f * dt, dtype=np.float64).astype(np.float32)
+    ph_fifth = np.cumsum(2.0 * np.pi * (root_f * 1.4983) * dt, dtype=np.float64).astype(np.float32)
+    ph_third = np.cumsum(2.0 * np.pi * (root_f * third_ratio * 2.0) * dt, dtype=np.float64).astype(np.float32)
+    ph_high = np.cumsum(2.0 * np.pi * (root_f * 4.0) * dt, dtype=np.float64).astype(np.float32)
+
+    beat_pos = (t % beat_sec) / beat_sec
+    sub_pulse = np.exp(-beat_pos * 2.8) * 0.65 + 0.35
+    sub_bass = (0.62 * np.sin(ph_root) + 0.28 * np.sin(ph_root * 2.0) + 0.14 * np.tanh(1.8 * np.sin(ph_root))) * sub_pulse
+
+    bar_pos = (t % bar_sec) / bar_sec
+    brass_swell = np.sin(np.pi * bar_pos) ** 1.3
+    brass_pad = (
+        0.38 * np.tanh(1.5 * np.sin(ph_root * 2.0))
+        + 0.26 * np.sin(ph_fifth * 2.0)
+        + 0.20 * np.sin(ph_third)
+        + 0.14 * np.sin(ph_high)
+    ) * (0.45 + 0.55 * brass_swell)
+
+    eighth_sec = beat_sec * 0.5
+    eighth_idx = np.floor(t / eighth_sec).astype(np.int32)
+    eighth_pos = (t % eighth_sec) / eighth_sec
+    ost_pattern = np.array([0, 3, 2, 3, 1, 3, 5, 4], dtype=np.int32)
+    note_f = melody[ost_pattern[eighth_idx % len(ost_pattern)] % len(melody)]
+    ph_ost = np.cumsum(2.0 * np.pi * note_f * dt, dtype=np.float64).astype(np.float32)
+    ost_env = np.minimum(1.0, eighth_pos / 0.05) * np.exp(-eighth_pos * 5.2)
+    ostinato = (
+        0.52 * np.sin(ph_ost)
+        + 0.26 * np.sin(ph_ost * 2.0)
+        + 0.14 * np.sin(ph_ost * 3.0)
+        + 0.08 * np.sin(ph_ost * 4.0)
+    ) * ost_env
+
+    halfbar_idx = np.floor(t / (beat_sec * 2.0)).astype(np.int32)
+    halfbar_pos = (t % (beat_sec * 2.0)) / (beat_sec * 2.0)
+    lead_f = melody[(halfbar_idx * 2 + bar_idx) % len(melody)] * np.float32(2.0 if not is_devotional else 1.0)
+    vib = 1.0 + 0.004 * np.sin(2.0 * np.pi * 5.4 * t)
+    ph_lead = np.cumsum(2.0 * np.pi * lead_f * vib * dt, dtype=np.float64).astype(np.float32)
+    lead_env = np.sin(np.pi * halfbar_pos) ** 1.4
+    lead_air = (0.65 * np.sin(ph_lead) + 0.25 * np.sin(ph_lead * 2.0) + 0.10 * np.sin(ph_lead * 3.0)) * lead_env
+
+    rng = np.random.default_rng(4242)
+    white_n = rng.uniform(-1.0, 1.0, size=n).astype(np.float32)
+    hi_noise = np.empty_like(white_n)
+    hi_noise[0] = 0.0
+    hi_noise[1:] = (white_n[1:] - white_n[:-1]) * 0.65
+
+    bar_beat = (t % bar_sec) / beat_sec
+    kick_env = np.zeros(n, dtype=np.float32)
+    for b_hit, amp in ((0.0, 1.0), (2.0, 0.72), (3.5, 0.55)):
+        dist = bar_beat - b_hit
+        mask = (dist >= 0.0) & (dist < 0.35)
+        kick_env[mask] = np.maximum(kick_env[mask], np.float32(amp) * np.exp(-dist[mask] * 14.0))
+    kick_pitch = 48.0 + 52.0 * kick_env
+    ph_kick = np.cumsum(2.0 * np.pi * kick_pitch * dt, dtype=np.float64).astype(np.float32)
+    taiko_drums = np.sin(ph_kick) * kick_env
+
+    sixteenth_sec = beat_sec * 0.25
+    six_pos = (t % sixteenth_sec) / sixteenth_sec
+    tick_accent = np.where((np.floor(t / sixteenth_sec).astype(np.int32) % 2) == 0, 1.0, 0.55).astype(np.float32)
+    tick_env = np.exp(-six_pos * 18.0) * tick_accent
+    cinema_ticks = hi_noise * tick_env
+
+    # Downbeat metallic cinema cymbal / air shimmer (adds crisp Hollywood treble sparkle)
+    crash_env = np.exp(-bar_pos * 6.0).astype(np.float32)
+    shimmer_freq = lead_f * np.float32(4.0)
+    ph_shim = np.cumsum(2.0 * np.pi * shimmer_freq * dt, dtype=np.float64).astype(np.float32)
+    cymbal_air = (0.72 * hi_noise * crash_env) + (0.28 * np.sin(ph_shim) * lead_env)
+
+    mix = (
+        0.34 * sub_bass * (0.75 + 0.35 * intensity)
+        + 0.25 * brass_pad * (0.70 + 0.40 * intensity)
+        + 0.22 * ostinato * (0.55 + 0.55 * intensity)
+        + 0.14 * lead_air * (0.50 + 0.50 * intensity)
+        + 0.30 * taiko_drums * np.clip((intensity - 0.52) * 1.9, 0.20, 1.15)
+        + 0.17 * cinema_ticks * np.clip((intensity - 0.42) * 1.6, 0.25, 1.05)
+        + 0.12 * cymbal_air * np.clip((intensity - 0.45) * 1.4, 0.22, 1.0)
+    )
+
+    for r_t in sorted(set(round(x, 2) for x in riser_times)):
+        i_end = min(n, int(r_t * sr))
+        r_len = min(i_end, int(1.15 * sr))
+        if r_len > 200:
+            p = np.linspace(0.0, 1.0, r_len, dtype=np.float32)
+            sl = slice(i_end - r_len, i_end)
+            riser_sig = (p ** 2.5) * (0.45 * hi_noise[sl] + 0.22 * np.sin(2.0 * np.pi * (180.0 + 700.0 * p * p) * p))
+            mix[sl] += riser_sig
+
+    for imp_t in sorted(set(round(x, 2) for x in impact_times)):
+        i0 = max(0, min(n - 1, int(imp_t * sr)))
+        imp_len = min(n - i0, int(1.45 * sr))
+        if imp_len > 200:
+            ti = np.arange(imp_len, dtype=np.float32) / float(sr)
+            env_i = np.minimum(1.0, ti / 0.01) * np.exp(-ti * 2.4)
+            fi = 38.0 + 56.0 * np.exp(-ti * 8.0)
+            ph_i = np.cumsum(2.0 * np.pi * fi * dt, dtype=np.float64).astype(np.float32)
+            mix[i0 : i0 + imp_len] += 0.46 * env_i * (np.sin(ph_i) + 0.35 * hi_noise[i0 : i0 + imp_len] * np.exp(-ti * 9.0))
+
+    fade_in_n = min(n // 8, int(0.6 * sr))
+    fade_out_n = min(n // 6, int(1.8 * sr))
+    mix[:fade_in_n] *= np.linspace(0.0, 1.0, fade_in_n, dtype=np.float32)
+    mix[-fade_out_n:] *= np.linspace(1.0, 0.0, fade_out_n, dtype=np.float32)
+    mix = np.tanh(mix * 1.15).astype(np.float32)
+    pcm = np.clip(mix * 28000.0, -32767.0, 32767.0).astype("<i2")
+
+    output_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+    return output_wav
+
+
 def generate_niche_bgm_stem(
     output_wav_path: Path,
     *,
@@ -506,16 +770,18 @@ def generate_niche_bgm_stem(
     duration_sec: float,
     bgm_preset: str = DEFAULT_BGM_PRESET,
     custom_bgm_path: Optional[Path] = None,
+    scene_timeline: Optional[List[Dict[str, Any]]] = None,
     config: Optional[OmniStudioConfig] = None,
     use_lyria_api: bool = True,
 ) -> Path:
     """
-    Composes or adapts studio-quality instrumental background music tailored to the user's chosen
-    Background Score Style, Niche (including dedicated Religious & Devotional), or custom upload:
-    - Priority 0: User's own uploaded `.mp3`/`.wav` BGM track (seamlessly looped & normalized!)
-    - Priority 1 (Vertex AI ADC): Google Vertex AI `lyria-002` (`us-central1`, 2 seamless crossfaded variations!)
-    - Priority 2 (AI Studio Key): `lyria-3.5` via Interactions API
-    - Priority 3 (Offline Fallback): Warm devotional tanpura/raag or orchestral ambient drone (normalized -15 dBFS)
+    Composes or adapts Hollywood-mastered instrumental background score tailored to the script:
+    - Priority 0: User's own uploaded `.mp3`/`.wav` BGM track (Hollywood Bass/Treble EQ + normalized!)
+    - Priority 1 (Vertex AI ADC): Google Vertex AI `lyria-002` (2 crossfaded stems + Hollywood EQ!)
+    - Priority 2 (AI Studio Key): `lyria-3.5` + Hollywood EQ!
+    - Priority 3 ($0 Hollywood Procedural Film Score): Multi-layer NumPy cinema score synced to
+      `scene_timeline` (sub-bass, brass swells, spiccato ostinato, taiko drums, crisp treble ticks,
+      and scene-cut risers/impacts) + Hollywood Bass/Treble EQ mastering!
     """
     cfg = config or OmniStudioConfig()
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -526,11 +792,11 @@ def generate_niche_bgm_stem(
     custom_path_obj = Path(custom_bgm_path) if custom_bgm_path else None
     using_custom = bool(custom_path_obj and custom_path_obj.exists())
 
-    # Build a deterministic signature so switching BGM presets in Step 3 ALWAYS regenerates fresh music!
+    tl_tag = f"|tl:{len(scene_timeline or [])}"
     sig_seed = (
-        f"custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
+        f"v3_hollywood|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
         if using_custom and custom_path_obj is not None
-        else f"preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}"
+        else f"v3_hollywood|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}"
     )
     sig_hash = hashlib.sha1(sig_seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
 
@@ -556,7 +822,7 @@ def generate_niche_bgm_stem(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-            _normalize_wav_lufs(raw_long, output_wav_path, target_i=-15.0)
+            _apply_hollywood_eq_master(raw_long, output_wav_path, mode="bgm", target_i=-14.5)
             raw_long.unlink(missing_ok=True)
             if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
                 engine_meta_path.write_text(f"custom_bgm({custom_path_obj.name}) [sig:{sig_hash}]", encoding="utf-8")
@@ -647,7 +913,7 @@ def generate_niche_bgm_stem(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                _normalize_wav_lufs(raw_long, output_wav_path, target_i=-15.0)
+                _apply_hollywood_eq_master(raw_long, output_wav_path, mode="bgm", target_i=-14.5)
                 for p in stem_files + [stitched_loop, raw_long]:
                     p.unlink(missing_ok=True)
                 if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
@@ -692,7 +958,7 @@ def generate_niche_bgm_stem(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                _normalize_wav_lufs(raw_long, output_wav_path, target_i=-15.0)
+                _apply_hollywood_eq_master(raw_long, output_wav_path, mode="bgm", target_i=-14.5)
                 tmp_stem.unlink(missing_ok=True)
                 raw_long.unlink(missing_ok=True)
                 if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
@@ -701,68 +967,20 @@ def generate_niche_bgm_stem(
         except Exception as exc:
             logger.info("Lyria 3.5 BGM stem fell back to warm harmonic orchestral bed: %s", exc)
 
-    # 3. Priority 3: Warm atmospheric cinematic orchestral/tanpura drone bed (offline fallback, normalized -15 dBFS)
-    sr = 24000
-    loop_dur = min(32.0, max(16.0, duration_sec))
-    n_loop = int(loop_dur * sr)
-    low_t = f"{topic} {niche} {bgm_preset} {bgm_style_reference}".lower()
-    is_indian_devotional = any(
-        k in low_t for k in (
-            "religious", "devotional", "bhakti", "shyam", "krishna", "khatu", "ram", "shiv",
-            "mahabharat", "barbarik", "temple", "spirit", "myth", "vedic", "gita", "bansuri", "tanpura",
-        )
+    # 3. Priority 3: Hollywood Multi-Layer Script-Synced Cinema Score ($0, rich bass + treble EQ!)
+    raw_hollywood = output_wav_path.with_suffix(".hollywood_raw.wav")
+    _synthesize_hollywood_script_synced_score(
+        raw_hollywood,
+        duration_sec=duration_sec,
+        topic=topic,
+        niche=niche,
+        bgm_preset=bgm_preset,
+        bgm_style_reference=bgm_style_reference,
+        scene_timeline=scene_timeline,
     )
-    # Use warm resonant D-major tanpura/drone + gentle flute melody for Indian devotional/mythology, else warm strings
-    chord_roots = [146.83, 146.83, 110.0, 130.81] if is_indian_devotional else [110.0, 130.81, 146.83, 98.0]
-    raag_bhupali = [293.66, 329.63, 369.99, 440.00, 493.88, 587.33]  # D major pentatonic (Raag Bhupali)
-    buf = bytearray(n_loop * 2)
-    for i in range(n_loop):
-        t = i / float(sr)
-        bar_idx = int(t // 4.0) % len(chord_roots)
-        root = chord_roots[bar_idx]
-        fifth = root * 1.4983
-        third = root * (1.2599 if is_indian_devotional else 1.1892)
-        swell = 0.68 + 0.32 * math.sin(2.0 * math.pi * 0.125 * t)
-        pad = (
-            0.46 * math.sin(2.0 * math.pi * root * t)
-            + 0.28 * math.sin(2.0 * math.pi * fifth * t)
-            + 0.16 * math.sin(2.0 * math.pi * third * t)
-            + 0.10 * math.sin(2.0 * math.pi * (root * 0.5) * t)
-        )
-        flute = 0.0
-        if is_indian_devotional:
-            note_f = raag_bhupali[int(t // 2.0) % len(raag_bhupali)]
-            note_p = (t % 2.0) / 2.0
-            vib = 1.0 + 0.006 * math.sin(2.0 * math.pi * 5.2 * t)
-            flute = 0.22 * (math.sin(math.pi * note_p) ** 1.5) * math.sin(2.0 * math.pi * note_f * vib * t)
-        val = int(14000 * swell * (pad + flute))
-        struct.pack_into("<h", buf, i * 2, max(-32767, min(32767, val)))
-
-    loop_wav = output_wav_path.with_suffix(".loop.wav")
-    with wave.open(str(loop_wav), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(buf)
-
-    raw_long = output_wav_path.with_suffix(".fallback_long.wav")
-    subprocess.run(
-        [
-            ffmpeg_exe, "-y",
-            "-stream_loop", "-1", "-i", str(loop_wav),
-            "-t", f"{duration_sec + 6.0:.2f}",
-            "-af", "lowpass=f=2200",
-            "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
-            str(raw_long),
-        ],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    _normalize_wav_lufs(raw_long, output_wav_path, target_i=-15.0)
-    loop_wav.unlink(missing_ok=True)
-    raw_long.unlink(missing_ok=True)
-    engine_meta_path.write_text(f"warm_devotional_fallback [sig:{sig_hash}]" if is_indian_devotional else f"warm_harmonic_fallback [sig:{sig_hash}]", encoding="utf-8")
+    _apply_hollywood_eq_master(raw_hollywood, output_wav_path, mode="bgm", target_i=-14.5)
+    raw_hollywood.unlink(missing_ok=True)
+    engine_meta_path.write_text(f"hollywood_script_synced_score [sig:{sig_hash}]", encoding="utf-8")
     return output_wav_path
 
 
@@ -792,10 +1010,10 @@ def mix_scene_master_audio(
     sr = 24000
     n_total = int(exact_samples) if (exact_samples and exact_samples > 0) else max(1, int(round(target_duration_sec * sr)))
 
-    # Normalize voiceover stem cleanly to -14 LUFS so voice/BGM/Foley levels are always balanced
+    # Master narrator voiceover with broadcast chest warmth & presence clarity (-13.5 dBFS)
     norm_voice = output_master_wav.with_suffix(".vnorm.wav")
     if voice_wav_path.exists():
-        _normalize_wav_lufs(voice_wav_path, norm_voice, target_i=-14.0)
+        _apply_hollywood_eq_master(voice_wav_path, norm_voice, mode="voice", target_i=-13.5)
     voice_src = norm_voice if norm_voice.exists() and norm_voice.stat().st_size > 1024 else voice_wav_path
 
     def _read_slice(path: Optional[Path], start_sample: int, count: int, loop: bool = True) -> List[int]:

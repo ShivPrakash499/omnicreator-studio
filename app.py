@@ -4649,6 +4649,9 @@ elif step == 3:
                     key="render_bgm_preset_sel",
                 )
                 st.session_state["omni_bgm_preset"] = selected_bgm_preset_s3
+                st.caption(
+                    "🎬 Hollywood Bass/Treble EQ + vocal-pocket mastering & script-synced risers/impacts are active automatically."
+                )
             with rc2:
                 bgm_level_label = st.selectbox(
                     "🎵 Background Music Volume:",
@@ -4667,7 +4670,7 @@ elif step == 3:
                 }
                 selected_bgm_duck_db = bgm_level_map[bgm_level_label]
                 enable_foley_sfx = st.checkbox(
-                    "🔊 Realistic Scene Sound Effects",
+                    "🔊 Realistic Script-Synced Cinema SFX & Impacts",
                     value=True,
                     key="opt_enable_foley_sfx",
                 )
@@ -4840,7 +4843,7 @@ elif step == 3:
                         format_func=lambda t: "🏆 Highest Tier (Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (2.1)",
                         key=f"s3_zc_nb_tier_{pid}",
                     )
-                zc_o4, zc_o5 = st.columns(2)
+                zc_o4, zc_o5, zc_o6 = st.columns(3)
                 with zc_o4:
                     zc_use_ai_thumb = st.checkbox(
                         "🖼️ Generate High-CTR Thumbnail via Nano Banana (Highest Tier)",
@@ -4852,6 +4855,16 @@ elif step == 3:
                         "🎬 Auto-fetch free stock fallback for any still-missing scenes",
                         value=False,
                         key=f"s3_zc_autofill_{pid}",
+                    )
+                with zc_o6:
+                    zc_use_lyria = st.checkbox(
+                        "🎼 Google Lyria AI Film Score (off = $0 Hollywood Score)",
+                        value=False,
+                        help=(
+                            "When ON, generates an AI orchestral score via Google Lyria (~$0.05) with Hollywood Bass/Treble EQ. "
+                            "When OFF, builds a $0 script-synced Hollywood score (sub-bass swells, brass, spiccato strings, taiko drums & beat-synced impacts)."
+                        ),
+                        key=f"s3_zc_lyria_{pid}",
                     )
 
                 px_k_s3, pb_k_s3 = get_free_stock_api_keys(db=db, config=cfg)
@@ -4889,7 +4902,7 @@ elif step == 3:
                             "prefer_fast_local_tts": True,
                             "use_ai_thumbnail": bool(zc_use_ai_thumb),
                             "tts_engine_preference": zc_tts_choice,
-                            "use_lyria_bgm": False,
+                            "use_lyria_bgm": bool(zc_use_lyria),
                             "zero_cost_auto_stock_missing": bool(zc_auto_fill),
                             "pexels_api_key": px_k_s3,
                             "pixabay_api_key": pb_k_s3,
@@ -4936,9 +4949,9 @@ elif step == 3:
                 <div class="omni-cost-card">
                     <div>
                         <div class="omni-cost-main">🧊 Three.js 3D Code Video Engine — Roblox History &amp; ToppersLab 3D Science</div>
-                        <div class="omni-cost-sub">Generates true WebGL 3D animated videos directly from `.js` code using headless Chrome + Three.js + FFmpeg — uses <b>0 Flow Credits</b> &amp; <b>0 Veo/Omni Credits</b>!</div>
+                        <div class="omni-cost-sub">Generates true WebGL 3D scenes with <b>script-matched time-of-day lighting</b>, <b>faction-badged uniforms</b> (US Flag / Communist Star / Press), <b>animated Huey/flags/vehicles</b>, and <b>Nano Banana realistic scenic backdrops</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
                     </div>
-                    <span class="omni-cost-save">$0 CREDITS · CODE 3D</span>
+                    <span class="omni-cost-save">$0 VIDEO CREDITS</span>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -5015,26 +5028,49 @@ elif step == 3:
                         key=f"s3_3js_fps_{pid}",
                     )
 
-                tj_o1, tj_o2, tj_o3 = st.columns(3)
+                tj_o1, tj_o2 = st.columns(2)
                 with tj_o1:
+                    tj_nb_bg = st.checkbox(
+                        "🍌 Nano Banana Realistic Scenic Backdrops (Recommended)",
+                        value=True,
+                        help=(
+                            "Generates realistic environment panorama backdrops behind the 3D stage "
+                            "(e.g. Saigon skyline, US Embassy rooftop, daylight jungle, historic halls) "
+                            "matching the script's time of day instead of flat dark backgrounds."
+                        ),
+                        key=f"s3_3js_nb_bg_{pid}",
+                    )
+                with tj_o2:
                     tj_skip = st.checkbox(
                         "⏭️ Skip already attached scenes",
                         value=True,
                         key=f"s3_3js_skip_{pid}",
                     )
-                with tj_o2:
+
+                tj_o3, tj_o4, tj_o5 = st.columns(3)
+                with tj_o3:
                     tj_ai_dir = st.checkbox(
                         "🧠 AI Scene Choreographer (Gemini JSON)",
                         value=bool(cfg.has_valid_gemini_key),
                         disabled=not bool(cfg.has_valid_gemini_key),
                         key=f"s3_3js_aidir_{pid}",
                     )
-                with tj_o3:
+                with tj_o4:
                     tj_custom_js = st.checkbox(
                         "✨ AI Custom `.js` per Scene (Experimental)",
                         value=False,
                         disabled=not bool(cfg.has_valid_gemini_key),
                         key=f"s3_3js_customjs_{pid}",
+                    )
+                with tj_o5:
+                    tj_use_lyria = st.checkbox(
+                        "🎼 Google Lyria AI Score (off = $0 Hollywood Score)",
+                        value=False,
+                        help=(
+                            "When assembling the final 3D video: ON uses Google Lyria AI film score (~$0.05) "
+                            "with Hollywood Bass/Treble mastering; OFF uses the $0 Script-Synced Hollywood Score."
+                        ),
+                        key=f"s3_3js_lyria_{pid}",
                     )
 
                 tb1, tb2 = st.columns(2)
@@ -5078,6 +5114,9 @@ elif step == 3:
                             "skip_attached_scenes": tgt_skip,
                             "use_ai_director": bool(tj_ai_dir),
                             "generate_custom_js": bool(tj_custom_js),
+                            "use_nanobanana_backdrops": bool(tj_nb_bg),
+                            "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                            "nano_banana_tier": "highest",
                             "config": cfg,
                             "db": db,
                         },
@@ -5153,7 +5192,7 @@ elif step == 3:
                                 "prefer_fast_local_tts": True,
                                 "use_ai_thumbnail": True,
                                 "tts_engine_preference": st.session_state.get(f"s3_zc_tts_{pid}", "edge_tts"),
-                                "use_lyria_bgm": False,
+                                "use_lyria_bgm": bool(tj_use_lyria),
                                 "zero_cost_auto_stock_missing": False,
                                 "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                                 "nano_banana_tier": "highest",

@@ -8,7 +8,7 @@
       margin: 0;
       padding: 0;
       overflow: hidden;
-      background: #07090f;
+      background: #101828;
     }
     canvas {
       display: block;
@@ -23,6 +23,9 @@
       createRobloxCharacter,
       animateRobloxCharacter,
       createCalloutBillboard,
+      createAnimatedFlagPole,
+      createHueyHelicopter,
+      createMilitaryVehicle,
       buildRobloxHistoryScene,
       buildToppersLab3DScene,
       buildFernNoir3DScene,
@@ -36,9 +39,22 @@
     let tickFn = null;
     let activeSpec = {};
     let sceneDuration = 8.0;
-    let lookTarget = new THREE.Vector3(0, 1.85, -0.4);
+    let lookTarget = new THREE.Vector3(0, 1.9, -0.5);
 
-    window.__initScene = function(spec = {}) {
+    async function loadBackdropTexture(url) {
+      if (!url) return null;
+      return new Promise((resolve) => {
+        const loader = new THREE.TextureLoader();
+        loader.load(
+          url,
+          (t) => resolve(t),
+          undefined,
+          () => resolve(null)
+        );
+      });
+    }
+
+    window.__initScene = async function(spec = {}) {
       activeSpec = spec || {};
       const width = Number(spec.width || 1280);
       const height = Number(spec.height || 720);
@@ -54,7 +70,7 @@
         renderer.shadowMap.enabled = true;
         renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.1;
+        renderer.toneMappingExposure = 1.15;
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         document.body.innerHTML = '';
         document.body.appendChild(renderer.domElement);
@@ -64,10 +80,11 @@
 
       scene = new THREE.Scene();
       const aspect = width / Math.max(1, height);
-      camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 44, aspect, 0.1, 120);
-      lookTarget = new THREE.Vector3(0, spec.style_id === 'topperslab_edu_3d' ? 2.1 : 1.75, -0.4);
+      camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 45, aspect, 0.1, 160);
+      lookTarget = new THREE.Vector3(0, spec.style_id === 'topperslab_edu_3d' ? 2.1 : 1.9, -0.5);
 
       const tex = createProceduralTextures(THREE);
+      const backdropTex = await loadBackdropTexture(spec.backdrop_url || '');
       let usedCustom = false;
 
       if (spec.custom_scene_js && String(spec.custom_scene_js).trim()) {
@@ -78,9 +95,13 @@
           );
           const customRes = factory(THREE, scene, camera, spec, {
             tex,
+            backdropTex,
             createRobloxCharacter: (o) => createRobloxCharacter(THREE, o),
             animateRobloxCharacter,
             createCalloutBillboard: (txt, hex, sub) => createCalloutBillboard(THREE, txt, hex, sub),
+            createAnimatedFlagPole: (fac, h) => createAnimatedFlagPole(THREE, fac, h),
+            createHueyHelicopter: () => createHueyHelicopter(THREE),
+            createMilitaryVehicle: (fac) => createMilitaryVehicle(THREE, fac),
           });
           if (typeof customRes === 'function') {
             tickFn = customRes;
@@ -96,18 +117,18 @@
       if (!usedCustom) {
         const sid = String(spec.style_id || 'roblox_history_3d');
         if (sid === 'topperslab_edu_3d') {
-          tickFn = buildToppersLab3DScene(THREE, scene, spec, tex);
+          tickFn = buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex);
         } else if (sid === 'fern_noir_3d') {
-          tickFn = buildFernNoir3DScene(THREE, scene, spec, tex);
+          tickFn = buildFernNoir3DScene(THREE, scene, spec, tex, backdropTex);
         } else if (sid === 'pixel_explainer_3d') {
-          tickFn = buildVoxelExplainer3DScene(THREE, scene, spec, tex);
+          tickFn = buildVoxelExplainer3DScene(THREE, scene, spec, tex, backdropTex);
         } else {
-          tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex);
+          tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex);
         }
       }
 
       window.__renderFrame(0, 240, 24);
-      return { ok: true, usedCustom };
+      return { ok: true, usedCustom, hasBackdrop: Boolean(backdropTex) };
     };
 
     window.__renderFrame = function(frameIdx, totalFrames, fps) {

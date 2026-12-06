@@ -341,6 +341,109 @@ def _add_tech_drive_pulse(buf: List[float], duration_sec: float, *, rng: random.
         buf[i] += 0.34 * env * (hum + 0.55 * air[i])
 
 
+def _add_cinema_riser_and_sub_drop(buf: List[float], hit_sec: float, *, rng: random.Random) -> None:
+    """Hollywood reverse-air tension riser feeding into a deep punchy sub-bass boom drop."""
+    sr = SAMPLE_RATE
+    hit_i = max(int(0.08 * sr), min(len(buf) - 1, int(hit_sec * sr)))
+    # 1. Reverse air tension riser leading into hit_sec (up to 1.1s)
+    rise_len = min(hit_i, int(1.05 * sr))
+    if rise_len > int(0.15 * sr):
+        raw_r = [rng.uniform(-1.0, 1.0) for _ in range(rise_len)]
+        band_r = _one_pole_bandpass(raw_r, 650.0, 5200.0, sr)
+        start_r = hit_i - rise_len
+        for k in range(rise_len):
+            p = k / float(rise_len)
+            env = (p ** 2.4) * 0.55
+            shimmer = 0.16 * math.sin(2.0 * math.pi * (240.0 + 620.0 * (p ** 2)) * (k / float(sr)))
+            buf[start_r + k] += env * (band_r[k] * 1.4 + shimmer)
+
+    # 2. Deep cinematic sub-bass drop (82Hz -> 34Hz pitch dive + warm transient click)
+    drop_len = min(len(buf) - hit_i, int(1.65 * sr))
+    for k in range(max(0, drop_len)):
+        t = k / float(sr)
+        env = min(1.0, t / 0.012) * math.exp(-t * 2.2)
+        f_inst = 36.0 + 48.0 * math.exp(-t * 7.5)
+        sub = 0.72 * math.sin(2.0 * math.pi * f_inst * t) + 0.28 * math.sin(2.0 * math.pi * (f_inst * 2.0) * t)
+        buf[hit_i + k] += 0.68 * env * sub
+
+
+def _add_helicopter_rotor_thump(buf: List[float], duration_sec: float, *, rng: random.Random) -> None:
+    """Authentic Huey helicopter twin-blade low-frequency thump + distant turbine air."""
+    sr = SAMPLE_RATE
+    n = len(buf)
+    raw_n = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    air_wash = _one_pole_bandpass(raw_n, 110.0, 1450.0, sr)
+    blade_hz = 11.5  # Classic Huey twin-blade slap cadence
+    for i in range(n):
+        t = i / float(sr)
+        macro = min(1.0, t / 0.6) * min(1.0, max(0.0, (duration_sec - t) / 0.6))
+        # Sharp aerodynamic slap envelope each blade pass
+        phase = (t * blade_hz) % 1.0
+        slap = math.exp(-phase * 7.5)
+        thump = math.sin(2.0 * math.pi * 64.0 * t) * slap
+        turbine = 0.08 * math.sin(2.0 * math.pi * 410.0 * t)
+        buf[i] += 0.42 * macro * (0.75 * thump + 0.65 * air_wash[i] * (0.45 + 0.55 * slap) + turbine)
+
+
+def _add_teletype_radio_intel(buf: List[float], duration_sec: float, *, rng: random.Random) -> None:
+    """Documentary classified teletype / typewriter clicks & subtle warm radio static."""
+    sr = SAMPLE_RATE
+    n = len(buf)
+    # Soft bandpassed radio carrier hiss bed
+    raw_n = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    hiss = _one_pole_bandpass(raw_n, 900.0, 3800.0, sr)
+    for i in range(n):
+        t = i / float(sr)
+        env = min(1.0, t / 0.25) * min(1.0, max(0.0, (duration_sec - t) / 0.35))
+        buf[i] += 0.14 * env * hiss[i]
+    # Crisp rhythmic teletype key bursts in the opening 2.4s
+    burst_end = min(duration_sec - 0.5, 2.6)
+    t_cur = 0.25
+    while t_cur < burst_end:
+        s0 = int(t_cur * sr)
+        click_len = min(n - s0, int(0.018 * sr))
+        for k in range(max(0, click_len)):
+            tk = k / float(sr)
+            env = math.exp(-tk * 220.0)
+            click = (math.sin(2.0 * math.pi * 2450.0 * tk) + 0.6 * math.sin(2.0 * math.pi * 4200.0 * tk))
+            buf[s0 + k] += 0.30 * env * click
+        t_cur += rng.uniform(0.065, 0.14)
+
+
+def _add_ticking_suspense_clock(buf: List[float], duration_sec: float, *, rng: random.Random) -> None:
+    """Dunkirk / Hans-Zimmer style crisp high-treble suspense clock tick (every 0.5s)."""
+    del rng
+    sr = SAMPLE_RATE
+    n = len(buf)
+    step_s = 0.5
+    t_cur = 0.5
+    tick_idx = 0
+    while t_cur < duration_sec - 0.3:
+        s0 = int(t_cur * sr)
+        t_len = min(n - s0, int(0.032 * sr))
+        f_hi = 3600.0 if (tick_idx % 2 == 0) else 2950.0
+        for k in range(max(0, t_len)):
+            tk = k / float(sr)
+            env = math.exp(-tk * 145.0)
+            sig = 0.65 * math.sin(2.0 * math.pi * f_hi * tk) + 0.35 * math.sin(2.0 * math.pi * (f_hi * 1.62) * tk)
+            buf[s0 + k] += 0.28 * env * sig
+        t_cur += step_s
+        tick_idx += 1
+
+
+def _add_crowd_street_ambience(buf: List[float], duration_sec: float, *, rng: random.Random) -> None:
+    """Textured outdoor historic city / crowd murmur & distant march cadence."""
+    sr = SAMPLE_RATE
+    n = len(buf)
+    raw_n = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    murmur = _one_pole_bandpass(raw_n, 180.0, 1250.0, sr)
+    for i in range(n):
+        t = i / float(sr)
+        env = min(1.0, t / 0.45) * min(1.0, max(0.0, (duration_sec - t) / 0.45))
+        swell = 0.70 + 0.30 * math.sin(2.0 * math.pi * 0.31 * t)
+        buf[i] += 0.30 * env * swell * murmur[i]
+
+
 def synthesize_scene_foley_fallback(
     output_foley_wav: Path,
     *,
@@ -348,19 +451,44 @@ def synthesize_scene_foley_fallback(
     visual_prompt: str,
     duration_sec: float,
     scene_index: int = 1,
+    beat_phase: str = "",
+    voiceover_text: str = "",
 ) -> Optional[Path]:
     """
-    Synthesizes realistic, scene-matched procedural Foley SFX ONLY when native Omni/Veo Foley
-    is unavailable. Matches physical cues (arrow release, revolving chakra, thunder, fire,
-    rain, temple resonance, sci-fi/engine pulse). Returns `None` for calm scenes so no artificial
-    or cartoon noises ever clutter the soundtrack.
+    Synthesizes realistic, script-synced Hollywood cinema Foley & transition impacts when native
+    Omni/Veo Foley is unavailable. Matches physical & documentary cues (helicopter rotor, teletype/radio,
+    artillery/war boom, ticking suspense clock, crowd street ambience, arrows, chakra, thunder, fire,
+    rain, temple resonance, optics/tech whoosh) + beat-synced cinema risers & sub-bass hits.
     """
-    text = f"{sfx_cue or ''} {visual_prompt or ''}".lower()
+    text = f"{sfx_cue or ''} {visual_prompt or ''} {voiceover_text or ''}".lower()
+    phase_low = (beat_phase or "").lower()
     dur = max(2.0, float(duration_sec))
     n_samples = int(round(dur * SAMPLE_RATE))
     buf = [0.0] * n_samples
     rng = random.Random(1009 + scene_index * 97)
     triggered = False
+
+    # Beat-synced Hollywood cinema impact on Hook, Climax, or Micro-Retention shifts
+    if scene_index == 1 or any(tok in phase_low for tok in ("hook", "climax", "retention")):
+        hit_at = 0.14 if scene_index == 1 else min(1.15, dur * 0.18)
+        _add_cinema_riser_and_sub_drop(buf, hit_at, rng=rng)
+        triggered = True
+
+    if any(k in text for k in ("helicopter", "huey", "chopper", "evacuat", "airlift", "rooftop")):
+        _add_helicopter_rotor_thump(buf, dur, rng=rng)
+        triggered = True
+
+    if any(k in text for k in ("embassy", "radio", "classified", "telegram", "cable", "document", "report", "intel", "press", "newspaper", "president", "officer", "diplomat", "briefing")):
+        _add_teletype_radio_intel(buf, dur, rng=rng)
+        triggered = True
+
+    if any(k in text for k in ("secret", "countdown", "panic", "trapped", "crisis", "warning", "escape", "betray", "tension", "shock", "clock", "hours", "deadline")):
+        _add_ticking_suspense_clock(buf, dur, rng=rng)
+        triggered = True
+
+    if any(k in text for k in ("crowd", "protest", "saigon", "street", "refugee", "march", "troops", "people", "city", "town")):
+        _add_crowd_street_ambience(buf, dur, rng=rng)
+        triggered = True
 
     if any(k in text for k in ("arrow", "bowstring", "bow ", "baana", "teer", "barbarik", "archery", "spear", "sword", "blade")):
         flaming = any(k in text for k in ("flam", "fire", "glow", "burn", "spark", "agni"))
@@ -374,7 +502,7 @@ def synthesize_scene_foley_fallback(
         _add_revolving_chakra_vortex(buf, dur, rng=rng)
         triggered = True
 
-    if any(k in text for k in ("thunder", "lightning", "storm", "war drum", "battle", "explosion", "impact", "crash", "earthquake", "blast")):
+    if any(k in text for k in ("thunder", "lightning", "storm", "war drum", "battle", "explosion", "impact", "crash", "earthquake", "blast", "artillery", "bomb", "gunfire", "vietnam", "war ", "invasion", "siege", "fall of", "communist", "tank")):
         _add_thunder_or_war_impact(buf, min(0.8, dur * 0.12), rng=rng)
         triggered = True
 
@@ -386,16 +514,21 @@ def synthesize_scene_foley_fallback(
         _add_fire_crackle_bed(buf, dur, rng=rng)
         triggered = True
 
-    if any(k in text for k in ("rain", "wet asphalt", "monsoon", "ocean", "river", "waterfall", "wind", "mist")):
+    if any(k in text for k in ("rain", "wet asphalt", "monsoon", "ocean", "river", "waterfall", "wind", "mist", "jungle")):
         _add_rain_wind_ambience(buf, dur, rng=rng)
         triggered = True
 
-    if not triggered and any(k in text for k in ("lidar", "autonomous", "highway", "engine", "rocket", "spacecraft", "server", "quantum", "laser")):
+    if not triggered and any(k in text for k in ("lidar", "autonomous", "highway", "engine", "rocket", "spacecraft", "server", "quantum", "laser", "mirror", "lens", "optics", "atom", "formula", "physics")):
         _add_tech_drive_pulse(buf, dur, rng=rng)
         triggered = True
 
     if not triggered:
-        return None
+        # Subtle transition sub-hit every 3rd scene so pacing stays engaging without noise clutter
+        if scene_index % 3 == 1:
+            _add_cinema_riser_and_sub_drop(buf, min(0.9, dur * 0.14), rng=rng)
+            triggered = True
+        else:
+            return None
 
     # Normalize gently to peak ~0.58 (-4.7 dBFS) with smooth 60ms fade-in/out (zero clicks!)
     peak = max((abs(x) for x in buf), default=0.0)

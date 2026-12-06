@@ -2352,6 +2352,19 @@ def run_agent3_media_pipeline(
         message="Composing background music & balancing sound effects...",
     )
     bgm_stem_path = audio_dir / "topic_film_score_bgm.wav"
+    scene_audio_timeline = [
+        {
+            "scene_index": sc.scene_index,
+            "start_sec": scene_offsets[sc.scene_index],
+            "duration_sec": voice_results[sc.scene_index][1],
+            "beat_phase": sc.beat_phase,
+            "chapter_label": sc.chapter_label,
+            "voiceover_text": sc.voiceover_text,
+            "visual_prompt": sc.visual_prompt_veo_omni,
+            "sfx_cue": sc.sfx_cue,
+        }
+        for sc in scenes
+    ]
     generate_niche_bgm_stem(
         bgm_stem_path,
         topic=agent1.topic,
@@ -2360,6 +2373,7 @@ def run_agent3_media_pipeline(
         duration_sec=total_actual_duration,
         bgm_preset=bgm_preset,
         custom_bgm_path=Path(custom_bgm_path) if custom_bgm_path else None,
+        scene_timeline=scene_audio_timeline,
         config=cfg,
         use_lyria_api=effective_use_lyria,
     )
@@ -2395,6 +2409,8 @@ def run_agent3_media_pipeline(
                     visual_prompt=sc.visual_prompt_veo_omni,
                     duration_sec=actual_dur,
                     scene_index=sc.scene_index,
+                    beat_phase=sc.beat_phase,
+                    voiceover_text=sc.voiceover_text,
                 )
                 if created_f is not None:
                     active_foley = created_f

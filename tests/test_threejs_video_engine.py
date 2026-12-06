@@ -110,6 +110,139 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
         self.assertEqual(bp_e["style_id"], "topperslab_edu_3d")
         self.assertEqual(bp_e["set_variant"], "optics_mirror_lens")
 
+    def test_vietnam_embassy_choreography_lighting_and_faction_badges(self) -> None:
+        a1_v, a2_v = self._sample_project(niche="History & Geopolitics", topic="Vietnam War: Fall of Saigon 1975")
+        sc_day = a2_v.scenes[0].model_copy(
+            update={
+                "chapter_label": "US Embassy Rooftop Evacuation",
+                "visual_prompt_veo_omni": (
+                    "Bright afternoon daylight on the US Embassy rooftop in Saigon. "
+                    "American diplomatic officers evacuate toward a Huey helicopter while Communist North Vietnamese forces advance."
+                ),
+                "voiceover_text": (
+                    "In the harsh afternoon heat of April 30 1975, US Embassy officers rushed to the rooftop "
+                    "evacuation helicopter as Communist troops moved through Saigon."
+                ),
+                "on_screen_callout": "OPERATION FREQUENT WIND · 1975",
+            }
+        )
+        bp_day = plan_threejs_scene_blueprint(sc_day, a1_v, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_day["set_variant"], "embassy_rooftop_evac")
+        self.assertIn(bp_day["lighting_mood"], ("daylight_clear", "golden_sunset", "tropical_overcast", "indoor_bright"))
+        self.assertGreaterEqual(len(bp_day["characters"]), 3)
+        factions = {c.get("faction") for c in bp_day["characters"]}
+        self.assertIn("us_flag", factions)
+        self.assertTrue(
+            bool(factions & {"communist_star", "vietnam_communist"}),
+            f"Expected Communist faction badge in cast, got {factions}",
+        )
+        # Verify characters have active movement paths (not frozen static clones)
+        has_path = any(
+            c.get("endX") is not None and (abs(float(c["endX"]) - float(c.get("x", 0))) > 0.4 or abs(float(c.get("endZ", 0)) - float(c.get("z", 0))) > 0.4)
+            for c in bp_day["characters"]
+        )
+        self.assertTrue(has_path, "Expected characters to have real start->end movement paths")
+
+        # Verify dark lighting is ONLY used when the script describes night/midnight
+        sc_night = a2_v.scenes[1].model_copy(
+            update={
+                "chapter_label": "Midnight Jungle Ambush",
+                "visual_prompt_veo_omni": "Dark midnight jungle ambush in monsoon rain under a shadowy night sky",
+                "voiceover_text": "At midnight, patrols moved silently through the dark moonlit forest.",
+            }
+        )
+        bp_night = plan_threejs_scene_blueprint(sc_night, a1_v, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_night["lighting_mood"], "tense_night")
+        self.assertEqual(bp_night["set_variant"], "jungle_patrol")
+
+    def test_real_webgl_renders_bright_daylight_embassy_with_backdrop_plate(self) -> None:
+        # Synthesize a bright sunlit Saigon skyline panorama plate (mimicking Nano Banana backdrop)
+        h_bg, w_bg = 360, 640
+        bg_arr = np.zeros((h_bg, w_bg, 3), dtype=np.uint8)
+        bg_arr[:170, :] = [110, 178, 238]   # bright azure daylight sky
+        bg_arr[170:260, :] = [212, 188, 146]  # sunlit tropical colonial skyline
+        bg_arr[260:, :] = [108, 128, 92]    # Saigon trees / street horizon
+        backdrop_png = self.root / "saigon_daylight_backdrop.png"
+        Image.fromarray(bg_arr, mode="RGB").save(backdrop_png, format="PNG")
+
+        out_mp4 = self.root / "vietnam_embassy_daylight.mp4"
+        prev_png = self.root / "vietnam_embassy_daylight.png"
+        render_threejs_scene_clip(
+            {
+                "style_id": "roblox_history_3d",
+                "set_variant": "embassy_rooftop_evac",
+                "lighting_mood": "daylight_clear",
+                "backdrop_image_path": str(backdrop_png),
+                "callout": "FALL OF SAIGON · APRIL 1975",
+                "chapter_label": "US EMBASSY ROOFTOP EVACUATION",
+                "camera_shot": "hero_dolly_in",
+                "characters": [
+                    {
+                        "name": "US Embassy Officer",
+                        "role_label": "US EMBASSY OFFICER",
+                        "faction": "us_flag",
+                        "uniform": "embassy_suit",
+                        "shirt": "#1c3354",
+                        "pants": "#141d2e",
+                        "helmet": "officer_cap",
+                        "prop": "briefcase",
+                        "x": -3.2,
+                        "z": 1.6,
+                        "endX": -0.6,
+                        "endZ": -0.4,
+                        "action": "evacuate_run",
+                        "scale": 1.05,
+                    },
+                    {
+                        "name": "US Marine Guard",
+                        "role_label": "US MARINE",
+                        "faction": "us_flag",
+                        "uniform": "us_olive",
+                        "shirt": "#4b5c3e",
+                        "pants": "#3c4a32",
+                        "helmet": "military_helmet",
+                        "prop": "radio",
+                        "x": -0.4,
+                        "z": 1.9,
+                        "endX": -0.2,
+                        "endZ": 1.5,
+                        "action": "radio_call",
+                        "scale": 1.05,
+                    },
+                    {
+                        "name": "Communist Commander",
+                        "role_label": "NVA COMMANDER",
+                        "faction": "communist_star",
+                        "uniform": "nva_khaki",
+                        "shirt": "#6c6a43",
+                        "pants": "#535234",
+                        "helmet": "pith_helmet",
+                        "prop": "flag_pole",
+                        "x": 3.4,
+                        "z": 1.7,
+                        "endX": 1.6,
+                        "endZ": 0.9,
+                        "action": "march",
+                        "scale": 1.06,
+                    },
+                ],
+            },
+            out_mp4,
+            preview_png=prev_png,
+            width=640,
+            height=360,
+            fps=12,
+            duration_sec=1.5,
+        )
+        self.assertTrue(out_mp4.exists())
+        self.assertGreater(out_mp4.stat().st_size, 15000)
+        self.assertTrue(prev_png.exists())
+
+        arr = np.asarray(Image.open(prev_png))
+        self.assertEqual(arr.shape[:2], (360, 640))
+        self.assertGreater(float(arr.std()), 20.0, "Daylight embassy frame should have high visual detail")
+        self.assertGreater(float(arr.mean()), 65.0, f"Daylight embassy frame should be bright, not dark (mean={arr.mean():.1f})")
+
     def test_real_webgl_renders_roblox_history_and_topperslab_edu(self) -> None:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 
@@ -169,6 +302,7 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
             skip_attached_scenes=False,
             use_ai_director=False,
             generate_custom_js=False,
+            use_nanobanana_backdrops=False,
             db=self.db,
         )
         self.assertEqual(res["scenes_rendered"], [1])

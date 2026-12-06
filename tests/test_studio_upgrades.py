@@ -5,9 +5,11 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 import imageio_ffmpeg
+import numpy as np
 from PIL import Image
 
 from backend.agent3_media_composer import _animate_still_image_cinematic
@@ -17,6 +19,8 @@ from backend.channel_calendar import (
     generate_monthly_youtube_schedule,
 )
 from backend.config import OmniStudioConfig, get_flow_nano_banana_models, get_nano_banana_model_chain
+from render_engine.audio_mixer import generate_niche_bgm_stem
+from render_engine.foley_sfx import synthesize_scene_foley_fallback
 from render_engine.thumbnail_studio import _call_ai_image_generation
 from storage.db import OmniDatabase
 
@@ -243,6 +247,94 @@ class StudioUpgradesTests(unittest.TestCase):
             mock_flow_skip.assert_not_called()
             self.assertEqual(raw2, b"vertex_avatar_png")
             self.assertIn("gemini-3-pro-image", eng2)
+
+    def test_hollywood_script_synced_bgm_has_rich_bass_and_treble(self) -> None:
+        bgm_wav = self.root / "bgm_hollywood" / "score.wav"
+        timeline = [
+            {
+                "start_sec": 0.0,
+                "duration_sec": 5.0,
+                "beat_phase": "Visual_Hook_0_45s",
+                "voiceover_text": "1975 Fall of Saigon: US Embassy officers race to the rooftop helicopter.",
+            },
+            {
+                "start_sec": 5.0,
+                "duration_sec": 6.0,
+                "beat_phase": "Core_Act",
+                "voiceover_text": "Diplomatic cables revealed a secret countdown inside the embassy.",
+            },
+            {
+                "start_sec": 11.0,
+                "duration_sec": 5.0,
+                "beat_phase": "Climax_Aha",
+                "voiceover_text": "The final Huey lifts off as communist tanks breach the palace gates!",
+            },
+        ]
+        bgm_path = generate_niche_bgm_stem(
+            output_wav_path=bgm_wav,
+            topic="Vietnam War: Fall of Saigon",
+            niche="History & Geopolitics",
+            bgm_style_reference="Hans Zimmer Epic Cinema",
+            duration_sec=16.0,
+            use_lyria_api=False,
+            bgm_preset="Hans Zimmer Epic Cinema",
+            scene_timeline=timeline,
+        )
+        self.assertTrue(Path(bgm_path).exists())
+        meta_path = Path(bgm_path).with_suffix(".engine.txt")
+        self.assertTrue(meta_path.exists())
+        self.assertIn("hollywood", meta_path.read_text(encoding="utf-8").lower())
+
+        with wave.open(str(bgm_path), "rb") as wf:
+            sr = wf.getframerate()
+            nch = wf.getnchannels()
+            raw = wf.readframes(wf.getnframes())
+        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32768.0
+        if nch > 1:
+            samples = samples.reshape(-1, nch).mean(axis=1)
+        rms = float(np.sqrt(np.mean(samples**2)))
+        self.assertGreater(rms, 0.03, "Hollywood score RMS should be substantial, not faint")
+
+        # Verify spectral energy exists in BOTH punchy sub-bass (35-180Hz) AND crisp treble (2500-10000Hz)
+        freqs = np.fft.rfftfreq(len(samples), d=1.0 / sr)
+        mag = np.abs(np.fft.rfft(samples))
+        total_e = float(np.sum(mag**2)) + 1e-12
+        bass_ratio = float(np.sum(mag[(freqs >= 35.0) & (freqs <= 180.0)] ** 2)) / total_e
+        treble_ratio = float(np.sum(mag[(freqs >= 2500.0) & (freqs <= 10000.0)] ** 2)) / total_e
+        self.assertGreater(bass_ratio, 0.08, f"Expected punchy cinema bass energy, got {bass_ratio:.4f}")
+        self.assertGreater(treble_ratio, 0.015, f"Expected crisp treble energy (>2.5kHz), got {treble_ratio:.4f}")
+
+    def test_script_synced_foley_sfx_war_evac_and_beat_impacts(self) -> None:
+        evac_wav = self.root / "foley_evac.wav"
+        res1 = synthesize_scene_foley_fallback(
+            output_foley_wav=evac_wav,
+            sfx_cue="helicopter evacuation",
+            visual_prompt="US Embassy rooftop evacuation helicopter hovering in daylight",
+            duration_sec=5.0,
+            scene_index=1,
+            beat_phase="Visual_Hook_0_45s",
+            voiceover_text="US Embassy officers sprint toward the Huey chopper on the Saigon rooftop",
+        )
+        self.assertIsNotNone(res1)
+        self.assertTrue(evac_wav.exists())
+
+        intel_wav = self.root / "foley_intel.wav"
+        res2 = synthesize_scene_foley_fallback(
+            output_foley_wav=intel_wav,
+            sfx_cue="classified radio telegraph",
+            visual_prompt="Embassy briefing room diplomatic radio console",
+            duration_sec=4.0,
+            scene_index=5,
+            beat_phase="Climax_Aha",
+            voiceover_text="A secret diplomatic radio cable ticks down before midnight",
+        )
+        self.assertIsNotNone(res2)
+        self.assertTrue(intel_wav.exists())
+
+        for wp in (evac_wav, intel_wav):
+            with wave.open(str(wp), "rb") as wf:
+                samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float64) / 32768.0
+            self.assertGreater(float(np.sqrt(np.mean(samples**2))), 0.01, f"{wp.name} appears silent")
 
 
 if __name__ == "__main__":

@@ -46,12 +46,25 @@ const MIME_MAP = {
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
 };
 
-function startStaticServer(rootDir) {
+function startStaticServer(rootDir, backdropPath = '') {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const cleanUrl = (req.url || '/').split('?')[0];
+      if (cleanUrl === '/__backdrop__' && backdropPath && fs.existsSync(backdropPath)) {
+        fs.readFile(backdropPath, (err, data) => {
+          if (err) { res.writeHead(404); res.end('Not found'); return; }
+          const ext = path.extname(backdropPath).toLowerCase();
+          res.writeHead(200, { 'Content-Type': MIME_MAP[ext] || 'image/png' });
+          res.end(data);
+        });
+        return;
+      }
       const relPath = cleanUrl === '/' ? 'scene_stage.html' : cleanUrl.replace(/^\/+/, '');
       const fullPath = path.resolve(rootDir, relPath);
       if (!fullPath.startsWith(path.resolve(rootDir))) {
@@ -122,7 +135,12 @@ async function main() {
   }
 
   fs.mkdirSync(path.dirname(path.resolve(outMp4)), { recursive: true });
-  const { server, port } = await startStaticServer(__dirname);
+  const backdropPath = String(rawSpec.backdrop_image_path || '').trim();
+  const hasBackdropFile = Boolean(backdropPath && fs.existsSync(backdropPath));
+  const { server, port } = await startStaticServer(__dirname, hasBackdropFile ? backdropPath : '');
+  if (hasBackdropFile) {
+    rawSpec.backdrop_url = `http://127.0.0.1:${port}/__backdrop__`;
+  }
 
   let browser = null;
   try {
@@ -137,7 +155,7 @@ async function main() {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     await page.goto(`http://127.0.0.1:${port}/scene_stage.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__initScene === 'function', { timeout: 15000 });
-    await page.evaluate((s) => window.__initScene(s), rawSpec);
+    await page.evaluate(async (s) => await window.__initScene(s), rawSpec);
 
     const ff = spawn(
       ffmpegExe,
