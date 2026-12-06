@@ -10,9 +10,24 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import json
+import logging
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from backend.config import (
+    FAST_AGENT_MODEL,
+    REASONING_FALLBACK_MODEL,
+    SCRIPT_FRONTIER_MODEL,
+    SUPPORTED_NICHES,
+    OmniStudioConfig,
+    call_interaction_with_fallback,
+    get_genai_client,
+    resolve_current_model,
+)
 from storage.db import OmniDatabase
+
+logger = logging.getLogger("omni_studio.channel_calendar")
 
 
 def generate_monthly_youtube_schedule(
@@ -176,3 +191,150 @@ def compute_calendar_consistency_stats(
         "overdue_planned": overdue_planned,
         "consistency_pct": min(100, consistency_pct),
     }
+
+
+def _heuristic_channel_niche(channel_title: str, hint_text: str = "") -> str:
+    blob = f"{channel_title or ''} {hint_text or ''}".lower()
+    if any(k in blob for k in ("topper", "study", "exam", "ncert", "cbse", "neet", "jee", "math", "physics", "chemistry", "bio", "learn", "academy", "lab", "3d", "education")):
+        return "Education" if "Education" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    if any(k in blob for k in ("dharma", "bhakti", "hanuman", "krishna", "ram", "shiv", "katha", "sanatan", "devotion", "spirit", "temple", "gatha")):
+        return "Religious & Devotional" if "Religious & Devotional" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    if any(k in blob for k in ("history", "empire", "dynasty", "war", "ancient", "king", "geopolitic", "civilization")):
+        return "History & Geopolitics" if "History & Geopolitics" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    if any(k in blob for k in ("finance", "invest", "stock", "money", "wealth", "trading", "crypto", "tax")):
+        return "Finance & Investing" if "Finance & Investing" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    if any(k in blob for k in ("tech", "ai", "coding", "software", "robot", "future", "gadget")):
+        return "AI & Future Tech" if "AI & Future Tech" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    if any(k in blob for k in ("space", "cosmos", "planet", "quantum", "science")):
+        return "Science & Space" if "Science & Space" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    if any(k in blob for k in ("crime", "prison", "heist", "thriller", "mystery", "story")):
+        return "Stories & Mysteries" if "Stories & Mysteries" in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
+    return SUPPORTED_NICHES[0]
+
+
+def generate_channel_branding_copy(
+    channel_title: str,
+    *,
+    niche: str = "",
+    current_description: str = "",
+    current_keywords: str = "",
+    country: str = "IN",
+    weekly_long_goal: int = 1,
+    weekly_shorts_goal: int = 10,
+    section: str = "all",
+    config: Optional[OmniStudioConfig] = None,
+) -> Dict[str, Any]:
+    """
+    Uses the highest frontier text models under the user's subscription
+    (`gemini-4-carbon -> gemini-4-argon -> gemini-3.8-flash`) to generate high-CTR
+    YouTube Channel Branding assets: Niche, Bio/Description, SEO Keywords, and
+    bespoke Nano Banana Pro prompts for 800x800 Profile Pic & 2560x1440 Banner.
+    """
+    ctitle = (channel_title or "My YouTube Channel").strip()
+    inferred_niche = (niche or "").strip()
+    if inferred_niche not in SUPPORTED_NICHES or (section == "niche" and not inferred_niche):
+        inferred_niche = _heuristic_channel_niche(ctitle, f"{current_description} {current_keywords}")
+    if section == "niche":
+        inferred_niche = _heuristic_channel_niche(ctitle, f"{current_description} {current_keywords}")
+
+    w_long = max(0, int(weekly_long_goal or 1))
+    w_shorts = max(0, int(weekly_shorts_goal or 10))
+    clean_slug = re.sub(r"[^a-zA-Z0-9\s]", " ", ctitle).strip() or ctitle
+    niche_kw_part = re.sub(r"[^a-zA-Z0-9\s]", " ", inferred_niche).strip().lower()
+
+    fallback_desc = (
+        f"Welcome to {ctitle} — your destination for high-clarity, visually immersive {inferred_niche} videos & 3D explainers!\n\n"
+        f"Every week we break down complex ideas into unforgettable visual stories:\n"
+        f"- {w_long} deep-dive Long Video every week\n"
+        f"- {w_shorts} fast-paced visual Shorts per week\n\n"
+        f"Subscribe and hit the bell icon so you never miss our next release!"
+    )
+    fallback_kw = (
+        f'"{clean_slug}" "{niche_kw_part}" "{clean_slug} 3d" "youtube shorts" '
+        f'"visual explainer" "hindi english" "topperslab" "documentary"'
+        if "topper" in ctitle.lower()
+        else f'"{clean_slug}" "{niche_kw_part}" "{clean_slug} videos" "youtube shorts" '
+        f'"3d explainer" "storytelling" "deep dive"'
+    )
+    fallback_pic_prompt = (
+        f"Ultra-clean minimalist 1:1 circular-safe 3D emblem logo icon for YouTube channel '{ctitle}' "
+        f"in the '{inferred_niche}' niche. Dramatic studio rim lighting on deep obsidian backdrop, "
+        f"iconic sculptural 3D symbol centered inside circular safe area, vibrant emerald & gold accents, "
+        f"crystal-sharp octane render, zero small cluttered text."
+    )
+    fallback_ban_prompt = (
+        f"Widescreen 2560x1440 theatrical YouTube Channel Banner art for '{ctitle}' ({inferred_niche}). "
+        f"Bold atmospheric lighting along left and right edges, rich dramatic centerpiece framed inside the "
+        f"center horizontal TV/desktop/mobile safe zone, deep obsidian & vibrant cyan/gold gradient mood, "
+        f"no cameras, zero garbled text."
+    )
+
+    out: Dict[str, Any] = {
+        "recommended_niche": inferred_niche,
+        "description": fallback_desc,
+        "keywords": fallback_kw[:460],
+        "profile_pic_prompt": fallback_pic_prompt,
+        "banner_prompt": fallback_ban_prompt,
+        "model_used": "heuristic_offline",
+    }
+
+    cfg = config or OmniStudioConfig()
+    if not getattr(cfg, "has_valid_gemini_key", False):
+        return out
+
+    model_chain = [
+        resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-carbon"),
+        resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
+        resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
+    ]
+    niche_list_str = ", ".join(SUPPORTED_NICHES)
+    prompt = (
+        f"You are an Elite YouTube Channel Strategist & Brand Art Director.\n"
+        f"Generate cohesive, high-converting branding for this YouTube channel:\n"
+        f"- Channel Name: {ctitle}\n"
+        f"- Current Niche Hint: {niche or '(auto-detect best fit)'}\n"
+        f"- Target Country: {country or 'IN'}\n"
+        f"- Publishing Cadence: {w_long} Long-Form video(s)/week + {w_shorts} Shorts/week\n"
+        f"- Existing Bio Hint: {current_description[:240] or '(none)'}\n"
+        f"- Existing Keywords Hint: {current_keywords[:200] or '(none)'}\n\n"
+        f"Return STRICT JSON ONLY (no markdown code fences) with these exact 5 keys:\n"
+        f"1. \"recommended_niche\": MUST match ONE exact string from: [{niche_list_str}]\n"
+        f"2. \"description\": Engaging 3-paragraph YouTube About/Bio (<850 chars) clearly stating viewer benefit, topics covered, weekly upload schedule ({w_long} Long + {w_shorts} Shorts/week), and Subscribe CTA.\n"
+        f"3. \"keywords\": YouTube channel SEO tags formatted with double-quoted multi-word phrases separated by spaces (strictly under 450 characters total).\n"
+        f"4. \"profile_pic_prompt\": Crisp 1:1 square icon/avatar visual prompt tailored to Nano Banana Pro (bold central 3D symbol/mascot fitting cleanly in a circle crop, zero tiny unreadable text).\n"
+        f"5. \"banner_prompt\": Crisp 16:9 widescreen 2560x1440 channel banner background prompt for Nano Banana Pro (rich thematic atmosphere with center horizontal safe-zone composition, zero garbled text).\n"
+    )
+    try:
+        client = get_genai_client(cfg.gemini_api_key, location="global")
+        inter = call_interaction_with_fallback(
+            client,
+            models=model_chain,
+            max_retries=2,
+            input=prompt,
+        )
+        raw_txt = (getattr(inter, "output_text", None) or "").strip()
+        m_json = re.search(r"\{[\s\S]*\}", raw_txt)
+        if m_json:
+            parsed = json.loads(m_json.group(0))
+            if isinstance(parsed, dict):
+                rec_niche = str(parsed.get("recommended_niche") or "").strip()
+                if rec_niche in SUPPORTED_NICHES:
+                    out["recommended_niche"] = rec_niche
+                desc_v = str(parsed.get("description") or "").strip()
+                if len(desc_v) >= 24:
+                    out["description"] = desc_v[:1000]
+                kw_v = str(parsed.get("keywords") or "").strip()
+                if len(kw_v) >= 8:
+                    out["keywords"] = kw_v[:480]
+                pic_p = str(parsed.get("profile_pic_prompt") or "").strip()
+                if len(pic_p) >= 20:
+                    out["profile_pic_prompt"] = pic_p
+                ban_p = str(parsed.get("banner_prompt") or "").strip()
+                if len(ban_p) >= 20:
+                    out["banner_prompt"] = ban_p
+                used_m = getattr(inter, "model", None) or getattr(inter, "model_name", None) or model_chain[0]
+                out["model_used"] = str(used_m)
+    except Exception as exc:
+        logger.info("Channel branding copy generation fell back to heuristic: %s", exc)
+
+    return out

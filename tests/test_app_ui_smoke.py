@@ -177,6 +177,49 @@ class AppUISmokeTests(unittest.TestCase):
             unlock_btns[0].click().run()
             self.assertEqual(len(at.exception), 0, f"Step 0 after unlock raised: {at.exception}")
 
+            # Verify all Channel Branding Generate buttons are present & test clicking them cleanly
+            expected_gen_keys = [
+                "ch_brand_gen_all_UC_TEST_UI_SMOKE",
+                "ch_pic_gen_nb_UC_TEST_UI_SMOKE",
+                "ch_ban_gen_nb_UC_TEST_UI_SMOKE",
+                "ch_niche_gen_UC_TEST_UI_SMOKE",
+                "ch_desc_gen_UC_TEST_UI_SMOKE",
+                "ch_kw_gen_UC_TEST_UI_SMOKE",
+            ]
+            btn_by_key = {b.key: b for b in at.button if b.key}
+            for gk in expected_gen_keys:
+                self.assertIn(gk, btn_by_key, f"Missing branding generate button: {gk}")
+
+            import io as _io_smoke
+
+            buf_png = _io_smoke.BytesIO()
+            Image.new("RGB", (64, 64), (10, 180, 140)).save(buf_png, format="PNG")
+            sample_png_bytes = buf_png.getvalue()
+            mock_pack = {
+                "recommended_niche": "Education",
+                "description": "Generated bio via Gemini 4 Carbon for weekly 3D explainers.",
+                "keywords": '"test smoke channel" "3d education" "shorts"',
+                "profile_pic_prompt": "Crisp 1:1 3D emblem",
+                "banner_prompt": "Crisp 2560x1440 banner",
+                "model_used": "gemini-4-carbon",
+            }
+            with (
+                patch("backend.channel_calendar.generate_channel_branding_copy", return_value=mock_pack),
+                patch("render_engine.thumbnail_studio._call_ai_image_generation", return_value=(sample_png_bytes, "vertex(gemini-3-pro-image)")),
+            ):
+                # Click Individual Bio Generate button
+                [b for b in at.button if b.key == "ch_desc_gen_UC_TEST_UI_SMOKE"][0].click().run()
+                self.assertEqual(len(at.exception), 0, f"Bio Generate raised: {at.exception}")
+                self.assertIn("Gemini 4 Carbon", (self.tmp_db.get_channel_profile("UC_TEST_UI_SMOKE") or {}).get("description", ""))
+
+                # Click Full Brand Kit Generate button (Niche + Bio + Keywords + 800x800 Avatar + 2560x1440 Banner)
+                [b for b in at.button if b.key == "ch_brand_gen_all_UC_TEST_UI_SMOKE"][0].click().run()
+                self.assertEqual(len(at.exception), 0, f"Full Brand Kit Generate raised: {at.exception}")
+                prof_after = self.tmp_db.get_channel_profile("UC_TEST_UI_SMOKE") or {}
+                self.assertEqual(prof_after.get("default_niche"), "Education")
+                self.assertTrue(Path(prof_after.get("profile_pic_path", "")).exists())
+                self.assertTrue(Path(prof_after.get("banner_path", "")).exists())
+
             # Save Channel Branding locally
             brand_save_btns = [b for b in at.button if b.key == "ch_brand_save_UC_TEST_UI_SMOKE"]
             self.assertTrue(brand_save_btns, "Channel Branding Save button missing")

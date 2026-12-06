@@ -352,6 +352,7 @@ def _try_flow_mcp_thumbnail(
     prompt: str,
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
+    aspect_ratio: str = "16:9",
 ) -> Tuple[Optional[bytes], str]:
     """Attempts 0-credit local Google Flow Nano Banana thumbnail generation (`Pro -> 2.1`)."""
     try:
@@ -360,6 +361,7 @@ def _try_flow_mcp_thumbnail(
         client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
         if not client.health(timeout=1.5):
             return None, ""
+        ar = (aspect_ratio or "16:9").strip() or "16:9"
         for model_lbl in get_flow_nano_banana_models(nano_banana_tier):
             try:
                 res = client.generate(
@@ -368,7 +370,7 @@ def _try_flow_mcp_thumbnail(
                         {
                             "prompt": prompt,
                             "type": "image",
-                            "aspect_ratio": "16:9",
+                            "aspect_ratio": ar,
                             "max_credits": 0,
                             "variants": 1,
                             "retries": 1,
@@ -405,13 +407,16 @@ def _call_ai_image_generation(
     nano_banana_tier: str = "highest",
     flow_mcp_url: str = "",
     prefer_flow_local: bool = False,
+    aspect_ratio: str = "16:9",
 ) -> Tuple[Optional[bytes], str]:
     """Calls highest available Nano Banana tier (`Pro -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
+    ar = (aspect_ratio or "16:9").strip() or "16:9"
     if prefer_flow_local:
         f_bytes, f_eng = _try_flow_mcp_thumbnail(
             prompt=prompt,
             flow_mcp_url=flow_mcp_url,
             nano_banana_tier=nano_banana_tier,
+            aspect_ratio=ar,
         )
         if f_bytes:
             return f_bytes, f_eng
@@ -422,6 +427,7 @@ def _call_ai_image_generation(
                 prompt=prompt,
                 flow_mcp_url=flow_mcp_url,
                 nano_banana_tier=nano_banana_tier,
+                aspect_ratio=ar,
             )
         return None, ""
 
@@ -451,7 +457,7 @@ def _call_ai_image_generation(
                     contents=contents_parts,
                     config=genai_types.GenerateContentConfig(
                         response_modalities=["IMAGE"],
-                        image_config=genai_types.ImageConfig(aspect_ratio="16:9"),
+                        image_config=genai_types.ImageConfig(aspect_ratio=ar),
                     ),
                 )
                 for cand in getattr(resp, "candidates", []) or []:
@@ -475,7 +481,7 @@ def _call_ai_image_generation(
             models=img_models,
             max_retries=2,
             input=input_parts,
-            response_format={"type": "image", "aspect_ratio": "16:9", "image_size": "2K"},
+            response_format={"type": "image", "aspect_ratio": ar, "image_size": "2K"},
         )
         out_img = getattr(interaction, "output_image", None)
         if out_img and getattr(out_img, "data", None):

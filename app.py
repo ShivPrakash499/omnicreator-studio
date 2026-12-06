@@ -162,6 +162,7 @@ from backend.config import (
 )
 from backend.channel_calendar import (
     compute_calendar_consistency_stats,
+    generate_channel_branding_copy,
     generate_monthly_youtube_schedule,
 )
 from backend.flow_mcp_bridge import (
@@ -2475,41 +2476,137 @@ def _render_series_engine_hub() -> None:
 
 
 def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> None:
-    """Channel Branding Studio: profile pic, 2560x1440 banner (+ Nano Banana generator), description, keywords & sync."""
+    """Channel Branding Studio: AI-powered Brand Kit, 800x800 Avatar, 2560x1440 Banner, Niche, Bio & Keywords."""
     brand_dir = Path(getattr(db, "db_path", Path("storage/omni_studio.db"))).parent / "channel_branding" / sanitize_slug(sel_cid, 32)
     brand_dir.mkdir(parents=True, exist_ok=True)
-    prof = db.get_channel_profile(sel_cid) or {}
 
-    sync_c1, sync_c2 = st.columns([1.6, 1.0])
+    # Apply any generated/pulled widget values cleanly BEFORE widgets render on rerun
+    pending_key = f"_ch_brand_pending_{sel_cid}"
+    pending_vals = st.session_state.pop(pending_key, None)
+    if isinstance(pending_vals, dict):
+        for k_w, v_w in pending_vals.items():
+            st.session_state[k_w] = v_w
+
+    prof = db.get_channel_profile(sel_cid) or {}
+    niche_opts = list(SUPPORTED_NICHES)
+    cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
+    if cur_niche_val not in niche_opts:
+        cur_niche_val = niche_opts[0]
+    st.session_state.setdefault(f"ch_niche_in_{sel_cid}", cur_niche_val)
+    st.session_state.setdefault(f"ch_ctry_in_{sel_cid}", prof.get("country") or "IN")
+    st.session_state.setdefault(f"ch_desc_in_{sel_cid}", prof.get("description") or "")
+    st.session_state.setdefault(f"ch_kw_in_{sel_cid}", prof.get("keywords") or "")
+    saved_pic_p = Path(prof["profile_pic_path"]) if prof.get("profile_pic_path") else (brand_dir / "profile_pic.png")
+    saved_ban_p = Path(prof["banner_path"]) if prof.get("banner_path") else (brand_dir / "banner_2560x1440.png")
+
+    sync_c1, sync_c2, sync_c3 = st.columns([1.4, 1.0, 1.0])
     with sync_c1:
-        st.caption(f"Manage visual branding, channel bio, and SEO keywords for **{sel_title}** (`{sel_cid}`).")
+        st.markdown(f"**Branding & SEO for {sel_title}** (`{sel_cid}`)")
+        st.caption("Frontier Copy: `gemini-4-carbon → 4-argon` · Visuals: `Nano Banana Pro (gemini-3-pro-image → 2.1)`")
     with sync_c2:
         if st.button(
-            "🔄 Load Branding from YouTube",
+            "✨ Auto-Generate Full Brand Kit",
+            type="primary",
+            use_container_width=True,
+            key=f"ch_brand_gen_all_{sel_cid}",
+        ):
+            cur_n = prof.get("default_niche") or st.session_state.get(f"ch_niche_in_{sel_cid}", "")
+            cur_d = prof.get("description") or st.session_state.get(f"ch_desc_in_{sel_cid}", "")
+            cur_k = prof.get("keywords") or st.session_state.get(f"ch_kw_in_{sel_cid}", "")
+            cur_c = prof.get("country") or st.session_state.get(f"ch_ctry_in_{sel_cid}", "IN")
+            mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+            mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
+            with st.spinner("Generating Niche, Bio, SEO Keywords, Avatar & Banner using Gemini 4 Carbon + Nano Banana Pro..."):
+                pack = generate_channel_branding_copy(
+                    sel_title,
+                    niche=cur_n,
+                    current_description=cur_d,
+                    current_keywords=cur_k,
+                    country=cur_c,
+                    weekly_long_goal=int(prof.get("weekly_long_goal") or 1),
+                    weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
+                    section="all",
+                    config=cfg,
+                )
+                raw_pic, eng_pic = _call_ai_image_generation(
+                    prompt=pack["profile_pic_prompt"],
+                    reference_paths=[],
+                    config=cfg,
+                    nano_banana_tier="highest",
+                    flow_mcp_url=mcp_u_ch,
+                    prefer_flow_local=mcp_ok_ch,
+                    aspect_ratio="1:1",
+                )
+                if raw_pic:
+                    from PIL import Image as _PILPic, ImageOps as _PILOps
+                    import io as _io_pic
+
+                    with _PILPic.open(_io_pic.BytesIO(raw_pic)) as im_p:
+                        _PILOps.fit(im_p.convert("RGB"), (800, 800), method=_PILPic.Resampling.LANCZOS).save(saved_pic_p, format="PNG")
+                raw_ban, eng_ban = _call_ai_image_generation(
+                    prompt=pack["banner_prompt"],
+                    reference_paths=[],
+                    config=cfg,
+                    nano_banana_tier="highest",
+                    flow_mcp_url=mcp_u_ch,
+                    prefer_flow_local=mcp_ok_ch,
+                    aspect_ratio="16:9",
+                )
+                if raw_ban:
+                    from PIL import Image as _PILBan, ImageOps as _PILBanOps
+                    import io as _io_ban
+
+                    with _PILBan.open(_io_ban.BytesIO(raw_ban)) as im_b:
+                        _PILBanOps.fit(im_b.convert("RGB"), (2560, 1440), method=_PILBan.Resampling.LANCZOS).save(saved_ban_p, format="PNG")
+
+                db.upsert_channel_profile(
+                    sel_cid,
+                    channel_title=sel_title,
+                    default_niche=pack["recommended_niche"],
+                    description=pack["description"],
+                    keywords=pack["keywords"],
+                    country=cur_c or "IN",
+                    profile_pic_path=str(saved_pic_p) if _safe_file_size(saved_pic_p) > 512 else prof.get("profile_pic_path", ""),
+                    banner_path=str(saved_ban_p) if _safe_file_size(saved_ban_p) > 512 else prof.get("banner_path", ""),
+                )
+                st.session_state[pending_key] = {
+                    f"ch_niche_in_{sel_cid}": pack["recommended_niche"],
+                    f"ch_desc_in_{sel_cid}": pack["description"],
+                    f"ch_kw_in_{sel_cid}": pack["keywords"],
+                }
+            vis_note = " + Avatar/Banner" if (raw_pic or raw_ban) else " (Text/SEO ready)"
+            st.toast(f"Generated Brand Kit via {pack.get('model_used', 'gemini-4-carbon')}{vis_note}!", icon="✨")
+            st.rerun()
+    with sync_c3:
+        if st.button(
+            "🔄 Load from YouTube",
             use_container_width=True,
             disabled=not auth_ok,
             key=f"ch_brand_pull_{sel_cid}",
         ):
             live_b, b_msg = fetch_youtube_channel_branding(cfg, db, channel_id=sel_cid)
             if live_b:
+                new_desc = live_b.get("description") or prof.get("description", "")
+                new_kw = live_b.get("keywords") or prof.get("keywords", "")
+                new_ctry = live_b.get("country") or prof.get("country", "IN")
                 db.upsert_channel_profile(
                     sel_cid,
                     channel_title=live_b.get("channel_title") or sel_title,
-                    description=live_b.get("description") or prof.get("description", ""),
-                    keywords=live_b.get("keywords") or prof.get("keywords", ""),
-                    country=live_b.get("country") or prof.get("country", "IN"),
+                    description=new_desc,
+                    keywords=new_kw,
+                    country=new_ctry,
                 )
-                st.session_state[f"ch_desc_in_{sel_cid}"] = live_b.get("description") or ""
-                st.session_state[f"ch_kw_in_{sel_cid}"] = live_b.get("keywords") or ""
-                st.session_state[f"ch_ctry_in_{sel_cid}"] = live_b.get("country") or "IN"
+                st.session_state[pending_key] = {
+                    f"ch_desc_in_{sel_cid}": new_desc,
+                    f"ch_kw_in_{sel_cid}": new_kw,
+                    f"ch_ctry_in_{sel_cid}": new_ctry,
+                }
                 st.success(b_msg)
                 st.rerun()
             else:
                 st.warning(b_msg)
 
     vis_c1, vis_c2 = st.columns([1.0, 1.4])
-    saved_pic_p = Path(prof["profile_pic_path"]) if prof.get("profile_pic_path") else (brand_dir / "profile_pic.png")
-    saved_ban_p = Path(prof["banner_path"]) if prof.get("banner_path") else (brand_dir / "banner_2560x1440.png")
 
     with vis_c1:
         st.markdown("**🪪 Channel Profile Picture (800×800)**")
@@ -2522,6 +2619,43 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             saved_pic_p.write_bytes(up_pic.getvalue())
             db.upsert_channel_profile(sel_cid, channel_title=sel_title, profile_pic_path=str(saved_pic_p))
             st.success("✅ Saved profile picture locally!")
+        if st.button(
+            "🍌 Generate 800×800 Profile Pic via Nano Banana (Highest Tier)",
+            use_container_width=True,
+            key=f"ch_pic_gen_nb_{sel_cid}",
+        ):
+            pic_niche = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
+            pic_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
+            mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
+            mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
+            pack_pic = generate_channel_branding_copy(
+                sel_title,
+                niche=pic_niche,
+                current_description=pic_desc_hint,
+                section="profile_pic",
+                config=cfg,
+            )
+            with st.spinner("Generating 800×800 avatar with highest Nano Banana tier (`Pro → 2.1`)..."):
+                raw_p, eng_p = _call_ai_image_generation(
+                    prompt=pack_pic["profile_pic_prompt"],
+                    reference_paths=[],
+                    config=cfg,
+                    nano_banana_tier="highest",
+                    flow_mcp_url=mcp_u_ch,
+                    prefer_flow_local=mcp_ok_ch,
+                    aspect_ratio="1:1",
+                )
+            if raw_p:
+                from PIL import Image as _PILPic, ImageOps as _PILOps
+                import io as _io_pic
+
+                with _PILPic.open(_io_pic.BytesIO(raw_p)) as im_p:
+                    _PILOps.fit(im_p.convert("RGB"), (800, 800), method=_PILPic.Resampling.LANCZOS).save(saved_pic_p, format="PNG")
+                db.upsert_channel_profile(sel_cid, channel_title=sel_title, profile_pic_path=str(saved_pic_p))
+                st.toast(f"Generated 800×800 Profile Pic via {eng_p}!", icon="🪪")
+                st.rerun()
+            else:
+                st.warning("Could not reach Nano Banana AI image endpoint — upload an avatar above instead.")
         if _safe_file_size(saved_pic_p) > 512:
             st.image(str(saved_pic_p), width=160)
             st.download_button(
@@ -2553,62 +2687,141 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             use_container_width=True,
             key=f"ch_ban_gen_nb_{sel_cid}",
         ):
-            ban_niche = prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
-            ban_desc_hint = prof.get("description") or sel_title
+            ban_niche = st.session_state.get(f"ch_niche_in_{sel_cid}") or prof.get("default_niche") or st.session_state.get("omni_niche", "Stories & Mysteries")
+            ban_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
             mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-            ban_prompt = (
-                f"Create an ultra-clean widescreen 2560x1440 YouTube Channel Banner background for '{sel_title}' "
-                f"({ban_niche}). Concept: {ban_desc_hint[:220]}. Rich cinematic atmospheric lighting along left & right edges, "
-                f"dramatic glowing centerpiece in the horizontal middle band safe zone, zero cameras, zero text or gibberish."
+            pack_ban = generate_channel_branding_copy(
+                sel_title,
+                niche=ban_niche,
+                current_description=ban_desc_hint,
+                section="banner",
+                config=cfg,
             )
-            with st.spinner("Generating channel banner with highest Nano Banana tier..."):
+            with st.spinner("Generating 2560×1440 channel banner with highest Nano Banana tier..."):
                 raw_b, eng_b = _call_ai_image_generation(
-                    prompt=ban_prompt,
+                    prompt=pack_ban["banner_prompt"],
                     reference_paths=[],
                     config=cfg,
                     nano_banana_tier="highest",
                     flow_mcp_url=mcp_u_ch,
                     prefer_flow_local=mcp_ok_ch,
+                    aspect_ratio="16:9",
                 )
             if raw_b:
-                from PIL import Image as _PILBan
+                from PIL import Image as _PILBan, ImageOps as _PILBanOps
                 import io as _io_ban
 
                 with _PILBan.open(_io_ban.BytesIO(raw_b)) as im_b:
-                    im_b.convert("RGB").resize((2560, 1440), _PILBan.Resampling.LANCZOS).save(saved_ban_p, format="PNG")
+                    _PILBanOps.fit(im_b.convert("RGB"), (2560, 1440), method=_PILBan.Resampling.LANCZOS).save(saved_ban_p, format="PNG")
                 db.upsert_channel_profile(sel_cid, channel_title=sel_title, banner_path=str(saved_ban_p))
-                st.success(f"✅ Generated 2560×1440 Channel Banner via {eng_b}!")
+                st.toast(f"Generated 2560×1440 Channel Banner via {eng_b}!", icon="🖼️")
                 st.rerun()
             else:
                 st.warning("Could not reach Nano Banana AI image endpoint — upload a banner image above instead.")
 
         if _safe_file_size(saved_ban_p) > 512:
             st.image(str(saved_ban_p), use_container_width=True)
+            st.download_button(
+                "⬇️ Download Banner (.png)",
+                data=saved_ban_p.read_bytes(),
+                file_name=saved_ban_p.name,
+                mime="image/png",
+                key=f"ch_ban_dl_{sel_cid}",
+            )
 
-    niche_opts = list(SUPPORTED_NICHES)
-    cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
-    niche_idx_ch = niche_opts.index(cur_niche_val) if cur_niche_val in niche_opts else 0
-
-    m_c1, m_c2, m_c3 = st.columns([1.4, 0.8, 0.8])
+    m_c1, m_c1_btn, m_c2, m_c3 = st.columns([1.25, 0.55, 0.65, 0.65])
     with m_c1:
-        ed_niche_ch = st.selectbox("🎯 Default Channel Niche:", options=niche_opts, index=niche_idx_ch, key=f"ch_niche_in_{sel_cid}")
+        ed_niche_ch = st.selectbox("🎯 Default Channel Niche:", options=niche_opts, key=f"ch_niche_in_{sel_cid}")
+    with m_c1_btn:
+        st.markdown("<div style='height: 27px;'></div>", unsafe_allow_html=True)
+        if st.button("✨ Auto-Detect Niche", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
+            pack_n = generate_channel_branding_copy(
+                sel_title,
+                current_description=prof.get("description", ""),
+                current_keywords=prof.get("keywords", ""),
+                section="niche",
+                config=cfg,
+            )
+            db.upsert_channel_profile(sel_cid, channel_title=sel_title, default_niche=pack_n["recommended_niche"])
+            st.session_state[pending_key] = {f"ch_niche_in_{sel_cid}": pack_n["recommended_niche"]}
+            st.toast(f"Detected Niche: {pack_n['recommended_niche']} ({pack_n.get('model_used', 'ai')})", icon="🎯")
+            st.rerun()
     with m_c2:
-        ed_country_ch = st.text_input("🌍 Country Code:", value=prof.get("country") or "IN", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
+        ed_country_ch = st.text_input("🌍 Country Code:", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
     with m_c3:
         ed_wlong_ch = st.number_input("Weekly Long Goal:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
 
+    desc_hdr_c1, desc_hdr_c2 = st.columns([1.7, 1.0])
+    with desc_hdr_c1:
+        st.markdown("**📝 Channel Description (About / Bio):**")
+    with desc_hdr_c2:
+        if st.button("✨ Generate Bio (Gemini 4 Carbon)", use_container_width=True, key=f"ch_desc_gen_{sel_cid}"):
+            with st.spinner("Writing high-converting About/Bio with Gemini 4 Carbon..."):
+                pack_d = generate_channel_branding_copy(
+                    sel_title,
+                    niche=ed_niche_ch,
+                    current_description=prof.get("description", ""),
+                    current_keywords=prof.get("keywords", ""),
+                    country=ed_country_ch,
+                    weekly_long_goal=int(ed_wlong_ch),
+                    weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
+                    section="description",
+                    config=cfg,
+                )
+            db.upsert_channel_profile(
+                sel_cid,
+                channel_title=sel_title,
+                default_niche=ed_niche_ch,
+                description=pack_d["description"],
+                country=ed_country_ch,
+                weekly_long_goal=int(ed_wlong_ch),
+            )
+            st.session_state[pending_key] = {f"ch_desc_in_{sel_cid}": pack_d["description"]}
+            st.toast(f"Generated Bio via {pack_d.get('model_used', 'gemini-4-carbon')}!", icon="📝")
+            st.rerun()
+
     ed_desc_ch = st.text_area(
-        "📝 Channel Description (About / Bio):",
-        value=prof.get("description") or "",
+        "Channel Description (About / Bio):",
         height=115,
         placeholder="Explain what viewers get from subscribing + upload schedule...",
+        label_visibility="collapsed",
         key=f"ch_desc_in_{sel_cid}",
     )
+
+    kw_hdr_c1, kw_hdr_c2 = st.columns([1.7, 1.0])
+    with kw_hdr_c1:
+        st.markdown("**🏷️ Channel Keywords / SEO Tags (space or comma separated):**")
+    with kw_hdr_c2:
+        if st.button("✨ Generate SEO Keywords (Gemini 4 Carbon)", use_container_width=True, key=f"ch_kw_gen_{sel_cid}"):
+            with st.spinner("Generating searchable channel keywords with Gemini 4 Carbon..."):
+                pack_k = generate_channel_branding_copy(
+                    sel_title,
+                    niche=ed_niche_ch,
+                    current_description=ed_desc_ch,
+                    current_keywords=prof.get("keywords", ""),
+                    country=ed_country_ch,
+                    weekly_long_goal=int(ed_wlong_ch),
+                    weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
+                    section="keywords",
+                    config=cfg,
+                )
+            db.upsert_channel_profile(
+                sel_cid,
+                channel_title=sel_title,
+                default_niche=ed_niche_ch,
+                keywords=pack_k["keywords"],
+                country=ed_country_ch,
+                weekly_long_goal=int(ed_wlong_ch),
+            )
+            st.session_state[pending_key] = {f"ch_kw_in_{sel_cid}": pack_k["keywords"]}
+            st.toast(f"Generated SEO Keywords via {pack_k.get('model_used', 'gemini-4-carbon')}!", icon="🏷️")
+            st.rerun()
+
     ed_kw_ch = st.text_input(
-        "🏷️ Channel Keywords / SEO Tags (space or comma separated):",
-        value=prof.get("keywords") or "",
+        "Channel Keywords / SEO Tags:",
         placeholder='e.g. "hanuman katha" "sanatan dharma" mythology shorts',
+        label_visibility="collapsed",
         key=f"ch_kw_in_{sel_cid}",
     )
 
@@ -2665,6 +2878,14 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
 def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
     """Per-Channel Monthly YouTube Strategy Calendar: weekly Long + 10 Shorts consistency tracker."""
     prof = db.get_channel_profile(sel_cid) or {}
+    niche_opts = list(SUPPORTED_NICHES)
+    cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
+    if cur_niche_val not in niche_opts:
+        cur_niche_val = niche_opts[0]
+    st.session_state.setdefault(f"ch_niche_in_{sel_cid}", cur_niche_val)
+    st.session_state.setdefault(f"ch_ctry_in_{sel_cid}", prof.get("country") or "IN")
+    st.session_state.setdefault(f"ch_desc_in_{sel_cid}", prof.get("description") or "")
+    st.session_state.setdefault(f"ch_kw_in_{sel_cid}", prof.get("keywords") or "")
     today_dt = datetime.date.today()
     month_choices = [
         (datetime.date(today_dt.year + (today_dt.month - 1 + m_off) // 12, ((today_dt.month - 1 + m_off) % 12) + 1, 1)).strftime("%Y-%m")
