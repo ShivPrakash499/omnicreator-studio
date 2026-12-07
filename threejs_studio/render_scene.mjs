@@ -109,12 +109,13 @@ async function launchBrowserWithWebGL(chromePath, useSwiftShader) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const specPath = args.spec;
-  const outMp4 = args.out;
+  const outMp4 = args.out || '';
   const previewPng = args.preview || '';
+  const previewSheet = args['preview-sheet'] || '';
   const ffmpegExe = args.ffmpeg || 'ffmpeg';
 
-  if (!specPath || !outMp4) {
-    throw new Error('Usage: render_scene.mjs --spec <json> --out <mp4> [--preview <png>] [--ffmpeg <exe>]');
+  if (!specPath || (!outMp4 && !previewSheet)) {
+    throw new Error('Usage: render_scene.mjs --spec <json> --out <mp4> [--preview <png>] [--preview-sheet <jpg>] [--ffmpeg <exe>]');
   }
 
   const rawSpec = JSON.parse(fs.readFileSync(specPath, 'utf-8'));
@@ -134,7 +135,8 @@ async function main() {
     throw new Error('No Chrome/Chromium executable found for headless Three.js WebGL rendering.');
   }
 
-  fs.mkdirSync(path.dirname(path.resolve(outMp4)), { recursive: true });
+  if (outMp4) fs.mkdirSync(path.dirname(path.resolve(outMp4)), { recursive: true });
+  if (previewSheet) fs.mkdirSync(path.dirname(path.resolve(previewSheet)), { recursive: true });
   const backdropPath = String(rawSpec.backdrop_image_path || '').trim();
   const hasBackdropFile = Boolean(backdropPath && fs.existsSync(backdropPath));
   const { server, port } = await startStaticServer(__dirname, hasBackdropFile ? backdropPath : '');
@@ -155,58 +157,133 @@ async function main() {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     await page.goto(`http://127.0.0.1:${port}/scene_stage.html`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.__initScene === 'function', { timeout: 15000 });
-    await page.evaluate(async (s) => await window.__initScene(s), rawSpec);
+    const initMeta = await page.evaluate(async (s) => await window.__initScene(s), rawSpec);
 
-    const ff = spawn(
-      ffmpegExe,
-      [
-        '-y',
-        '-f', 'image2pipe',
-        '-vcodec', 'mjpeg',
-        '-framerate', String(fps),
-        '-i', 'pipe:0',
-        '-c:v', 'libx264',
-        '-pix_fmt', 'yuv420p',
-        '-preset', 'veryfast',
-        '-crf', '19',
-        '-movflags', '+faststart',
-        outMp4,
-      ],
-      { stdio: ['pipe', 'ignore', 'pipe'] }
-    );
-
-    let ffStderr = '';
-    ff.stderr.on('data', (chunk) => {
-      ffStderr += chunk.toString();
-      if (ffStderr.length > 4000) ffStderr = ffStderr.slice(-4000);
-    });
-
-    const ffDone = new Promise((resolve, reject) => {
-      ff.on('error', reject);
-      ff.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`FFmpeg exited ${code}: ${ffStderr}`));
-      });
-    });
-
-    const midFrame = Math.floor(totalFrames / 2);
-    for (let f = 0; f < totalFrames; f++) {
-      const dataUrl = await page.evaluate(
-        ([idx, tot, rate]) => window.__renderFrame(idx, tot, rate),
-        [f, totalFrames, fps]
-      );
-      const b64 = dataUrl.split(',', 2)[1];
-      const buf = Buffer.from(b64, 'base64');
-      if (previewPng && f === midFrame) {
-        fs.mkdirSync(path.dirname(path.resolve(previewPng)), { recursive: true });
-        await page.screenshot({ path: previewPng });
-      }
-      if (!ff.stdin.write(buf)) {
-        await new Promise((r) => ff.stdin.once('drain', r));
-      }
+    // Optional fast Pre-Render QA Proof Contact Sheet (<1.5s, 8–12 sampled frames across all shots!)
+    if (previewSheet) {
+      const sheetDataUrl = await page.evaluate(async ([tot, rate, durSec]) => {
+        const bounds = typeof window.__getShotBounds === 'function' ? window.__getShotBounds() : [[0, durSec]];
+        const samples = [];
+        for (let si = 0; si < bounds.length; si++) {
+          const [t0, t1] = bounds[si];
+          const midT = (t0 + t1) * 0.5;
+          samples.push({ t: Math.min(durSec - 0.04, t0 + 0.08), shot: si + 1, isCut: si > 0 });
+          if (bounds.length <= 4) {
+            samples.push({ t: Math.min(durSec - 0.04, midT), shot: si + 1, isCut: false });
+          }
+        }
+        const capped = samples.slice(0, 12);
+        const cols = capped.length <= 4 ? 2 : (capped.length <= 8 ? 4 : 4);
+        const rows = Math.ceil(capped.length / cols);
+        const srcC = document.querySelectorAll('canvas')[1] || document.querySelector('canvas');
+        const tw = Math.min(480, Math.round(srcC.width * 0.5));
+        const th = Math.round((tw / Math.max(1, srcC.width)) * srcC.height);
+        const sheet = document.createElement('canvas');
+        sheet.width = cols * tw;
+        sheet.height = rows * th;
+        const sctx = sheet.getContext('2d');
+        sctx.fillStyle = '#090d16';
+        sctx.fillRect(0, 0, sheet.width, sheet.height);
+        for (let i = 0; i < capped.length; i++) {
+          const sp = capped[i];
+          const fIdx = Math.max(0, Math.min(tot - 1, Math.round(sp.t * rate)));
+          window.__renderFrame(fIdx, tot, rate);
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const x = col * tw;
+          const y = row * th;
+          sctx.drawImage(srcC, 0, 0, srcC.width, srcC.height, x, y, tw, th);
+          // Crisp red cut bar on left edge when shot changes
+          if (sp.isCut) {
+            sctx.fillStyle = '#ef4444';
+            sctx.fillRect(x, y, 4, th);
+          }
+          sctx.fillStyle = 'rgba(0,0,0,0.62)';
+          sctx.fillRect(x + 8, y + 6, 122, 22);
+          sctx.fillStyle = '#facc15';
+          sctx.font = 'bold 13px monospace';
+          sctx.fillText(`S${sp.shot} t=${sp.t.toFixed(2)}s`, x + 14, y + 21);
+        }
+        return sheet.toDataURL('image/jpeg', 0.90);
+      }, [totalFrames, fps, durationSec]);
+      const sheetBuf = Buffer.from(sheetDataUrl.split(',', 2)[1], 'base64');
+      fs.writeFileSync(previewSheet, sheetBuf);
     }
-    ff.stdin.end();
-    await ffDone;
+
+    if (outMp4) {
+      // Emit deterministic frame-accurate SFX event manifest sidecar (.events.json)
+      try {
+        const sfxEvents = (initMeta && Array.isArray(initMeta.sfxEvents))
+          ? initMeta.sfxEvents
+          : await page.evaluate(() => (typeof window.__getSfxEvents === 'function' ? window.__getSfxEvents() : []));
+        const eventsPath = outMp4.replace(/\.mp4$/i, '.events.json');
+        fs.writeFileSync(
+          eventsPath,
+          JSON.stringify(
+            {
+              duration_sec: durationSec,
+              fps,
+              shots: Number((initMeta && initMeta.shots) || 0),
+              sfx_events: sfxEvents,
+            },
+            null,
+            2
+          ),
+          'utf-8'
+        );
+      } catch (_) {}
+
+      const ff = spawn(
+        ffmpegExe,
+        [
+          '-y',
+          '-f', 'image2pipe',
+          '-vcodec', 'mjpeg',
+          '-framerate', String(fps),
+          '-i', 'pipe:0',
+          '-c:v', 'libx264',
+          '-pix_fmt', 'yuv420p',
+          '-preset', 'veryfast',
+          '-crf', '19',
+          '-movflags', '+faststart',
+          outMp4,
+        ],
+        { stdio: ['pipe', 'ignore', 'pipe'] }
+      );
+
+      let ffStderr = '';
+      ff.stderr.on('data', (chunk) => {
+        ffStderr += chunk.toString();
+        if (ffStderr.length > 4000) ffStderr = ffStderr.slice(-4000);
+      });
+
+      const ffDone = new Promise((resolve, reject) => {
+        ff.on('error', reject);
+        ff.on('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`FFmpeg exited ${code}: ${ffStderr}`));
+        });
+      });
+
+      const midFrame = Math.floor(totalFrames / 2);
+      for (let f = 0; f < totalFrames; f++) {
+        const dataUrl = await page.evaluate(
+          ([idx, tot, rate]) => window.__renderFrame(idx, tot, rate),
+          [f, totalFrames, fps]
+        );
+        const b64 = dataUrl.split(',', 2)[1];
+        const buf = Buffer.from(b64, 'base64');
+        if (previewPng && f === midFrame) {
+          fs.mkdirSync(path.dirname(path.resolve(previewPng)), { recursive: true });
+          await page.screenshot({ path: previewPng });
+        }
+        if (!ff.stdin.write(buf)) {
+          await new Promise((r) => ff.stdin.once('drain', r));
+        }
+      }
+      ff.stdin.end();
+      await ffDone;
+    }
   } finally {
     if (browser) await browser.close().catch(() => {});
     server.close();

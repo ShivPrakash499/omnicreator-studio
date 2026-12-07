@@ -5104,31 +5104,57 @@ elif step == 3:
                         key=f"s3_3js_show_badges_{pid}",
                     )
 
-                tj_o3, tj_o4, tj_o5, tj_o6 = st.columns(4)
-                with tj_o6:
+                tj_o3, tj_o4, tj_o5 = st.columns(3)
+                with tj_o3:
+                    tj_look = st.selectbox(
+                        "🎨 3D Look & Lighting:",
+                        options=["golden_viral", "vibrant_toy", "cinematic_doc"],
+                        index=0,
+                        format_func=lambda v: (
+                            "🌅 Golden-Hour Viral (Long Crisp Shadows)" if v == "golden_viral"
+                            else ("☀️ Vibrant Toy Daylight" if v == "vibrant_toy" else "🎥 Cinematic Film Documentary")
+                        ),
+                        help="Golden-Hour Viral casts long crisp side shadows with dynamic camera-tracking shadow frustum (recommended Roblox Studio look).",
+                        key=f"s3_3js_look_{pid}",
+                    )
+                with tj_o4:
                     tj_pace = st.selectbox(
                         "✂️ Cut Pacing:",
                         options=["viral", "documentary"],
                         index=0,
                         format_func=lambda v: "⚡ Viral Shorts (~1.1s cuts)" if v == "viral" else "🎬 Documentary (3 shots/scene)",
-                        help="Viral: auto-coverage with 6–9 hard cuts per scene (wide/medium/close, high/ground angles, reaction punch-ins). Documentary: calmer 3-shot coverage.",
+                        help="Viral: auto-coverage with 6–9 hard cuts per scene (push/pull/hard-snap, Dutch tilt, mid-shot punch-in & climax crash zoom). Documentary: calmer 3-shot coverage.",
                         key=f"s3_3js_pace_{pid}",
                     )
-                with tj_o3:
+                with tj_o5:
+                    tj_fx_mode = st.selectbox(
+                        "💥 Diegetic 2D FX:",
+                        options=["auto", "comic_pop", "clean_cinema"],
+                        index=0,
+                        format_func=lambda v: (
+                            "✨ Auto (Smart Viral / Clean History)" if v == "auto"
+                            else ("⚡ Comic Pop (Icons, Glints & Stamps)" if v == "comic_pop" else "🎬 Clean Cinema (Pure 3D)")
+                        ),
+                        help="Controls 3D-to-2D projected bursts, sparkles, glints, icons & slamming rubber stamps.",
+                        key=f"s3_3js_fx_{pid}",
+                    )
+
+                tj_a1, tj_a2, tj_a3 = st.columns(3)
+                with tj_a1:
                     tj_ai_dir = st.checkbox(
                         "🧠 AI Scene Choreographer (Gemini JSON)",
                         value=bool(cfg.has_valid_gemini_key),
                         disabled=not bool(cfg.has_valid_gemini_key),
                         key=f"s3_3js_aidir_{pid}",
                     )
-                with tj_o4:
+                with tj_a2:
                     tj_custom_js = st.checkbox(
                         "✨ AI Custom `.js` per Scene (Experimental)",
                         value=False,
                         disabled=not bool(cfg.has_valid_gemini_key),
                         key=f"s3_3js_customjs_{pid}",
                     )
-                with tj_o5:
+                with tj_a3:
                     tj_use_lyria = st.checkbox(
                         "🎼 Google Lyria AI Score (off = $0 Hollywood Score)",
                         value=False,
@@ -5184,6 +5210,8 @@ elif step == 3:
                             "show_callout": bool(tj_show_titles),
                             "show_role_badges": bool(tj_show_badges),
                             "cut_pacing": str(tj_pace),
+                            "look_preset": str(tj_look),
+                            "fx_mode": str(tj_fx_mode),
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "nano_banana_tier": "highest",
                             "config": cfg,

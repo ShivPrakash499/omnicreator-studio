@@ -126,6 +126,17 @@ function framePose(THREE, subj, cov, aspect, baseFov) {
   return { pos, target, fov, dist };
 }
 
+function isThinParallaxProp(THREE, obj) {
+  if (!obj || !obj.geometry) return false;
+  if (obj.userData && obj.userData.isThinProp) return true;
+  if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+  const bb = obj.geometry.boundingBox;
+  if (!bb) return false;
+  const sx = (bb.max.x - bb.min.x) * (obj.scale ? obj.scale.x : 1);
+  const sz = (bb.max.z - bb.min.z) * (obj.scale ? obj.scale.z : 1);
+  return Math.max(sx, sz) < 0.36;
+}
+
 function lineBlocked(THREE, raycaster, blockers, from, to, subjectRoot, frameH = 2.0) {
   const one = (a, b, staticOnly = false) => {
     const dirV = new THREE.Vector3().subVectors(b, a);
@@ -139,6 +150,8 @@ function lineBlocked(THREE, raycaster, blockers, from, to, subjectRoot, frameH =
       if (h.distance < 0.35) continue; // subject's own surface
       const owner = isUnderCharacter(h.object);
       if (owner && (staticOnly || owner === subjectRoot || subjectRoot === '__props_ignore_people__')) continue;
+      // Thin foreground lamp posts/poles far enough from lens create natural parallax rather than blocking!
+      if (!owner && (len - h.distance) > 2.4 && isThinParallaxProp(THREE, h.object)) continue;
       return true;
     }
     return false;
@@ -220,9 +233,13 @@ export function buildViralCoverage(THREE, scene, opts = {}) {
   const raycaster = new THREE.Raycaster();
   const blockers = collectBlockers(THREE, scene);
   const shots = [];
-  const moves = ['push', 'orbit', 'pull', 'push', 'orbit'];
+  const sfxEvents = [];
+  // Calibrated on DqdgiZqN-kE viral winner telemetry (133 shots / 134s):
+  // ~55% push, ~15% pull, ~12% hard_snap, ~18% hold/orbit
+  const movePattern = ['push', 'push', 'hard_snap', 'pull', 'push', 'hold', 'orbit', 'push'];
+  const totalShots = bounds.length - 1;
 
-  for (let k = 0; k < bounds.length - 1; k++) {
+  for (let k = 0; k < totalShots; k++) {
     const t0 = bounds[k], t1 = bounds[k + 1];
     const tMid = (t0 + t1) * 0.5;
     if (typeof tickFn === 'function') tickFn(tMid, 1 / 24);
@@ -262,8 +279,9 @@ export function buildViralCoverage(THREE, scene, opts = {}) {
       if (Math.abs(cov.az) > 70) cov = { ...cov, az: Math.sign(cov.az) * 55 };
     }
 
-    // 2. Shot QA: clear line of sight; rotate +-45/90/135 if blocked, then try closer
+    // 2. Shot QA: clear line of sight; rotate +-45/90/135 if blocked, then try closer + ground clearance clamp
     const subjRoot = subj && subj.root ? subj.root : null;
+    const minGroundY = Math.max(0.45, (subj ? subj.ground : 0) + 0.45);
     const tries = [0, 45, -45, 90, -90, 135, -135];
     let pose = null;
     const covVariants = cov.height === 'ground' ? [cov, { ...cov, height: 'chest' }] : [cov];
@@ -273,17 +291,17 @@ export function buildViralCoverage(THREE, scene, opts = {}) {
         if (subj.group && frontDir && Math.abs(cv.az + off) > 95) continue;
         if (isProp && Math.abs(cv.az + off) > 60) continue;
         const cand = framePose(THREE, subj, { ...cv, az: cv.az + off }, aspect, baseFov);
-        if (cand.pos.y < 0.25) cand.pos.y = 0.25;
+        if (cand.pos.y < minGroundY) cand.pos.y = minGroundY;
         const frameH = 2 * cand.dist * Math.tan((cand.fov * Math.PI) / 360);
         const qaRoot = isProp ? '__props_ignore_people__' : subjRoot;
         if (!lineBlocked(THREE, raycaster, blockers, cand.target, cand.pos, qaRoot, frameH)) { pose = cand; break; }
         const closer = cand.target.clone().lerp(cand.pos, 0.62);
+        if (closer.y < minGroundY) closer.y = minGroundY;
         if (!lineBlocked(THREE, raycaster, blockers, cand.target, closer, qaRoot, frameH * 0.62)) { cand.pos.copy(closer); pose = cand; break; }
       }
       if (pose) break;
     }
     if (!pose) {
-      // Fallback: QA-checked high wide angles around the group, then raw high wide
       for (const az of [0, 50, -50, 90, -90]) {
         const cand = framePose(THREE, grp, { size: 'wide', height: 'high', az }, aspect, baseFov);
         const frameH = 2 * cand.dist * Math.tan((cand.fov * Math.PI) / 360);
@@ -292,33 +310,86 @@ export function buildViralCoverage(THREE, scene, opts = {}) {
       if (!pose) pose = framePose(THREE, grp, { size: 'wide', height: 'high', az: 0 }, aspect, baseFov);
     }
 
-    // 3. Motion: open at full speed then exponential decay; push +30% / pull -15% / orbit 20deg
-    const move = k === reactionShot ? 'punch' : moves[(k + sceneIdx) % moves.length];
+    // 3. Motion + Viral Camera Accents (mid-shot punch, crash zoom, Dutch tilt, 2D whip/zoom transitions)
+    const isFinalShot = k === totalShots - 1 && totalShots >= 4;
+    const move = k === reactionShot ? 'punch' : (isFinalShot ? 'push' : movePattern[(k + sceneIdx) % movePattern.length]);
     const off = new THREE.Vector3().subVectors(pose.pos, pose.target);
     let fromOff = off.clone();
     let toOff = off.clone();
-    if (move === 'push') { fromOff.multiplyScalar(1.18); toOff.multiplyScalar(0.9); }
-    else if (move === 'pull') { fromOff.multiplyScalar(0.9); toOff.multiplyScalar(1.06); }
+    let easeMode = 'viral';
+    if (move === 'push') { fromOff.multiplyScalar(1.16); toOff.multiplyScalar(0.92); }
+    else if (move === 'pull') { fromOff.multiplyScalar(0.90); toOff.multiplyScalar(1.08); }
+    else if (move === 'hard_snap') { fromOff.multiplyScalar(1.24); toOff.multiplyScalar(0.92); easeMode = 'hard_snap'; }
+    else if (move === 'hold') { fromOff.multiplyScalar(1.02); toOff.multiplyScalar(0.98); easeMode = 'hold'; }
     else if (move === 'punch') { fromOff.multiplyScalar(1.12); toOff.multiplyScalar(0.94); }
     else {
       const half = (10 * Math.PI) / 180 * (k % 2 ? 1 : -1);
       fromOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), -half);
       toOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), half);
     }
+
+    // ~4.5 deg Dutch tilt on ~1 in 6 dramatic/reaction shots
+    const dutchRoll = (k === reactionShot || (k > 0 && (k + sceneIdx) % 6 === 0))
+      ? ((k % 2 === 0 ? 1 : -1) * 4.5)
+      : 0;
+
+    // Mid-shot FOV punch-in on reaction shot
+    const shotDur = t1 - t0;
+    const punchSpec = (k === reactionShot && shotDur >= 0.7)
+      ? { t0: t0 + Math.min(0.28, shotDur * 0.25), amount: 0.16 }
+      : null;
+
+    // Climax crash zoom on the closing beat of multi-shot scenes!
+    let crashSpec = null;
+    if (isFinalShot && shotDur >= 0.85 && !subj.group) {
+      const crashOff = off.clone().multiplyScalar(0.68);
+      crashSpec = {
+        t0: t0 + shotDur * 0.25,
+        dur: 0.32,
+        toPos: pose.target.clone().add(crashOff).toArray(),
+        toTarget: pose.target.toArray(),
+      };
+    }
+
+    // Crisp 1-pass 2D cut transitions ONLY on reaction punch-in or opening whip (never spammy!)
+    let transitionIn = null;
+    if (k === reactionShot) transitionIn = 'zoom';
+    else if (k === totalShots - 2 && totalShots >= 5) transitionIn = 'whip';
+
+    // Record deterministic SFX sync cues for audio mastering
+    if (k > 0) {
+      sfxEvents.push({ t: Number(t0.toFixed(3)), sfx: transitionIn === 'whip' ? 'whoosh' : 'tick', gain: transitionIn ? 0.55 : 0.22, why: `cut_${k}` });
+    }
+    if (punchSpec) {
+      sfxEvents.push({ t: Number(punchSpec.t0.toFixed(3)), sfx: 'swish', gain: 0.65, why: 'reaction_punch' });
+    }
+    if (crashSpec) {
+      sfxEvents.push({ t: Number(crashSpec.t0.toFixed(3)), sfx: 'whoosh_long', gain: 0.62, why: 'climax_crash' });
+      sfxEvents.push({ t: Number((crashSpec.t0 + crashSpec.dur).toFixed(3)), sfx: 'impact', gain: 0.58, why: 'crash_land' });
+    }
+
     shots.push({
       startU: t0 / duration,
-      endU: k === bounds.length - 2 ? 1.01 : t1 / duration,
+      endU: k === totalShots - 1 ? 1.01 : t1 / duration,
       fromPos: pose.target.clone().add(fromOff).toArray(),
       toPos: pose.target.clone().add(toOff).toArray(),
       fromTarget: pose.target.toArray(),
       toTarget: pose.target.toArray(),
       fov: pose.fov,
-      ease: 'viral',
+      ease: easeMode,
+      rollDeg: dutchRoll,
+      handheld: true,
+      handheldAmt: move === 'hold' ? 0.012 : 0.025,
+      punch: punchSpec,
+      crash: crashSpec,
+      transitionIn,
+      whipDir: k % 2 === 0 ? 1 : -1,
       shake: move === 'punch' ? 0.018 : 0,
-      shakeDecay: move === 'punch' ? 0.35 : 0,
+      shakeDecay: move === 'punch' ? 0.32 : 0,
     });
   }
   if (typeof tickFn === 'function') tickFn(0, 1 / 24);
+  shots.sfxEvents = sfxEvents;
   return shots;
 }
 
@@ -376,14 +447,53 @@ const GradeShader = {
     }`,
 };
 
-export function createVividPost(THREE, addons, renderer, scene, camera, width, height, night = false) {
+export function createVividPost(THREE, addons, renderer, scene, camera, width, height, night = false, lookPreset = 'golden_viral') {
   const { EffectComposer, RenderPass, UnrealBloomPass, OutputPass, ShaderPass } = addons;
-  const composer = new EffectComposer(renderer);
+  // Hardware WebGL2 MSAA inside EffectComposer eliminates jagged block edges under bloom & color grade!
+  let renderTarget = null;
+  try {
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const glName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+    const isSoftware = /swiftshader|llvmpipe|software/i.test(glName);
+    if (renderer.capabilities && renderer.capabilities.isWebGL2) {
+      renderTarget = new THREE.WebGLRenderTarget(width, height, {
+        type: THREE.HalfFloatType,
+        samples: isSoftware ? 0 : 4,
+      });
+    }
+  } catch (_) {
+    renderTarget = null;
+  }
+
+  const composer = renderTarget ? new EffectComposer(renderer, renderTarget) : new EffectComposer(renderer);
   composer.setPixelRatio(1);
   composer.setSize(width, height);
   composer.addPass(new RenderPass(scene, camera));
-  composer.addPass(new UnrealBloomPass(new THREE.Vector2(width, height), night ? 0.5 : 0.24, 0.4, 1.05));
+
+  const bloomStrength = night ? 0.52 : (lookPreset === 'vibrant_toy' ? 0.30 : (lookPreset === 'cinematic_doc' ? 0.20 : 0.26));
+  const bloomThreshold = night ? 0.78 : (lookPreset === 'vibrant_toy' ? 0.92 : 1.02);
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(width, height), bloomStrength, 0.42, bloomThreshold));
   composer.addPass(new OutputPass());
-  composer.addPass(new ShaderPass(GradeShader));
+
+  const gradePass = new ShaderPass(GradeShader);
+  if (lookPreset === 'vibrant_toy') {
+    gradePass.uniforms.uContrast.value = 0.26;
+    gradePass.uniforms.uGamma.value = 0.94;
+    gradePass.uniforms.uVibrance.value = 0.56;
+    gradePass.uniforms.uWarmth.value = 0.03;
+  } else if (lookPreset === 'cinematic_doc') {
+    gradePass.uniforms.uContrast.value = 0.34;
+    gradePass.uniforms.uGamma.value = 0.95;
+    gradePass.uniforms.uVibrance.value = 0.32;
+    gradePass.uniforms.uWarmth.value = 0.05;
+  } else {
+    // golden_viral (default: crisp punchy Roblox Studio golden-hour pop!)
+    gradePass.uniforms.uContrast.value = 0.30;
+    gradePass.uniforms.uGamma.value = 0.92;
+    gradePass.uniforms.uVibrance.value = 0.48;
+    gradePass.uniforms.uWarmth.value = 0.055;
+  }
+  composer.addPass(gradePass);
   return composer;
 }

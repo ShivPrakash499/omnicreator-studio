@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from backend.threejs_video_engine import (
     auto_recommend_threejs_style,
     plan_threejs_scene_blueprint,
     probe_threejs_runtime,
+    render_threejs_preview_sheet,
     render_threejs_scene_clip,
     run_threejs_batch_pipeline,
 )
@@ -384,6 +386,65 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
         sc0 = proj["agent2_data"]["scenes"][0]
         self.assertEqual(sc0["asset_mode"], "custom_upload")
         self.assertTrue(Path(sc0["custom_asset_path"]).exists())
+
+    def test_viral_town_story_sets_preview_sheet_and_sfx_events(self) -> None:
+        a1, a2 = self._sample_project(niche="Viral Shorts", topic="In This Town Clapping Turns Night")
+
+        sc_plaza = a2.scenes[0].model_copy(
+            update={
+                "chapter_label": "The Mayor's Speech",
+                "voiceover_text": "In this town square, the mayor stepped onto the plaza podium by the fountain and banned clapping.",
+                "visual_prompt_veo_omni": "Mayor at town plaza fountain banning clapping",
+            }
+        )
+        bp_plaza = plan_threejs_scene_blueprint(sc_plaza, a1, style_id="roblox_viral_story_3d", use_ai_director=False)
+        self.assertEqual(bp_plaza["set_variant"], "town_plaza_fountain")
+        self.assertEqual(bp_plaza["lighting_mood"], "golden_viral")
+        self.assertEqual(bp_plaza["look_preset"], "golden_viral")
+
+        sc_class = a2.scenes[1].model_copy(
+            update={
+                "chapter_label": "Pop Quiz Loophole",
+                "voiceover_text": "When the teacher announced a surprise pop quiz in the school classroom, one kid clapped.",
+                "visual_prompt_veo_omni": "Students at desks in classroom",
+            }
+        )
+        bp_class = plan_threejs_scene_blueprint(sc_class, a1, style_id="roblox_viral_story_3d", use_ai_director=False)
+        self.assertEqual(bp_class["set_variant"], "school_classroom")
+
+        sc_street = a2.scenes[2].model_copy(
+            update={
+                "chapter_label": "Suburban Avenue",
+                "voiceover_text": "Down the suburban street past the ice cream truck, everyone froze.",
+                "visual_prompt_veo_omni": "Colorful town street with houses and ice cream truck",
+            }
+        )
+        bp_street = plan_threejs_scene_blueprint(sc_street, a1, style_id="roblox_viral_story_3d", use_ai_director=False)
+        self.assertEqual(bp_street["set_variant"], "suburban_town_street")
+
+        # 1. Fast pre-render contact sheet QA
+        sheet_jpg = self.root / "plaza_sheet.jpg"
+        bp_plaza["mood_flips"] = [{"t": 1.6, "mood": "tense_night"}]
+        bp_plaza["fx_mode"] = "comic_pop"
+        bp_plaza["sign_card"] = "NO\nCLAPPING"
+        bp_plaza["stamp_text"] = "DISMISSED!"
+        render_threejs_preview_sheet(bp_plaza, sheet_jpg, width=640, height=360, fps=12, duration_sec=3.5)
+        self.assertTrue(sheet_jpg.exists())
+        self.assertGreater(sheet_jpg.stat().st_size, 15000)
+        sheet_arr = np.asarray(Image.open(sheet_jpg))
+        self.assertGreater(float(sheet_arr.std()), 25.0)
+
+        # 2. Full render emits deterministic .events.json SFX cue sidecar
+        out_mp4 = self.root / "plaza_viral.mp4"
+        render_threejs_scene_clip(bp_plaza, out_mp4, width=640, height=360, fps=12, duration_sec=3.5)
+        self.assertTrue(out_mp4.exists())
+        self.assertGreater(out_mp4.stat().st_size, 15000)
+        events_json = out_mp4.with_suffix(".events.json")
+        self.assertTrue(events_json.exists(), "Expected deterministic .events.json SFX cue sidecar")
+        ev_payload = json.loads(events_json.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(ev_payload.get("sfx_events", [])), 3)
+        sfx_names = {e.get("sfx") for e in ev_payload["sfx_events"]}
+        self.assertTrue(bool(sfx_names & {"night_hit", "stamp", "pop", "ding"}), f"Expected key SFX cues, got {sfx_names}")
 
 
 if __name__ == "__main__":

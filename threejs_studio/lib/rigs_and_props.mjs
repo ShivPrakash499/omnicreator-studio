@@ -9,6 +9,45 @@
  *   Swaying Palm Trees, Rooftop Helipads, Briefing Rooms, and ToppersLab 3D Science Apparatus!
  */
 
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// Shared beveled Roblox toy geometries (cached once per THREE instance -> ~0ms overhead!)
+let _cachedRigGeo = null;
+function makeRoundedHeadLathe(THREE, r = 0.43, h = 0.74, cr = 0.17, seg = 32) {
+  const pts = [];
+  const hh = h * 0.5;
+  pts.push(new THREE.Vector2(0, -hh));
+  for (let i = 0; i <= 7; i++) {
+    const a = -Math.PI / 2 + (i / 7) * (Math.PI / 2);
+    pts.push(new THREE.Vector2(r - cr + Math.cos(a) * cr, -hh + cr + Math.sin(a) * cr));
+  }
+  for (let i = 0; i <= 7; i++) {
+    const a = (i / 7) * (Math.PI / 2);
+    pts.push(new THREE.Vector2(r - cr + Math.cos(a) * cr, hh - cr + Math.sin(a) * cr));
+  }
+  pts.push(new THREE.Vector2(0, hh));
+  const geo = new THREE.LatheGeometry(pts, seg);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function getSharedRigGeo(THREE) {
+  if (_cachedRigGeo) return _cachedRigGeo;
+  _cachedRigGeo = {
+    head: makeRoundedHeadLathe(THREE, 0.43, 0.74, 0.17, 32),
+    face: new THREE.CylinderGeometry(0.436, 0.436, 0.54, 28, 1, true, -0.92, 1.84),
+    torso: new RoundedBoxGeometry(1.06, 1.12, 0.56, 3, 0.075),
+    torsoDecal: new THREE.PlaneGeometry(0.98, 1.04),
+    arm: new RoundedBoxGeometry(0.40, 1.05, 0.44, 3, 0.065),
+    sleeveLong: new RoundedBoxGeometry(0.43, 0.72, 0.46, 2, 0.065),
+    sleeveShort: new RoundedBoxGeometry(0.435, 0.44, 0.465, 2, 0.065),
+    hand: new RoundedBoxGeometry(0.415, 0.28, 0.455, 2, 0.065),
+    leg: new RoundedBoxGeometry(0.46, 1.08, 0.50, 3, 0.065),
+    shoe: new RoundedBoxGeometry(0.49, 0.22, 0.58, 2, 0.055),
+  };
+  return _cachedRigGeo;
+}
+
 export function makeCanvasTexture(THREE, width, height, drawFn, repeatX = 1, repeatY = 1) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -206,6 +245,45 @@ export function createUniformTorsoTexture(THREE, opts = {}) {
       ctx.fillRect(0, h * 0.38, w, h * 0.14);
       ctx.fillStyle = 'rgba(255,255,255,0.28)';
       ctx.fillRect(0, h * 0.54, w, h * 0.05);
+    } else if (outfit === 'streetwear_hoodie') {
+      // Viral Roblox streetwear zip hoodie with white vertical drawstrings, central zipper & pockets!
+      ctx.fillStyle = torsoColor;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(0, h * 0.86, w, h * 0.14);
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.beginPath(); ctx.roundRect(w * 0.14, h * 0.58, w * 0.72, h * 0.28, 18); ctx.fill();
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(w * 0.50, 0); ctx.lineTo(w * 0.50, h); ctx.stroke();
+      ctx.strokeStyle = accentColor || '#ffffff';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.39, 8); ctx.lineTo(w * 0.38, h * 0.46);
+      ctx.moveTo(w * 0.61, 8); ctx.lineTo(w * 0.62, h * 0.46);
+      ctx.stroke();
+    } else if (outfit === 'casual_stripe') {
+      // Vibrant viral tee with bold crisp horizontal center stripe (like Clap Town hero!)
+      ctx.fillStyle = torsoColor;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = accentColor || '#ffffff';
+      ctx.fillRect(0, h * 0.38, w, h * 0.16);
+    } else if (outfit === 'mayor_suit') {
+      ctx.fillStyle = torsoColor;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.30, 0); ctx.lineTo(w * 0.70, 0); ctx.lineTo(w * 0.50, h * 0.60);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = accentColor || '#991b1b';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.45, 8); ctx.lineTo(w * 0.55, 8); ctx.lineTo(w * 0.58, h * 0.52);
+      ctx.lineTo(w * 0.50, h * 0.65); ctx.lineTo(w * 0.42, h * 0.52);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath(); ctx.arc(w * 0.50, h * 0.74, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(w * 0.50, h * 0.88, 8, 0, Math.PI * 2); ctx.fill();
     } else if (outfit === 'civilian_jacket' || outfit === 'protester_denim') {
       ctx.fillStyle = torsoColor;
       ctx.fillRect(0, 0, w, h);
@@ -231,40 +309,47 @@ export function createUniformTorsoTexture(THREE, opts = {}) {
 export function createSkyGradientTexture(THREE, mood = 'daylight_clear') {
   return makeCanvasTexture(THREE, 512, 512, (ctx, w, h) => {
     const grd = ctx.createLinearGradient(0, 0, 0, h);
-    if (mood === 'daylight_clear') {
-      grd.addColorStop(0.0, '#1e6bd6');
-      grd.addColorStop(0.45, '#68b5f8');
-      grd.addColorStop(0.78, '#d9eefc');
-      grd.addColorStop(1.0, '#f5e6c8');
+    if (mood === 'golden_viral') {
+      // Crisp bright azure zenith warming to golden-blue hazy horizon (Roblox Studio viral look!)
+      grd.addColorStop(0.0, '#1357db');
+      grd.addColorStop(0.42, '#4ba0fb');
+      grd.addColorStop(0.75, '#b8e0ff');
+      grd.addColorStop(0.92, '#fce5bd');
+      grd.addColorStop(1.0, '#f5d29a');
+    } else if (mood === 'daylight_clear') {
+      grd.addColorStop(0.0, '#1762dc');
+      grd.addColorStop(0.45, '#5fb0fc');
+      grd.addColorStop(0.78, '#d4ecff');
+      grd.addColorStop(1.0, '#f5e4c4');
     } else if (mood === 'tropical_overcast') {
       grd.addColorStop(0.0, '#4f6d7a');
       grd.addColorStop(0.45, '#89a7b3');
       grd.addColorStop(0.80, '#c6d8db');
       grd.addColorStop(1.0, '#9fb5a1');
     } else if (mood === 'golden_sunset') {
-      grd.addColorStop(0.0, '#2b2d5c');
-      grd.addColorStop(0.36, '#9c3d41');
-      grd.addColorStop(0.68, '#f08a38');
-      grd.addColorStop(1.0, '#ffd88a');
+      grd.addColorStop(0.0, '#2a2a6b');
+      grd.addColorStop(0.36, '#a6434b');
+      grd.addColorStop(0.68, '#f58b3d');
+      grd.addColorStop(1.0, '#ffe099');
     } else if (mood === 'indoor_bright') {
       grd.addColorStop(0.0, '#d6cfc2');
       grd.addColorStop(0.55, '#c4b8a6');
       grd.addColorStop(1.0, '#8f7d67');
     } else {
       // tense_night
-      grd.addColorStop(0.0, '#070b1a');
-      grd.addColorStop(0.55, '#17203a');
-      grd.addColorStop(1.0, '#2a1d2e');
+      grd.addColorStop(0.0, '#020512');
+      grd.addColorStop(0.55, '#0e1b3d');
+      grd.addColorStop(1.0, '#1d1c33');
     }
     ctx.fillStyle = grd;
     ctx.fillRect(0, 0, w, h);
 
     // Subtle soft daylight clouds for bright/overcast/sunset moods
-    if (mood === 'daylight_clear' || mood === 'golden_sunset' || mood === 'tropical_overcast') {
-      ctx.fillStyle = mood === 'golden_sunset' ? 'rgba(255, 224, 178, 0.25)' : 'rgba(255, 255, 255, 0.34)';
+    if (mood === 'golden_viral' || mood === 'daylight_clear' || mood === 'golden_sunset' || mood === 'tropical_overcast') {
+      ctx.fillStyle = mood === 'golden_sunset' ? 'rgba(255, 224, 178, 0.28)' : 'rgba(255, 255, 255, 0.38)';
       for (let i = 0; i < 14; i++) {
         const cx = ((i * 89) % w);
-        const cy = 90 + ((i * 47) % 190);
+        const cy = 90 + ((i * 47) % 180);
         ctx.beginPath();
         ctx.ellipse(cx, cy, 70 + (i % 3) * 28, 18 + (i % 2) * 10, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -379,132 +464,297 @@ export function createProceduralTextures(THREE) {
   return { stoneTex, cobbleTex, grassTex, concreteTex, woodTex, blueprintTex, parchmentTex };
 }
 
-export function createRobloxFaceTexture(THREE, expression = 'determined', skinColor = '#f1c27d', opts = {}) {
-  const blink = Boolean(opts.blink);
-  const mouthOpen = Boolean(opts.mouthOpen);
-  return makeCanvasTexture(THREE, 256, 256, (ctx, w, h) => {
-    ctx.fillStyle = skinColor;
-    ctx.fillRect(0, 0, w, h);
+// 28+ modular cached curved-decal expressions (transparent 512x320 wrapping cleanly on rounded Roblox head!)
+export const FACE_EXPRESSIONS = {
+  determined: { eyes: 'dot', brows: 'determined', mouth: 'flat' },
+  serious: { eyes: 'dot', brows: 'determined', mouth: 'flat' },
+  worried: { eyes: 'dot', brows: 'sad', mouth: 'frown' },
+  despair: { eyes: 'dot', brows: 'sad', mouth: 'frown', extras: ['tears'] },
+  cry: { eyes: 'squeeze', brows: 'sad', mouth: 'sadOpen', extras: ['tears'] },
+  shock: { eyes: 'wide', brows: 'up', mouth: 'bigO' },
+  surprised: { eyes: 'wide', brows: 'up', mouth: 'o' },
+  scream: { eyes: 'wide', brows: 'up', mouth: 'teeth' },
+  angry: { eyes: 'dot', brows: 'angry', mouth: 'frown' },
+  furious: { eyes: 'squeeze', brows: 'angry', mouth: 'teeth', extras: ['vein'], tint: '#e8432f' },
+  happy: { eyes: 'closed', brows: 'none', mouth: 'grin', extras: ['blush'] },
+  smile: { eyes: 'dot', brows: 'none', mouth: 'smile' },
+  grin: { eyes: 'dot', brows: 'none', mouth: 'grin' },
+  laugh: { eyes: 'closed', brows: 'up', mouth: 'laugh', extras: ['blush'] },
+  smirk: { eyes: 'half', brows: 'one', mouth: 'smirk' },
+  scared: { eyes: 'wide', brows: 'sad', mouth: 'wavy', extras: ['sweat'], tint: '#c7dfff' },
+  sad: { eyes: 'dot', brows: 'sad', mouth: 'frown' },
+  sleepy: { eyes: 'half', brows: 'none', mouth: 'flat' },
+  asleep: { eyes: 'shut', brows: 'none', mouth: 'o' },
+  yawn: { eyes: 'shut', brows: 'up', mouth: 'yawn' },
+  strain: { eyes: 'squeeze', brows: 'angry', mouth: 'teeth', extras: ['sweat'], tint: '#e8432f' },
+  sus: { eyes: 'side', brows: 'flat', mouth: 'flat' },
+  love: { eyes: 'heart', brows: 'up', mouth: 'smile', extras: ['blush'] },
+  dead: { eyes: 'x', brows: 'none', mouth: 'wavy' },
+  wink: { eyes: 'wink', brows: 'one', mouth: 'grin' },
+  nervous: { eyes: 'dot', brows: 'sad', mouth: 'wavy', extras: ['sweat'] },
+  blank: { eyes: 'tiny', brows: 'none', mouth: 'flat' },
+  evil: { eyes: 'half', brows: 'angry', mouth: 'grin' },
+  cool: { eyes: 'dot', brows: 'none', mouth: 'smirk', extras: ['shades'] },
+  disgust: { eyes: 'half', brows: 'angry', mouth: 'tongue' },
+  proud: { eyes: 'closed', brows: 'up', mouth: 'smile', extras: ['blush'] },
+  dizzy: { eyes: 'spiral', brows: 'none', mouth: 'wavy' },
+  cringe: { eyes: 'squeeze', brows: 'sad', mouth: 'teeth' },
+  talk: { eyes: 'dot', brows: 'none', mouth: 'open' },
+};
 
-    // Subtle top/chin painted shading for crisp toy depth (inspired by viral R6 story shorts)
-    const topShade = ctx.createLinearGradient(0, 0, 0, 44);
-    topShade.addColorStop(0, 'rgba(70, 30, 22, 0.22)');
-    topShade.addColorStop(1, 'rgba(70, 30, 22, 0.0)');
-    ctx.fillStyle = topShade;
-    ctx.fillRect(0, 0, w, 44);
+const _faceMatCache = new Map();
+const _TALK_MOUTH_MAP = {
+  smile: 'open', grin: 'laugh', smirk: 'open', flat: 'o', frown: 'sadOpen',
+  wavy: 'open', teeth: 'grin', o: 'bigO', open: 'o', bigO: 'o',
+  laugh: 'grin', sadOpen: 'frown', tongue: 'open', yawn: 'bigO',
+};
 
-    // Warm radial cheek blush
-    const blush = (cx, cy) => {
-      const rg = ctx.createRadialGradient(cx, cy, 4, cx, cy, 26);
-      rg.addColorStop(0, 'rgba(225, 105, 92, 0.28)');
-      rg.addColorStop(1, 'rgba(225, 105, 92, 0)');
-      ctx.fillStyle = rg;
-      ctx.beginPath(); ctx.arc(cx, cy, 26, 0, Math.PI * 2); ctx.fill();
-    };
-    blush(64, 152);
-    blush(192, 152);
+function resolveFaceParts(expression = 'determined', actorExtras = [], opts = {}) {
+  const base = FACE_EXPRESSIONS[expression] || FACE_EXPRESSIONS.determined;
+  const ex = [...new Set([...(base.extras || []), ...(actorExtras || [])])];
+  const p = { eyes: base.eyes, brows: base.brows, mouth: base.mouth, extras: ex, tint: base.tint || null };
+  let blink = Boolean(opts.blink);
+  if (ex.includes('shades')) blink = false;
+  if (blink && !['closed', 'shut', 'x', 'heart', 'squeeze', 'spiral'].includes(p.eyes)) {
+    p.eyes = 'shut';
+  }
+  if (opts.mouthOpen) {
+    p.mouth = _TALK_MOUTH_MAP[p.mouth] || 'open';
+  }
+  return p;
+}
 
-    // Eyes (with blinking, hollow shock, squeezed cry, angry, and gleaming white highlights)
-    ctx.strokeStyle = '#14171f';
-    ctx.fillStyle = '#14171f';
+export function createRobloxFaceTexture(THREE, expression = 'determined', _skinColor = '#f1c27d', opts = {}) {
+  const parts = opts._parts || resolveFaceParts(expression, opts.extras || [], opts);
+  const FW = 512, FH = 320;
+  return makeCanvasTexture(THREE, FW, FH, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    const BLK = '#14171f';
     ctx.lineCap = 'round';
-    const drawDotEye = (ex, ey, rX = 12, rY = 17) => {
-      ctx.fillStyle = '#14171f';
-      ctx.beginPath(); ctx.ellipse(ex, ey, rX, rY, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath(); ctx.arc(ex - 3.5, ey - 5.5, 4.2, 0, Math.PI * 2); ctx.fill();
-    };
+    ctx.lineJoin = 'round';
 
-    if (blink) {
-      ctx.lineWidth = 8;
-      ctx.beginPath(); ctx.moveTo(70, 114); ctx.lineTo(106, 114); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(150, 114); ctx.lineTo(186, 114); ctx.stroke();
-    } else if (expression === 'cry') {
-      // Squeezed shut crying eyes (> <) + glistening blue tear streaks!
-      ctx.lineWidth = 8;
-      ctx.beginPath(); ctx.moveTo(70, 104); ctx.lineTo(104, 116); ctx.lineTo(70, 128); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(186, 104); ctx.lineTo(152, 116); ctx.lineTo(186, 128); ctx.stroke();
-      ctx.fillStyle = '#38bdf8';
-      ctx.beginPath(); ctx.ellipse(84, 146, 7, 15, 0.12, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(172, 146, 7, 15, -0.12, 0, Math.PI * 2); ctx.fill();
-    } else if (expression === 'shock' || expression === 'surprised' || expression === 'scream') {
-      // Hollow wide shocked eyes with small pinprick pupils
-      for (const ex of [88, 168]) {
+    // 1. Brows
+    if (parts.brows && parts.brows !== 'none') {
+      ctx.strokeStyle = BLK;
+      ctx.lineWidth = 11;
+      for (const s of [-1, 1]) {
+        const bx = FW / 2 + s * 76, by = 72;
+        ctx.beginPath();
+        if (parts.brows === 'up') {
+          ctx.moveTo(bx - 24, by + 2); ctx.quadraticCurveTo(bx, by - 16, bx + 24, by + 2);
+        } else if (parts.brows === 'angry') {
+          ctx.moveTo(bx - s * 28, by - 12); ctx.lineTo(bx + s * 22, by + 12);
+        } else if (parts.brows === 'determined') {
+          ctx.moveTo(bx - s * 24, by - 4); ctx.lineTo(bx + s * 20, by + 8);
+        } else if (parts.brows === 'sad') {
+          ctx.moveTo(bx - s * 26, by + 10); ctx.lineTo(bx + s * 20, by - 10);
+        } else if (parts.brows === 'flat') {
+          ctx.moveTo(bx - 22, by + 4); ctx.lineTo(bx + 22, by + 4);
+        } else if (parts.brows === 'one') {
+          if (s < 0) { ctx.moveTo(bx - 22, by + 6); ctx.lineTo(bx + 22, by + 6); }
+          else { ctx.moveTo(bx - 22, by + 2); ctx.quadraticCurveTo(bx, by - 16, bx + 22, by - 4); }
+        }
+        ctx.stroke();
+      }
+    }
+
+    // 2. Eyes (both sides)
+    const drawEye = (side) => {
+      const x = FW / 2 + side * 76, y = 132;
+      const dot = (rx = 16, ry = 24) => {
+        ctx.fillStyle = BLK;
+        ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#ffffff';
-        ctx.beginPath(); ctx.ellipse(ex, 114, 18, 22, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#14171f'; ctx.lineWidth = 6; ctx.stroke();
-        ctx.fillStyle = '#14171f';
-        ctx.beginPath(); ctx.arc(ex, 116, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(x - 5, y - 9, 5, 6.5, 0, 0, Math.PI * 2); ctx.fill();
+      };
+      ctx.strokeStyle = BLK;
+      ctx.fillStyle = BLK;
+      switch (parts.eyes) {
+        case 'dot': dot(); break;
+        case 'tiny': ctx.beginPath(); ctx.arc(x, y, 8.5, 0, Math.PI * 2); ctx.fill(); break;
+        case 'closed': ctx.lineWidth = 11; ctx.beginPath(); ctx.arc(x, y + 10, 20, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke(); break;
+        case 'shut': ctx.lineWidth = 10; ctx.beginPath(); ctx.moveTo(x - 21, y + 4); ctx.quadraticCurveTo(x, y + 14, x + 21, y + 4); ctx.stroke(); break;
+        case 'half':
+          dot(15, 19);
+          ctx.lineWidth = 9; ctx.beginPath(); ctx.moveTo(x - 23, y - 9); ctx.lineTo(x + 23, y - 9); ctx.stroke();
+          break;
+        case 'wide':
+          ctx.fillStyle = '#ffffff'; ctx.lineWidth = 8;
+          ctx.beginPath(); ctx.ellipse(x, y, 30, 34, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = BLK; ctx.beginPath(); ctx.arc(x, y + 4, 9.5, 0, Math.PI * 2); ctx.fill();
+          break;
+        case 'side':
+          ctx.fillStyle = '#ffffff'; ctx.lineWidth = 7;
+          ctx.beginPath(); ctx.ellipse(x, y, 26, 20, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = BLK; ctx.beginPath(); ctx.arc(x + 13, y + 2, 10, 0, Math.PI * 2); ctx.fill();
+          break;
+        case 'squeeze':
+          ctx.lineWidth = 11;
+          ctx.beginPath(); ctx.moveTo(x - side * 22, y - 16); ctx.lineTo(x + side * 18, y); ctx.lineTo(x - side * 22, y + 16); ctx.stroke();
+          break;
+        case 'x':
+          ctx.lineWidth = 10;
+          ctx.beginPath(); ctx.moveTo(x - 17, y - 17); ctx.lineTo(x + 17, y + 17); ctx.moveTo(x + 17, y - 17); ctx.lineTo(x - 17, y + 17); ctx.stroke();
+          break;
+        case 'heart':
+          ctx.fillStyle = '#ff3b6b';
+          ctx.beginPath();
+          ctx.moveTo(x, y + 22);
+          ctx.bezierCurveTo(x - 40, y - 4, x - 18, y - 34, x, y - 12);
+          ctx.bezierCurveTo(x + 18, y - 34, x + 40, y - 4, x, y + 22);
+          ctx.fill();
+          break;
+        case 'wink':
+          if (side < 0) dot();
+          else { ctx.lineWidth = 11; ctx.beginPath(); ctx.arc(x, y + 10, 20, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke(); }
+          break;
+        case 'spiral':
+          ctx.lineWidth = 6; ctx.beginPath();
+          for (let a = 0; a < Math.PI * 6; a += 0.22) {
+            const r = 2 + a * 2.2;
+            const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+            if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+          break;
+        default: dot(); break;
       }
-    } else if (expression === 'despair' || expression === 'worried') {
-      drawDotEye(88, 118, 12, 16);
-      drawDotEye(168, 118, 12, 16);
-      if (expression === 'despair') {
-        // Glistening teardrops beneath worried eyes
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.88)';
-        ctx.beginPath(); ctx.ellipse(80, 145, 5.5, 11, 0.1, 0, Math.PI * 2); ctx.fill();
-        ctx.beginPath(); ctx.ellipse(176, 145, 5.5, 11, -0.1, 0, Math.PI * 2); ctx.fill();
+    };
+    drawEye(-1);
+    drawEye(1);
+
+    // 3. Mouth
+    const mx = FW / 2, my = 230;
+    ctx.strokeStyle = BLK;
+    ctx.fillStyle = BLK;
+    ctx.lineWidth = 11;
+    const openShape = (mw, top, bot, tongue = true) => {
+      ctx.fillStyle = BLK;
+      ctx.beginPath();
+      ctx.moveTo(mx - mw, my + top);
+      ctx.quadraticCurveTo(mx, my + top + 4, mx + mw, my + top);
+      ctx.quadraticCurveTo(mx + mw * 0.9, my + bot, mx, my + bot);
+      ctx.quadraticCurveTo(mx - mw * 0.9, my + bot, mx - mw, my + top);
+      ctx.fill();
+      if (tongue) {
+        ctx.save(); ctx.clip();
+        ctx.fillStyle = '#e8566a';
+        ctx.beginPath(); ctx.ellipse(mx, my + bot - 6, mw * 0.55, 16, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
       }
-    } else {
-      drawDotEye(88, 114, 12, 16);
-      drawDotEye(168, 114, 12, 16);
+    };
+    switch (parts.mouth) {
+      case 'smile': ctx.beginPath(); ctx.arc(mx, my - 52, 62, 0.23 * Math.PI, 0.77 * Math.PI); ctx.stroke(); break;
+      case 'grin': openShape(56, -22, 34); break;
+      case 'laugh': openShape(62, -26, 46); break;
+      case 'open': ctx.beginPath(); ctx.ellipse(mx, my, 26, 22, 0, 0, Math.PI * 2); ctx.fill(); break;
+      case 'o': ctx.beginPath(); ctx.ellipse(mx, my + 2, 16, 20, 0, 0, Math.PI * 2); ctx.fill(); break;
+      case 'bigO': ctx.beginPath(); ctx.ellipse(mx, my + 4, 26, 36, 0, 0, Math.PI * 2); ctx.fill(); break;
+      case 'yawn':
+        ctx.beginPath(); ctx.ellipse(mx, my + 2, 30, 46, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#e8566a'; ctx.beginPath(); ctx.ellipse(mx, my + 30, 18, 12, 0, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'flat': ctx.beginPath(); ctx.moveTo(mx - 32, my); ctx.lineTo(mx + 32, my); ctx.stroke(); break;
+      case 'frown': ctx.beginPath(); ctx.arc(mx, my + 52, 52, 1.24 * Math.PI, 1.76 * Math.PI); ctx.stroke(); break;
+      case 'sadOpen':
+        ctx.beginPath(); ctx.moveTo(mx - 42, my + 26); ctx.quadraticCurveTo(mx, my - 26, mx + 42, my + 26); ctx.closePath(); ctx.fill();
+        break;
+      case 'wavy':
+        ctx.beginPath(); ctx.moveTo(mx - 46, my + 4);
+        for (let i = 1; i <= 8; i++) ctx.lineTo(mx - 46 + i * 11.5, my + (i % 2 ? -8 : 6));
+        ctx.stroke();
+        break;
+      case 'teeth':
+        ctx.fillStyle = '#ffffff'; ctx.lineWidth = 8;
+        ctx.beginPath(); ctx.roundRect(mx - 54, my - 18, 108, 38, 10); ctx.fill(); ctx.stroke();
+        ctx.beginPath();
+        for (let xx = mx - 32; xx < mx + 50; xx += 22) { ctx.moveTo(xx, my - 18); ctx.lineTo(xx, my + 20); }
+        ctx.moveTo(mx - 54, my + 1); ctx.lineTo(mx + 54, my + 1);
+        ctx.stroke();
+        break;
+      case 'smirk':
+        ctx.beginPath(); ctx.moveTo(mx - 46, my + 2); ctx.quadraticCurveTo(mx + 10, my + 22, mx + 48, my - 18); ctx.stroke();
+        break;
+      case 'tongue':
+        ctx.beginPath(); ctx.moveTo(mx - 40, my); ctx.lineTo(mx + 40, my); ctx.stroke();
+        ctx.fillStyle = '#e8566a'; ctx.beginPath(); ctx.ellipse(mx + 8, my + 16, 16, 18, 0, 0, Math.PI); ctx.fill();
+        break;
+      default: ctx.beginPath(); ctx.arc(mx, my - 52, 62, 0.23 * Math.PI, 0.77 * Math.PI); ctx.stroke(); break;
     }
 
-    // Expressive Bold Eyebrows (0.03 * S stroke for distance legibility!)
-    ctx.strokeStyle = '#231610';
-    ctx.lineWidth = 8.5;
-    if (expression === 'angry' || expression === 'serious' || expression === 'determined') {
-      const dip = expression === 'angry' ? 22 : 13;
-      ctx.beginPath(); ctx.moveTo(62, 78); ctx.lineTo(108, 78 + dip); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(194, 78); ctx.lineTo(148, 78 + dip); ctx.stroke();
-    } else if (expression === 'despair' || expression === 'worried' || expression === 'cry') {
-      // Upturned inner worried/grief brows
-      ctx.beginPath(); ctx.moveTo(62, 94); ctx.lineTo(108, 76); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(194, 94); ctx.lineTo(148, 76); ctx.stroke();
-    } else if (expression === 'shock' || expression === 'surprised' || expression === 'scream') {
-      ctx.beginPath(); ctx.moveTo(64, 74); ctx.lineTo(108, 66); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(192, 74); ctx.lineTo(148, 66); ctx.stroke();
-    } else {
-      ctx.beginPath(); ctx.moveTo(66, 84); ctx.lineTo(106, 82); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(150, 82); ctx.lineTo(190, 84); ctx.stroke();
-    }
-
-    // Mouths (with talking animation override for non-extreme mouths)
-    ctx.strokeStyle = '#231610';
-    ctx.lineWidth = 7.5;
-    if (mouthOpen && !['shock', 'surprised', 'scream', 'cry', 'despair'].includes(expression)) {
-      ctx.fillStyle = '#3b1111';
-      ctx.beginPath(); ctx.ellipse(128, 174, 22, 15, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath(); ctx.ellipse(128, 182, 12, 5, 0, 0, Math.PI * 2); ctx.fill();
-    } else if (expression === 'happy') {
-      ctx.beginPath(); ctx.arc(128, 154, 32, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-    } else if (expression === 'shock' || expression === 'surprised') {
-      ctx.fillStyle = '#2b1010';
-      ctx.beginPath(); ctx.ellipse(128, 176, 17, 23, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.stroke();
-    } else if (expression === 'scream' || expression === 'cry') {
-      ctx.fillStyle = '#3b1111';
-      ctx.beginPath(); ctx.roundRect(96, 158, 64, 38, 14); ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(102, 161, 52, 8);
-    } else if (expression === 'despair' || expression === 'worried') {
-      // Deeply downturned sad/devastated frown
-      ctx.beginPath();
-      ctx.arc(128, 198, 28, 1.18 * Math.PI, 1.82 * Math.PI);
-      ctx.stroke();
-    } else if (expression === 'angry') {
-      ctx.beginPath();
-      ctx.moveTo(96, 180); ctx.quadraticCurveTo(128, 162, 160, 180);
-      ctx.stroke();
-    } else if (expression === 'serious') {
-      ctx.beginPath(); ctx.moveTo(100, 174); ctx.lineTo(156, 172); ctx.stroke();
-    } else {
-      ctx.beginPath(); ctx.arc(128, 162, 24, 0.14 * Math.PI, 0.78 * Math.PI); ctx.stroke();
+    // 4. Extras (blush, freckles, sweat, streaming tears, anime anger vein, glasses, shades, mustache)
+    for (const e of (parts.extras || [])) {
+      if (e === 'blush') {
+        ctx.fillStyle = 'rgba(255, 92, 112, 0.42)';
+        for (const s of [-1, 1]) { ctx.beginPath(); ctx.ellipse(FW / 2 + s * 118, 198, 28, 13, 0, 0, Math.PI * 2); ctx.fill(); }
+      } else if (e === 'freckles') {
+        ctx.fillStyle = 'rgba(120, 60, 20, 0.58)';
+        for (const s of [-1, 1]) for (let i = 0; i < 4; i++) {
+          ctx.beginPath(); ctx.arc(FW / 2 + s * (100 + (i % 2) * 18), 184 + (i >> 1) * 14, 4, 0, Math.PI * 2); ctx.fill();
+        }
+      } else if (e === 'sweat') {
+        ctx.fillStyle = 'rgba(86, 184, 255, 0.96)';
+        const sx = FW / 2 + 150, sy = 42;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(sx + 26, sy + 44, sx, sy + 52); ctx.quadraticCurveTo(sx - 26, sy + 44, sx, sy); ctx.fill();
+      } else if (e === 'tears') {
+        ctx.fillStyle = 'rgba(92, 192, 255, 0.90)';
+        for (const s of [-1, 1]) {
+          ctx.beginPath(); ctx.roundRect(FW / 2 + s * 76 - 9, 152, 18, 114, 8); ctx.fill();
+        }
+      } else if (e === 'vein') {
+        ctx.strokeStyle = '#c0182a'; ctx.lineWidth = 8;
+        const vx = FW / 2 + 140, vy = 42;
+        ctx.beginPath();
+        for (const [a, b, c, d] of [[-14, -4, -4, -4], [-4, -14, -4, -4], [14, 4, 4, 4], [4, 14, 4, 4]]) {
+          ctx.moveTo(vx + a, vy + b); ctx.quadraticCurveTo(vx + c * 2, vy + d * 2, vx + a / 3 + c, vy + b / 3 + d);
+        }
+        ctx.stroke();
+      } else if (e === 'glasses') {
+        ctx.strokeStyle = '#14171f'; ctx.lineWidth = 9;
+        ctx.beginPath();
+        for (const s of [-1, 1]) ctx.roundRect(FW / 2 + s * 76 - 40, 98, 80, 66, 16);
+        ctx.moveTo(FW / 2 - 36, 124); ctx.lineTo(FW / 2 + 36, 124);
+        ctx.stroke();
+      } else if (e === 'shades') {
+        ctx.fillStyle = '#0d0d12';
+        ctx.beginPath();
+        for (const s of [-1, 1]) ctx.roundRect(FW / 2 + s * 76 - 46, 102, 92, 58, [8, 8, 26, 26]);
+        ctx.fill();
+        ctx.fillRect(FW / 2 - 40, 110, 80, 12);
+        ctx.fillStyle = 'rgba(255,255,255,0.36)';
+        ctx.fillRect(FW / 2 - 108, 112, 30, 8); ctx.fillRect(FW / 2 + 44, 112, 30, 8);
+      } else if (e === 'stache') {
+        ctx.fillStyle = '#2a1a0e';
+        const sx = FW / 2, sy = 188;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.bezierCurveTo(sx - 30, sy - 16, sx - 76, sy - 6, sx - 86, sy + 26);
+        ctx.bezierCurveTo(sx - 56, sy + 6, sx - 26, sy + 18, sx, sy + 12);
+        ctx.bezierCurveTo(sx + 26, sy + 18, sx + 56, sy + 6, sx + 86, sy + 26);
+        ctx.bezierCurveTo(sx + 76, sy - 6, sx + 30, sy - 16, sx, sy);
+        ctx.fill();
+      }
     }
   });
+}
+
+function getCachedFaceMaterial(THREE, expression, actorExtras = [], opts = {}) {
+  const parts = resolveFaceParts(expression, actorExtras, opts);
+  const key = [parts.eyes, parts.brows, parts.mouth, parts.extras.join('+')].join('|');
+  if (_faceMatCache.has(key)) return { mat: _faceMatCache.get(key), tint: parts.tint };
+  const tex = createRobloxFaceTexture(THREE, expression, '#f1c27d', { _parts: parts });
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    transparent: true,
+    alphaTest: 0.08,
+    roughness: 0.54,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    depthWrite: false,
+  });
+  _faceMatCache.set(key, mat);
+  return { mat, tint: parts.tint };
 }
 
 export function createCalloutBillboard(THREE, text, accentHex = '#00d4aa', subLabel = '') {
@@ -715,7 +965,27 @@ export function createPalmTree(THREE, x, z, scale = 1.0) {
   };
 }
 
+export function createIdeaBulb(THREE) {
+  const grp = new THREE.Group();
+  const glass = new THREE.Mesh(
+    new THREE.SphereGeometry(0.32, 18, 14),
+    new THREE.MeshStandardMaterial({ color: '#fff3a0', emissive: '#ffdc1f', emissiveIntensity: 2.2, roughness: 0.2 })
+  );
+  glass.position.y = 0.24;
+  const neck = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.14, 0.22, 12),
+    new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.75, roughness: 0.28 })
+  );
+  neck.position.y = -0.08;
+  const glow = new THREE.PointLight('#ffe066', 4.5, 8);
+  glow.position.y = 0.24;
+  grp.add(glass, neck, glow);
+  grp.userData.noBlock = true;
+  return grp;
+}
+
 export function createRobloxCharacter(THREE, opts = {}) {
+  const geo = getSharedRigGeo(THREE);
   const skinColor = opts.skinColor || '#f1c27d';
   const outfit = opts.outfit || 'standard';
   const faction = opts.faction || 'none';
@@ -723,6 +993,9 @@ export function createRobloxCharacter(THREE, opts = {}) {
     outfit === 'us_embassy_officer' || outfit === 'diplomat' ? '#1e293b'
       : outfit === 'president_suit' ? '#172554'
       : outfit === 'news_anchor_suit' ? '#1f2937'
+      : outfit === 'mayor_suit' ? '#e2ad1e'
+      : outfit === 'streetwear_hoodie' ? '#181a20'
+      : outfit === 'casual_stripe' ? '#1fbf6a'
       : outfit === 'us_soldier' ? '#4b5d3b'
       : (outfit === 'communist_soldier' || outfit === 'communist_officer') ? '#6b6f47'
       : outfit === 'civilian_plaid' ? '#9a3412'
@@ -733,33 +1006,53 @@ export function createRobloxCharacter(THREE, opts = {}) {
       : (opts.torsoColor || '#1e3a8a');
   const torsoColor = opts.torsoColor || defaultTorso;
   const limbColor = opts.limbColor || (
-    outfit === 'us_embassy_officer' || outfit === 'president_suit' || outfit === 'news_anchor_suit' ? '#0f172a'
+    outfit === 'us_embassy_officer' || outfit === 'president_suit' || outfit === 'news_anchor_suit' || outfit === 'mayor_suit' || outfit === 'streetwear_hoodie' ? '#14171f'
+      : outfit === 'casual_stripe' ? '#2b4fb8'
       : outfit.startsWith('civilian') || outfit === 'protester_denim' ? '#334155'
       : '#2f3a28'
   );
-  const accentColor = opts.accentColor || (faction === 'communist_star' ? '#dc2626' : '#fbbf24');
+  const accentColor = opts.accentColor || (
+    outfit === 'streetwear_hoodie' || outfit === 'casual_stripe' ? '#ffffff'
+      : outfit === 'mayor_suit' ? '#991b1b'
+      : (faction === 'communist_star' ? '#dc2626' : '#fbbf24')
+  );
+  const shoeColor = opts.shoeColor || (
+    outfit === 'streetwear_hoodie' || outfit === 'casual_stripe' || opts.isKid ? '#f4f6f9'
+      : outfit.startsWith('civilian') || outfit === 'protester_denim' ? '#e5e7eb'
+      : '#14171f'
+  );
   const expression = opts.expression || 'determined';
   const midExpression = opts.midExpression || '';
+  const actorExtras = Array.isArray(opts.extras) ? [...opts.extras] : [];
+  if (opts.headgear === 'glasses' && !actorExtras.includes('glasses')) actorExtras.push('glasses');
   const hairColor = opts.hairColor || '#261b14';
   const headgear = opts.headgear || (
     outfit === 'us_embassy_officer' ? 'officer_cap'
       : outfit === 'us_soldier' ? 'helmet'
       : (outfit === 'communist_soldier' || outfit === 'communist_officer') ? 'communist_cap'
+      : outfit === 'mayor_suit' ? 'top_hat'
+      : outfit === 'streetwear_hoodie' ? 'spiky_hair'
+      : outfit === 'casual_stripe' ? 'cap'
       : outfit === 'civilian_dress' ? 'bob_hair'
       : outfit === 'president_suit' ? 'slick_back'
       : 'short_part'
   );
   const propType = opts.prop || 'none';
   const scale = Number(opts.scale || 1.0);
+  const isKid = Boolean(opts.isKid);
 
   const root = new THREE.Group();
-  root.scale.setScalar(scale);
+  root.scale.set(
+    scale * (isKid ? 0.92 : 1.0),
+    scale * (isKid ? 0.88 : 1.0),
+    scale * (isKid ? 0.92 : 1.0)
+  );
 
-  // Soft radial contact shadow directly beneath feet so characters feel grounded (no floating look!)
+  // Soft radial contact shadow directly beneath feet so characters feel grounded
   const shadowTex = makeCanvasTexture(THREE, 128, 128, (ctx, w, h) => {
     const grd = ctx.createRadialGradient(w / 2, h / 2, 6, w / 2, h / 2, w * 0.46);
-    grd.addColorStop(0, 'rgba(0,0,0,0.62)');
-    grd.addColorStop(0.65, 'rgba(0,0,0,0.22)');
+    grd.addColorStop(0, 'rgba(0,0,0,0.58)');
+    grd.addColorStop(0.65, 'rgba(0,0,0,0.20)');
     grd.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grd;
     ctx.fillRect(0, 0, w, h);
@@ -772,49 +1065,51 @@ export function createRobloxCharacter(THREE, opts = {}) {
   contactShadow.position.y = 0.025;
   root.add(contactShadow);
 
-  // Crisp matte toy materials (roughness 0.84, metalness 0 — authentic Roblox storytelling look!)
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.72, metalness: 0.0 });
-  const torsoBaseMat = new THREE.MeshStandardMaterial({ color: torsoColor, roughness: 0.84, metalness: 0.02 });
+  // Satin Roblox vinyl toy materials (roughness 0.50–0.58 catches crisp edge highlights separating overlapping limbs!)
+  const baseSkinColorObj = new THREE.Color(skinColor);
+  const skinMat = new THREE.MeshStandardMaterial({ color: baseSkinColorObj.clone(), roughness: 0.50, metalness: 0.0 });
+  const torsoBaseMat = new THREE.MeshStandardMaterial({ color: torsoColor, roughness: 0.56, metalness: 0.02 });
   const torsoFrontTex = createUniformTorsoTexture(THREE, { torsoColor, accentColor, outfit, faction });
-  const torsoFrontMat = new THREE.MeshStandardMaterial({ map: torsoFrontTex, roughness: 0.82, metalness: 0.02 });
-  const legMat = new THREE.MeshStandardMaterial({ color: limbColor, roughness: 0.86, metalness: 0.0 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.55, metalness: 0.15 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.85, metalness: 0.0 });
+  const torsoFrontMat = new THREE.MeshStandardMaterial({
+    map: torsoFrontTex,
+    roughness: 0.56,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  const legMat = new THREE.MeshStandardMaterial({ color: limbColor, roughness: 0.58, metalness: 0.0 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: shoeColor, roughness: 0.48, metalness: 0.04 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.46, metalness: 0.14 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.64, metalness: 0.0 });
 
-  // Body container (allows sitting/kneeling/crouching Y shifts without moving contactShadow below floor!)
+  // Body container (allows sitting/kneeling/crouching/falling Y shifts cleanly)
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  // Torso with crisp faction uniform / civilian clothes
-  const torso = new THREE.Mesh(
-    new THREE.BoxGeometry(1.06, 1.12, 0.56),
-    [torsoBaseMat, torsoBaseMat, torsoBaseMat, torsoBaseMat, torsoFrontMat, torsoBaseMat]
-  );
+  // Beveled RoundedBoxGeometry torso + flush uniform/shirt front decal
+  const torso = new THREE.Mesh(geo.torso, torsoBaseMat);
   torso.position.set(0, 1.65, 0);
   torso.castShadow = true;
   torso.receiveShadow = true;
-  bodyGroup.add(torso);
+  const torsoFrontDecal = new THREE.Mesh(geo.torsoDecal, torsoFrontMat);
+  torsoFrontDecal.position.set(0, 1.65, 0.283);
+  torsoFrontDecal.receiveShadow = true;
+  bodyGroup.add(torso, torsoFrontDecal);
 
-  // Head pivot + dynamic expression/blink/lip-sync face texture cache!
+  // Head pivot: True Roblox LatheGeometry rounded-fillet head + flush curved cylindrical face decal!
   const headPivot = new THREE.Group();
   headPivot.position.set(0, 2.22, 0);
-  const faceCache = {
-    base: createRobloxFaceTexture(THREE, expression, skinColor),
-    blink: createRobloxFaceTexture(THREE, expression, skinColor, { blink: true }),
-    talk: createRobloxFaceTexture(THREE, expression, skinColor, { mouthOpen: true }),
-  };
-  if (midExpression && midExpression !== expression) {
-    faceCache.mid = createRobloxFaceTexture(THREE, midExpression, skinColor);
-    faceCache.midBlink = createRobloxFaceTexture(THREE, midExpression, skinColor, { blink: true });
-    faceCache.midTalk = createRobloxFaceTexture(THREE, midExpression, skinColor, { mouthOpen: true });
-  }
-  const faceMat = new THREE.MeshStandardMaterial({ map: faceCache.base, roughness: 0.72, metalness: 0.0 });
-  const headMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.72, 20), [skinMat, skinMat, skinMat]);
-  headMesh.position.y = 0.38;
+  if (isKid) headPivot.scale.setScalar(1.12);
+  const headMesh = new THREE.Mesh(geo.head, skinMat);
+  headMesh.position.y = 0.39;
   headMesh.castShadow = true;
-  const facePlate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.62, 0.08), faceMat);
-  facePlate.position.set(0, 0.38, 0.39);
-  headPivot.add(headMesh, facePlate);
+  headMesh.receiveShadow = true;
+
+  const initFace = getCachedFaceMaterial(THREE, expression, actorExtras, {});
+  const faceMesh = new THREE.Mesh(geo.face, initFace.mat);
+  faceMesh.position.y = 0.37;
+  faceMesh.userData.noBlock = true;
+  headPivot.add(headMesh, faceMesh);
 
   // Helper to stamp faction emblem onto front of cap/helmet!
   const makeCapEmblem = (fac) => {
@@ -823,11 +1118,11 @@ export function createRobloxCharacter(THREE, opts = {}) {
   };
 
   if (headgear === 'officer_cap') {
-    const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.50, 0.42, 0.24, 16), torsoBaseMat);
+    const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.50, 0.42, 0.24, 18), torsoBaseMat);
     capTop.position.set(0, 0.80, 0);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.42), new THREE.MeshStandardMaterial({ color: '#0b0f19', roughness: 0.35 }));
+    const brim = new THREE.Mesh(new RoundedBoxGeometry(0.84, 0.06, 0.42, 2, 0.02), new THREE.MeshStandardMaterial({ color: '#0b0f19', roughness: 0.32 }));
     brim.position.set(0, 0.67, 0.40);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.08, 16), accentMat);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.435, 0.435, 0.08, 18), accentMat);
     band.position.set(0, 0.70, 0);
     headPivot.add(capTop, brim, band);
     if (faction && faction !== 'none') {
@@ -836,16 +1131,34 @@ export function createRobloxCharacter(THREE, opts = {}) {
       headPivot.add(emb);
     }
   } else if (headgear === 'communist_cap' || headgear === 'pith_helmet') {
-    const capMat = new THREE.MeshStandardMaterial({ color: '#55613b', roughness: 0.82 });
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.48, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), capMat);
+    const capMat = new THREE.MeshStandardMaterial({ color: '#55613b', roughness: 0.64 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.48, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), capMat);
     dome.position.set(0, 0.56, 0);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 0.06, 16), capMat);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 0.06, 18), capMat);
     brim.position.set(0, 0.60, 0.05);
     const starBadge = makeCapEmblem(faction !== 'none' ? faction : 'communist_star');
     starBadge.position.set(0, 0.76, 0.46);
     headPivot.add(dome, brim, starBadge);
+  } else if (headgear === 'top_hat') {
+    const hatMat = new THREE.MeshStandardMaterial({ color: opts.hatColor || '#14171f', roughness: 0.35 });
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.82, 22), hatMat);
+    crown.position.set(0, 1.06, 0);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.64, 0.06, 22), hatMat);
+    brim.position.set(0, 0.68, 0);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.395, 0.395, 0.14, 22), new THREE.MeshStandardMaterial({ color: '#d4a017', metalness: 0.55, roughness: 0.28 }));
+    band.position.set(0, 0.78, 0);
+    headPivot.add(crown, brim, band);
+  } else if (headgear === 'beanie') {
+    const bMat = new THREE.MeshStandardMaterial({ color: opts.hatColor || accentColor, roughness: 0.82 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.47, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.54), bMat);
+    dome.position.set(0, 0.58, 0);
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.475, 0.475, 0.16, 20), bMat);
+    cuff.position.set(0, 0.64, 0);
+    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.9 }));
+    pom.position.set(0, 1.06, 0);
+    headPivot.add(dome, cuff, pom);
   } else if (headgear === 'crown') {
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.43, 0.2, 8), accentMat);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.43, 0.2, 10), accentMat);
     band.position.y = 0.76;
     headPivot.add(band);
     for (let i = 0; i < 6; i++) {
@@ -855,8 +1168,8 @@ export function createRobloxCharacter(THREE, opts = {}) {
       headPivot.add(spike);
     }
   } else if (headgear === 'helmet') {
-    const hMat = new THREE.MeshStandardMaterial({ color: outfit === 'us_soldier' ? '#3d4f32' : accentColor, roughness: 0.75 });
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.48, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.50), hMat);
+    const hMat = new THREE.MeshStandardMaterial({ color: outfit === 'us_soldier' ? '#3d4f32' : accentColor, roughness: 0.58 });
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.49, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), hMat);
     helm.position.y = 0.60;
     headPivot.add(helm);
     if (faction && faction !== 'none') {
@@ -870,75 +1183,120 @@ export function createRobloxCharacter(THREE, opts = {}) {
     const topCap = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 10), accentMat);
     topCap.position.y = 0.76;
     headPivot.add(turb, topCap);
+  } else if (headgear === 'spiky_hair' || headgear === 'spiky') {
+    // Viral thumbnail multi-tuft spiky brown/black Roblox hair with angled overhanging bangs!
+    const capBase = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.22, 0.90, 2, 0.08), hairMat);
+    capBase.position.set(0, 0.70, -0.02);
+    const backH = new THREE.Mesh(new RoundedBoxGeometry(0.90, 0.48, 0.20, 2, 0.07), hairMat);
+    backH.position.set(0, 0.46, -0.38);
+    headPivot.add(capBase, backH);
+    const crownTufts = [
+      [-0.24, 0.86, 0.16, 0.22, 0.36, -0.35, 0.18],
+      [0.0, 0.90, 0.14, 0.24, 0.40, -0.22, 0.04],
+      [0.24, 0.85, 0.16, 0.22, 0.35, -0.35, -0.18],
+      [-0.22, 0.86, -0.18, 0.23, 0.34, 0.32, 0.14],
+      [0.06, 0.89, -0.20, 0.25, 0.38, 0.28, -0.06],
+      [0.28, 0.83, -0.14, 0.21, 0.32, 0.24, -0.22],
+    ];
+    for (const [tx, ty, tz, r, h, rx, rz] of crownTufts) {
+      const tuft = new THREE.Mesh(new THREE.ConeGeometry(r, h, 5), hairMat);
+      tuft.position.set(tx, ty, tz);
+      tuft.rotation.set(rx, 0.3, rz);
+      headPivot.add(tuft);
+    }
+    // Angled forehead bangs framing the eyes cleanly (never covering eyes!)
+    for (const [bx, bz, rz] of [[-0.26, 0.40, 0.28], [-0.06, 0.43, -0.12], [0.16, 0.42, -0.22], [0.32, 0.36, -0.35]]) {
+      const bang = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.25, 4), hairMat);
+      bang.position.set(bx, 0.62, bz);
+      bang.rotation.set(Math.PI + 0.18, 0, rz);
+      headPivot.add(bang);
+    }
   } else if (headgear === 'glasses') {
-    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.24, 0.86), hairMat);
+    const hair = new THREE.Mesh(new RoundedBoxGeometry(0.90, 0.24, 0.88, 2, 0.08), hairMat);
     hair.position.set(0, 0.72, -0.02);
-    const frameMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.35 });
-    const gL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.15, 0.06), frameMat);
-    gL.position.set(-0.16, 0.41, 0.45);
-    const gR = gL.clone(); gR.position.x = 0.16;
-    headPivot.add(hair, gL, gR);
+    const backH = new THREE.Mesh(new RoundedBoxGeometry(0.88, 0.42, 0.18, 2, 0.06), hairMat);
+    backH.position.set(0, 0.48, -0.38);
+    headPivot.add(hair, backH);
   } else if (headgear === 'bob_hair' || headgear === 'ponytail') {
-    const topH = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.26, 0.90), hairMat);
+    const topH = new THREE.Mesh(new RoundedBoxGeometry(0.94, 0.26, 0.92, 2, 0.10), hairMat);
     topH.position.set(0, 0.72, -0.03);
-    const backH = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.72, 0.22), hairMat);
+    const backH = new THREE.Mesh(new RoundedBoxGeometry(0.94, 0.72, 0.24, 2, 0.08), hairMat);
     backH.position.set(0, 0.36, -0.40);
-    const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.62), hairMat);
+    const sideL = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.56, 0.62, 2, 0.06), hairMat);
     sideL.position.set(-0.44, 0.42, -0.10);
     const sideR = sideL.clone(); sideR.position.x = 0.44;
     headPivot.add(topH, backH, sideL, sideR);
     if (headgear === 'ponytail') {
-      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.58, 0.26), hairMat);
+      const tail = new THREE.Mesh(new RoundedBoxGeometry(0.26, 0.60, 0.26, 2, 0.08), hairMat);
       tail.position.set(0, 0.35, -0.56); tail.rotation.x = 0.28;
       headPivot.add(tail);
     }
   } else if (headgear === 'afro_70s') {
-    const afro = new THREE.Mesh(new THREE.SphereGeometry(0.58, 16, 14), hairMat);
-    afro.position.set(0, 0.66, -0.06);
+    const afro = new THREE.Mesh(new THREE.SphereGeometry(0.56, 16, 14), hairMat);
+    afro.position.set(0, 0.80, -0.14);
+    afro.scale.set(1.02, 0.84, 0.96);
     headPivot.add(afro);
   } else if (headgear === 'slick_back' || headgear === 'balding_president') {
-    const sMat = new THREE.MeshStandardMaterial({ color: opts.hairColor || '#94a3b8', roughness: 0.78 });
-    const topH = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.18, 0.84), sMat);
+    const sMat = new THREE.MeshStandardMaterial({ color: opts.hairColor || '#94a3b8', roughness: 0.65 });
+    const topH = new THREE.Mesh(new RoundedBoxGeometry(0.88, 0.18, 0.86, 2, 0.07), sMat);
     topH.position.set(0, 0.72, -0.04);
-    const backH = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.42, 0.16), sMat);
+    const backH = new THREE.Mesh(new RoundedBoxGeometry(0.88, 0.42, 0.18, 2, 0.06), sMat);
     backH.position.set(0, 0.50, -0.38);
     headPivot.add(topH, backH);
-  } else if (headgear === 'cap') {
-    const dome = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.24, 0.88), accentMat);
-    dome.position.set(0, 0.72, 0);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.42), accentMat);
-    brim.position.set(0, 0.62, 0.44);
+  } else if (headgear === 'cap' || headgear === 'cap_back') {
+    const capMat = new THREE.MeshStandardMaterial({ color: opts.hatColor || (outfit === 'casual_stripe' ? '#e8352e' : accentColor), roughness: 0.52 });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.47, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
+    dome.position.set(0, 0.62, 0); dome.scale.y = 0.76;
+    const brim = new THREE.Mesh(new RoundedBoxGeometry(0.68, 0.06, 0.44, 2, 0.02), capMat);
+    brim.position.set(0, 0.64, headgear === 'cap_back' ? -0.44 : 0.46);
     headPivot.add(dome, brim);
     if (faction && faction !== 'none') {
       const emb = makeCapEmblem(faction);
-      emb.position.set(0, 0.74, 0.46);
+      emb.position.set(0, 0.76, 0.45);
       headPivot.add(emb);
     }
-  } else {
-    // Classic clean blocky Roblox parted hair
-    const topHair = new THREE.Mesh(new THREE.BoxGeometry(0.90, 0.24, 0.88), hairMat);
+  } else if (headgear !== 'bald') {
+    // Classic clean beveled Roblox parted hair with sculpted fringe
+    const topHair = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.24, 0.90, 2, 0.09), hairMat);
     topHair.position.set(0, 0.72, -0.02);
-    const backHair = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.44, 0.16), hairMat);
+    const backHair = new THREE.Mesh(new RoundedBoxGeometry(0.90, 0.46, 0.18, 2, 0.07), hairMat);
     backHair.position.set(0, 0.48, -0.38);
-    const fringe = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.12, 0.14), hairMat);
-    fringe.position.set(-0.14, 0.64, 0.42);
+    const fringe = new THREE.Mesh(new RoundedBoxGeometry(0.56, 0.13, 0.16, 2, 0.05), hairMat);
+    fringe.position.set(-0.14, 0.64, 0.40);
     headPivot.add(topHair, backHair, fringe);
+  }
+
+  // Optional 3D emissive idea light bulb mounted above head (hidden unless opts.bulbAt is set)
+  let ideaBulb = null;
+  if (opts.bulbAt !== undefined && opts.bulbAt !== null) {
+    ideaBulb = createIdeaBulb(THREE);
+    ideaBulb.position.set(0, 1.35, 0);
+    ideaBulb.visible = false;
+    headPivot.add(ideaBulb);
   }
   bodyGroup.add(headPivot);
 
-  // Arms with shoulder flag patch (for uniformed factions)
+  // Beveled Arms with distinct sleeve + rounded skin hand + shoulder flag patch
+  const sleeveStyle = opts.sleeves || (outfit === 'civilian_dress' ? 'short' : 'long');
   const makeArm = (side) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.76, 2.12, 0);
-    const armMesh = new THREE.Mesh(new THREE.BoxGeometry(0.40, 1.05, 0.44), skinMat);
-    armMesh.position.y = -0.45; armMesh.castShadow = true;
-    const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.64, 0.46), torsoBaseMat);
-    sleeve.position.y = -0.26;
-    pivot.add(armMesh, sleeve);
+    const armMesh = new THREE.Mesh(geo.arm, sleeveStyle === 'long' ? torsoBaseMat : skinMat);
+    armMesh.position.y = -0.45; armMesh.castShadow = true; armMesh.receiveShadow = true;
+    pivot.add(armMesh);
+    if (sleeveStyle === 'long') {
+      const handMesh = new THREE.Mesh(geo.hand, skinMat);
+      handMesh.position.y = -0.84; handMesh.castShadow = true;
+      pivot.add(handMesh);
+    } else if (sleeveStyle === 'short') {
+      const sleeve = new THREE.Mesh(geo.sleeveShort, torsoBaseMat);
+      sleeve.position.y = -0.16; sleeve.castShadow = true;
+      pivot.add(sleeve);
+    }
     if (faction && faction !== 'none') {
       const shTex = makeCanvasTexture(THREE, 96, 64, (ctx, w, h) => drawFactionEmblem(ctx, faction, 0, 0, w, h));
       const patch = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.18), new THREE.MeshBasicMaterial({ map: shTex }));
-      patch.position.set(side * 0.225, -0.18, 0);
+      patch.position.set(side * 0.215, -0.18, 0);
       patch.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
       pivot.add(patch);
     }
@@ -948,7 +1306,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
   const rightArmPivot = makeArm(1);
   bodyGroup.add(leftArmPivot, rightArmPivot);
 
-  // Held narrative props (including 3D Protest Picket Signs, Newspapers, Lanterns, Binoculars, Dossiers!)
+  // Held narrative & everyday viral props
   let flameLight = null;
   if (propType === 'protest_sign') {
     const signTxt = String(opts.signText || 'END THE WAR').toUpperCase().slice(0, 18);
@@ -1002,6 +1360,32 @@ export function createRobloxCharacter(THREE, opts = {}) {
     paper.position.set(-0.22, -0.78, 0.44);
     paper.rotation.x = -0.35;
     rightArmPivot.add(paper);
+  } else if (propType === 'gavel') {
+    const wood = new THREE.MeshStandardMaterial({ color: '#7c451e', roughness: 0.55 });
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.72, 10), wood);
+    handle.rotation.x = Math.PI / 2; handle.position.set(0, -0.94, 0.34);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.42, 12), wood);
+    head.rotation.z = Math.PI / 2; head.position.set(0, -0.94, 0.68);
+    rightArmPivot.add(handle, head);
+  } else if (propType === 'phone') {
+    const body = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.42, 0.05, 2, 0.02), new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.3 }));
+    body.position.set(0, -0.94, 0.24); body.rotation.x = -0.4;
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.19, 0.34), new THREE.MeshBasicMaterial({ color: '#60a5fa' }));
+    scr.position.set(0, -0.94, 0.27); scr.rotation.x = -0.4;
+    rightArmPivot.add(body, scr);
+  } else if (propType === 'money') {
+    const stack = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.12, 0.22, 2, 0.02), new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.6 }));
+    stack.position.set(0, -0.94, 0.24);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.13, 0.23), new THREE.MeshStandardMaterial({ color: '#fbbf24', roughness: 0.5 }));
+    band.position.set(0, -0.94, 0.24);
+    rightArmPivot.add(stack, band);
+  } else if (propType === 'trophy') {
+    const gold = new THREE.MeshStandardMaterial({ color: '#facc15', metalness: 0.75, roughness: 0.22 });
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.12, 0.32, 14), gold);
+    cup.position.set(0, -0.78, 0.25);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.24), new THREE.MeshStandardMaterial({ color: '#3b2412', roughness: 0.7 }));
+    base.position.set(0, -1.0, 0.25);
+    rightArmPivot.add(cup, base);
   } else if (propType === 'lantern') {
     const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.34, 8), new THREE.MeshStandardMaterial({ color: '#3f3f46', roughness: 0.6 }));
     cage.position.set(0, -1.04, 0.24);
@@ -1017,18 +1401,18 @@ export function createRobloxCharacter(THREE, opts = {}) {
     const bR = bL.clone(); bR.position.x = 0.10;
     rightArmPivot.add(bL, bR);
   } else if (propType === 'briefcase') {
-    const bcase = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.44, 0.58), new THREE.MeshStandardMaterial({ color: '#3b2412', roughness: 0.65 }));
+    const bcase = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.44, 0.58, 2, 0.03), new THREE.MeshStandardMaterial({ color: '#3b2412', roughness: 0.58 }));
     bcase.position.set(0, -1.08, 0.08);
     rightArmPivot.add(bcase);
   } else if (propType === 'radio') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.34, 0.14), new THREE.MeshStandardMaterial({ color: '#1f2937' }));
+    const body = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.34, 0.14, 2, 0.02), new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.5 }));
     body.position.set(0, -0.92, 0.22);
     const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.6, 6), new THREE.MeshStandardMaterial({ color: '#94a3b8' }));
     ant.position.set(0, -0.58, 0.22);
     rightArmPivot.add(body, ant);
   } else if (propType === 'clipboard' || propType === 'book' || propType === 'dossier') {
     const col = propType === 'dossier' ? '#d4b483' : '#e2e8f0';
-    const board = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.54), new THREE.MeshStandardMaterial({ color: col, roughness: 0.8 }));
+    const board = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.08, 0.54, 2, 0.015), new THREE.MeshStandardMaterial({ color: col, roughness: 0.72 }));
     board.position.set(0, -0.92, 0.28);
     rightArmPivot.add(board);
   } else if (propType === 'flag_pole') {
@@ -1051,7 +1435,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
     tip.position.set(0, 0.8, 0.25);
     rightArmPivot.add(shaft, tip);
   } else if (propType === 'scroll') {
-    const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.72, 12), new THREE.MeshStandardMaterial({ color: '#e7d5a8', roughness: 0.7 }));
+    const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.72, 12), new THREE.MeshStandardMaterial({ color: '#e7d5a8', roughness: 0.68 }));
     scroll.rotation.z = Math.PI / 2; scroll.position.set(0, -0.96, 0.24);
     rightArmPivot.add(scroll);
   } else if (propType === 'pointer') {
@@ -1060,13 +1444,15 @@ export function createRobloxCharacter(THREE, opts = {}) {
     rightArmPivot.add(rod);
   }
 
-  // Legs
+  // Beveled Legs + Chunky Protruding 3D Roblox Shoes!
   const makeLeg = (side) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.27, 1.1, 0);
-    const legMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 1.08, 0.50), legMat);
+    const legMesh = new THREE.Mesh(geo.leg, legMat);
     legMesh.position.y = -0.54; legMesh.castShadow = true; legMesh.receiveShadow = true;
-    pivot.add(legMesh);
+    const shoeMesh = new THREE.Mesh(geo.shoe, shoeMat);
+    shoeMesh.position.set(0, -0.98, 0.05); shoeMesh.castShadow = true; shoeMesh.receiveShadow = true;
+    pivot.add(legMesh, shoeMesh);
     return pivot;
   };
   const leftLegPivot = makeLeg(-1);
@@ -1083,6 +1469,7 @@ export function createRobloxCharacter(THREE, opts = {}) {
   }
 
   const rigOut = {
+    THREE,
     root,
     bodyGroup,
     torso,
@@ -1091,9 +1478,18 @@ export function createRobloxCharacter(THREE, opts = {}) {
     rightArmPivot,
     leftLegPivot,
     rightLegPivot,
-    faceMat,
-    faceCache,
-    hasMidFace: Boolean(faceCache.mid),
+    faceMesh,
+    skinMat,
+    baseSkinColor: baseSkinColorObj,
+    expression,
+    midExpression,
+    exprTimeline: Array.isArray(opts.exprTimeline) ? opts.exprTimeline : null,
+    actorExtras,
+    ideaBulb,
+    bulbAt: opts.bulbAt ?? null,
+    appearAt: opts.appearAt ?? null,
+    vanishAt: opts.vanishAt ?? null,
+    baseScaleVec: root.scale.clone(),
     flameLight,
     basePos: new THREE.Vector3(),
     endPos: null,
@@ -1113,6 +1509,12 @@ function springSnapPose(dtSec) {
   return 1 - Math.exp(-18 * dtSec) * Math.cos(30 * dtSec);
 }
 
+function elasticPop(k) {
+  const x = Math.max(0, Math.min(1, k));
+  if (x === 0 || x === 1) return x;
+  return Math.pow(2, -10 * x) * Math.sin((x * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1;
+}
+
 export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOffset = 0, progressU = 0) {
   const s = t + phaseOffset;
   const u = Math.max(0, Math.min(1, progressU));
@@ -1120,6 +1522,34 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
   const reactDt = t - 0.36 * sceneDur;
   if (rig.flameLight) {
     rig.flameLight.intensity = 3.2 + Math.sin(t * 14 + phaseOffset) * 0.7;
+  }
+
+  // Appear / vanish elastic pop scaling
+  if (rig.baseScaleVec) {
+    let scMult = 1.0;
+    if (rig.appearAt != null) {
+      if (t < rig.appearAt) scMult = 0.001;
+      else if (t < rig.appearAt + 0.24) scMult = Math.max(0.001, elasticPop((t - rig.appearAt) / 0.24));
+    }
+    if (rig.vanishAt != null && t >= rig.vanishAt) {
+      const vk = Math.min(1, (t - rig.vanishAt) / 0.20);
+      scMult *= Math.max(0.001, 1 - vk * vk);
+    }
+    rig.root.scale.copy(rig.baseScaleVec).multiplyScalar(scMult);
+    rig.root.visible = scMult > 0.01;
+  }
+
+  // 3D emissive idea light bulb pop above head
+  if (rig.ideaBulb && rig.bulbAt != null) {
+    const on = t >= rig.bulbAt;
+    rig.ideaBulb.visible = on;
+    if (on) {
+      const age = t - rig.bulbAt;
+      const sc = Math.max(0.001, elasticPop(Math.min(1, age / 0.42)) * 0.92);
+      rig.ideaBulb.scale.setScalar(sc);
+      rig.ideaBulb.position.y = 1.35 + Math.sin(age * 8.0) * 0.10 * Math.exp(-age * 2.2);
+      rig.ideaBulb.rotation.z = Math.sin(age * 14.0) * 0.22 * Math.exp(-age * 2.8);
+    }
   }
 
   // Reset pose cleanly every frame
@@ -1133,22 +1563,33 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
   rig.leftLegPivot.rotation.set(0, 0, 0);
   rig.rightLegPivot.rotation.set(0, 0, 0);
 
-  // Live automatic blinking (every ~3.1s seeded by phaseOffset) + mid-scene expression swap + lip-sync!
-  if (rig.faceMat && rig.faceCache) {
-    const useMid = rig.hasMidFace && u >= 0.36;
-    const blinkCycle = (s * 0.34 + 0.17) % 1.0;
-    const isBlinking = blinkCycle > 0.965;
-    const isTalking = ['news_anchor', 'talk_gesture', 'radio_call', 'point_command', 'point_explain'].includes(action)
-      && (Math.sin(s * 15.0) > 0.15);
-    let nextTex = useMid ? rig.faceCache.mid : rig.faceCache.base;
-    if (isBlinking) {
-      nextTex = useMid ? rig.faceCache.midBlink : rig.faceCache.blink;
-    } else if (isTalking) {
-      nextTex = useMid ? rig.faceCache.midTalk : rig.faceCache.talk;
+  // Live 28-expression compositor: multi-beat exprTimeline OR midExpression at u>=0.36 + auto blink + dual-sine lip-sync + rage skin tint!
+  let curExpr = rig.expression || 'determined';
+  if (Array.isArray(rig.exprTimeline) && rig.exprTimeline.length > 0) {
+    for (const beat of rig.exprTimeline) {
+      if (t >= Number(beat.t ?? 0) && beat.expr) curExpr = beat.expr;
     }
-    if (rig.faceMat.map !== nextTex) {
-      rig.faceMat.map = nextTex;
-      rig.faceMat.needsUpdate = true;
+  } else if (rig.midExpression && u >= 0.36) {
+    curExpr = rig.midExpression;
+  }
+  if (action === 'fall' || action === 'faint') curExpr = 'dizzy';
+
+  if (rig.faceMesh && rig.THREE) {
+    const blinkCycle = (s * 0.34 + 0.17) % 1.0;
+    const isBlinking = blinkCycle > 0.962;
+    const talkingActs = ['news_anchor', 'talk_gesture', 'radio_call', 'point_command', 'point_explain', 'laugh', 'eat'];
+    const isTalking = talkingActs.includes(action) && (Math.sin(s * 17.0) + 0.5 * Math.sin(s * 29.0) > 0.12);
+    const { mat, tint } = getCachedFaceMaterial(rig.THREE, curExpr, rig.actorExtras || [], {
+      blink: isBlinking,
+      mouthOpen: isTalking,
+    });
+    if (rig.faceMesh.material !== mat) rig.faceMesh.material = mat;
+    if (rig.skinMat && rig.baseSkinColor) {
+      rig.skinMat.color.copy(rig.baseSkinColor);
+      if (tint) {
+        const amt = (curExpr === 'furious' || curExpr === 'strain') ? 0.48 : 0.20;
+        rig.skinMat.color.lerp(new rig.THREE.Color(tint), amt);
+      }
     }
   }
 
@@ -1163,7 +1604,12 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     }
   }
 
-  // True Narrative Acting Poses!
+  // Subtle idle torso breathing for living toy presence (overridden by seated/crouched poses below)
+  if (rig.bodyGroup) {
+    rig.bodyGroup.position.y = Math.sin(s * 2.4) * 0.014;
+  }
+
+  // True Narrative & Everyday Viral Acting Poses!
   if (action === 'sit_watch_tv' || action === 'sit_despair') {
     // Actually seated on sofa/chair (hips lowered, legs bent 90 deg forward!)
     if (rig.bodyGroup) rig.bodyGroup.position.y = -0.56;
@@ -1221,12 +1667,17 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     rig.rightLegPivot.rotation.x = -Math.sin(s * 4.2) * 0.30;
     rig.root.position.y = rig.basePos.y + Math.abs(Math.sin(s * 4.2)) * 0.06;
     rig.headPivot.rotation.y = Math.sin(s * 1.6) * 0.12;
-  } else if (action === 'sit_desk_read' || action === 'slam_desk') {
-    // Seated behind executive / Oval Office desk reading document or slamming desk!
+  } else if (action === 'sit_desk_read' || action === 'slam_desk' || action === 'type') {
+    // Seated behind desk reading, typing, or slamming desk!
     if (rig.bodyGroup) rig.bodyGroup.position.y = -0.52;
     rig.leftLegPivot.rotation.x = -Math.PI * 0.48;
     rig.rightLegPivot.rotation.x = -Math.PI * 0.48;
-    if (action === 'slam_desk' || u >= 0.42) {
+    if (action === 'type') {
+      if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.10;
+      rig.leftArmPivot.rotation.x = -1.15 + Math.sin(s * 18.0) * 0.12;
+      rig.rightArmPivot.rotation.x = -1.15 + Math.cos(s * 18.0) * 0.12;
+      rig.headPivot.rotation.x = 0.12 + Math.sin(s * 2.4) * 0.04;
+    } else if (action === 'slam_desk' || u >= 0.42) {
       const slamWave = Math.max(0, Math.sin((s * 3.8) % (Math.PI * 2)));
       if (rig.bodyGroup) rig.bodyGroup.rotation.x = 0.18 + slamWave * 0.14;
       rig.leftArmPivot.rotation.x = -1.15 - slamWave * 0.65;
@@ -1240,7 +1691,6 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
       rig.headPivot.rotation.y = Math.sin(s * 1.3) * 0.16;
     }
   } else if (action === 'news_anchor') {
-    // Seated behind TV News Desk delivering breaking report with subtle authoritative nods
     if (rig.bodyGroup) rig.bodyGroup.position.y = -0.52;
     rig.leftLegPivot.rotation.x = -Math.PI * 0.48;
     rig.rightLegPivot.rotation.x = -Math.PI * 0.48;
@@ -1249,7 +1699,6 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     rig.headPivot.rotation.x = Math.sin(s * 3.2) * 0.07;
     rig.headPivot.rotation.y = Math.sin(s * 1.1) * 0.10;
   } else if (action === 'take_cover') {
-    // Deep frontline crouch behind sandbags looking up nervously at jets/blasts
     if (rig.bodyGroup) {
       rig.bodyGroup.position.y = -0.52;
       rig.bodyGroup.rotation.x = 0.34;
@@ -1260,28 +1709,106 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
     rig.rightArmPivot.rotation.x = -1.8 + Math.cos(s * 3.5) * 0.12;
     rig.headPivot.rotation.x = -0.18 + Math.sin(s * 2.5) * 0.12;
     rig.headPivot.rotation.y = Math.sin(s * 1.9) * 0.24;
-  } else if (action === 'crawl_tunnel') {
-    // Low crouched stealth advance through underground Cu Chi tunnel holding lantern/gear
+  } else if (action === 'crawl_tunnel' || action === 'sneak') {
     if (rig.bodyGroup) {
-      rig.bodyGroup.position.y = -0.44;
-      rig.bodyGroup.rotation.x = 0.45;
+      rig.bodyGroup.position.y = action === 'sneak' ? -0.22 : -0.44;
+      rig.bodyGroup.rotation.x = action === 'sneak' ? 0.28 : 0.45;
     }
-    const sw = Math.sin(s * 5.5) * 0.48;
+    const sw = Math.sin(s * (action === 'sneak' ? 4.2 : 5.5)) * 0.48;
     rig.leftLegPivot.rotation.x = sw;
     rig.rightLegPivot.rotation.x = -sw;
-    rig.rightArmPivot.rotation.x = -1.35 + Math.sin(s * 2.4) * 0.08;
+    rig.rightArmPivot.rotation.x = -1.25 + Math.sin(s * 2.4) * 0.08;
     rig.leftArmPivot.rotation.x = -0.65 - sw * 0.4;
-    rig.headPivot.rotation.x = -0.32;
-  } else if (action === 'climb_evac' || action === 'evacuate_run' || action === 'walk' || action === 'march') {
-    const spd = (action === 'evacuate_run' || action === 'climb_evac') ? 9.5 : (action === 'march' ? 6.8 : 4.8);
-    const amp = (action === 'evacuate_run' || action === 'climb_evac') ? 0.92 : 0.65;
+    rig.headPivot.rotation.x = action === 'sneak' ? -0.12 : -0.32;
+    rig.headPivot.rotation.y = action === 'sneak' ? Math.sin(s * 2.2) * 0.32 : 0;
+  } else if (action === 'climb_evac' || action === 'evacuate_run' || action === 'walk' || action === 'march' || action === 'run') {
+    const isFast = (action === 'evacuate_run' || action === 'climb_evac' || action === 'run');
+    const spd = isFast ? 9.5 : (action === 'march' ? 6.8 : 4.8);
+    const amp = isFast ? 0.92 : 0.65;
     const sw = Math.sin(s * spd) * amp;
     rig.leftLegPivot.rotation.x = sw;
     rig.rightLegPivot.rotation.x = -sw;
     rig.leftArmPivot.rotation.x = action === 'climb_evac' ? (-2.1 + Math.sin(s * 6.5) * 0.25) : (-sw * 0.85);
     rig.rightArmPivot.rotation.x = sw * 0.75;
-    rig.root.position.y = rig.basePos.y + Math.abs(Math.sin(s * spd)) * (action === 'evacuate_run' ? 0.14 : 0.08);
+    rig.root.position.y = rig.basePos.y + Math.abs(Math.sin(s * spd)) * (isFast ? 0.14 : 0.08);
     rig.headPivot.rotation.y = Math.sin(s * 1.4) * 0.12;
+  } else if (action === 'clap') {
+    // Rhythmic comic Roblox clap (arms swinging forward to meet in center!)
+    const clapPhase = Math.max(0, Math.cos(s * 12.0));
+    rig.leftArmPivot.rotation.x = -1.28;
+    rig.rightArmPivot.rotation.x = -1.28;
+    rig.leftArmPivot.rotation.z = -0.18 - clapPhase * 0.36;
+    rig.rightArmPivot.rotation.z = 0.18 + clapPhase * 0.36;
+    rig.bodyGroup.position.y = clapPhase * 0.05;
+    rig.headPivot.rotation.x = -0.06 + clapPhase * 0.08;
+  } else if (action === 'wave') {
+    // Classic viral Roblox thumbnail friendly high wave!
+    rig.rightArmPivot.rotation.x = -2.55;
+    rig.rightArmPivot.rotation.z = -0.35 + Math.sin(s * 9.0) * 0.28;
+    rig.leftArmPivot.rotation.x = -0.12;
+    rig.leftArmPivot.rotation.z = 0.14;
+    rig.headPivot.rotation.z = Math.sin(s * 3.0) * 0.08;
+  } else if (action === 'facepalm') {
+    rig.rightArmPivot.rotation.x = -2.18;
+    rig.rightArmPivot.rotation.z = 0.42;
+    rig.leftArmPivot.rotation.z = 0.14;
+    rig.headPivot.rotation.x = 0.24;
+    rig.headPivot.rotation.y = Math.sin(s * 3.5) * 0.14;
+  } else if (action === 'shrug') {
+    const lift = springSnapPose(Math.max(0.05, t));
+    rig.leftArmPivot.rotation.x = -0.85 * lift;
+    rig.rightArmPivot.rotation.x = -0.85 * lift;
+    rig.leftArmPivot.rotation.z = 0.62 * lift;
+    rig.rightArmPivot.rotation.z = -0.62 * lift;
+    rig.headPivot.rotation.z = 0.16 * lift;
+  } else if (action === 'think') {
+    rig.rightArmPivot.rotation.x = -1.82;
+    rig.rightArmPivot.rotation.z = 0.38;
+    rig.leftArmPivot.rotation.x = -0.55;
+    rig.headPivot.rotation.x = -0.08;
+    rig.headPivot.rotation.z = 0.14;
+  } else if (action === 'tremble' || action === 'panic') {
+    // High-frequency 65 Hz comedic/tense tremble!
+    const jit = Math.sin(t * 65.0 + phaseOffset) * 0.065;
+    rig.bodyGroup.position.x = jit;
+    rig.bodyGroup.rotation.z = jit * 0.7;
+    rig.leftArmPivot.rotation.x = action === 'panic' ? (-2.2 + Math.sin(s * 14.0) * 0.35) : -1.15;
+    rig.rightArmPivot.rotation.x = action === 'panic' ? (-2.2 - Math.sin(s * 14.0) * 0.35) : -1.15;
+    rig.leftArmPivot.rotation.z = 0.28;
+    rig.rightArmPivot.rotation.z = -0.28;
+    rig.headPivot.rotation.y = jit * 2.2;
+  } else if (action === 'laugh') {
+    const bounce = Math.abs(Math.sin(s * 11.0));
+    rig.bodyGroup.position.y = bounce * 0.10;
+    rig.bodyGroup.rotation.x = -0.10 - bounce * 0.08;
+    rig.leftArmPivot.rotation.x = -0.65 - bounce * 0.25;
+    rig.rightArmPivot.rotation.x = -0.65 - bounce * 0.25;
+    rig.headPivot.rotation.x = -0.18 - bounce * 0.12;
+  } else if (action === 'bow') {
+    const k = springSnapPose(Math.max(0.05, t - 0.15 * sceneDur));
+    rig.bodyGroup.rotation.x = 0.65 * k;
+    rig.leftArmPivot.rotation.x = -0.25 * k;
+    rig.rightArmPivot.rotation.x = -0.25 * k;
+    rig.headPivot.rotation.x = 0.22 * k;
+  } else if (action === 'jump') {
+    const jv = Math.abs(Math.sin(s * 4.5));
+    rig.bodyGroup.position.y = jv * 0.75;
+    rig.leftArmPivot.rotation.x = -2.35 * jv - 0.3;
+    rig.rightArmPivot.rotation.x = -2.35 * jv - 0.3;
+    rig.leftLegPivot.rotation.x = 0.35 * jv;
+    rig.rightLegPivot.rotation.x = -0.25 * jv;
+  } else if (action === 'fall' || action === 'faint') {
+    const k = Math.min(1, Math.max(0, (t - 0.2 * sceneDur) / 0.38));
+    const ease = k * k;
+    rig.bodyGroup.rotation.x = -Math.PI * 0.48 * ease;
+    rig.bodyGroup.position.y = -0.22 * ease;
+    rig.leftArmPivot.rotation.z = 0.55 * ease;
+    rig.rightArmPivot.rotation.z = -0.55 * ease;
+  } else if (action === 'eat') {
+    const chomp = Math.sin(s * 8.0);
+    rig.rightArmPivot.rotation.x = -1.65 + chomp * 0.35;
+    rig.rightArmPivot.rotation.z = 0.28;
+    rig.headPivot.rotation.x = 0.08 + Math.abs(chomp) * 0.08;
   } else if (action === 'salute') {
     rig.rightArmPivot.rotation.x = -2.15;
     rig.rightArmPivot.rotation.z = 0.42;
@@ -1313,16 +1840,184 @@ export function animateRobloxCharacter(rig, t, action = 'talk_gesture', phaseOff
   }
 }
 
-export function applyLightingAndScenicBackdrop(THREE, scene, spec, backdropTex) {
-  const mood = spec.lighting_mood || 'daylight_clear';
-  const skyTex = createSkyGradientTexture(THREE, mood);
+/** Spawns lightweight ambient sidewalk/plaza walkers that give outdoor worlds living motion. */
+export function spawnAmbientWalkers(THREE, scene, count = 4, zone = { x: [-14, 14], z: [-9, -5.5] }, animHooks = []) {
+  const shirts = ['#e8352e', '#2b7bf0', '#f59e0b', '#10b981', '#8b5cf6', '#ec4899'];
+  const pants = ['#1f2937', '#1e3a8a', '#334155', '#4b5563'];
+  const skins = ['#f5cd30', '#f1c27d', '#e0ac69', '#c68642'];
+  const walkers = [];
+  const xMin = zone.x[0], xMax = zone.x[1], span = Math.max(4, xMax - xMin);
+  for (let i = 0; i < count; i++) {
+    const dir = i % 2 === 0 ? 1 : -1;
+    const rig = createRobloxCharacter(THREE, {
+      outfit: i % 3 === 0 ? 'casual_stripe' : 'civilian_jacket',
+      torsoColor: shirts[i % shirts.length],
+      limbColor: pants[i % pants.length],
+      skinColor: skins[i % skins.length],
+      headgear: i % 4 === 0 ? 'cap' : (i % 3 === 0 ? 'bob_hair' : 'short_part'),
+      expression: 'smile',
+      scale: 0.94,
+    });
+    const zPos = zone.z[0] + ((i + 0.5) / Math.max(1, count)) * (zone.z[1] - zone.z[0]);
+    const startFrac = (i * 0.37) % 1.0;
+    const speed = 1.6 + (i % 3) * 0.45;
+    rig.root.userData.isCharacter = false; // keep camera focused on lead actors, not background pedestrians!
+    rig.root.userData.noBlock = true;
+    rig.basePos.set(xMin + startFrac * span, zone.y || 0, zPos);
+    rig.root.position.copy(rig.basePos);
+    rig.root.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+    scene.add(rig.root);
+    walkers.push({ rig, dir, zPos, startFrac, speed, yPos: zone.y || 0 });
+  }
+  if (Array.isArray(animHooks)) {
+    animHooks.push((t) => {
+      for (let i = 0; i < walkers.length; i++) {
+        const w = walkers[i];
+        const raw = (w.startFrac * span + t * w.speed * w.dir);
+        const wrapped = ((raw % span) + span) % span;
+        w.rig.basePos.set(xMin + wrapped, w.yPos, w.zPos);
+        w.rig.root.position.x = w.rig.basePos.x;
+        w.rig.root.position.z = w.zPos;
+        animateRobloxCharacter(w.rig, t, 'walk', i * 1.9, 0);
+      }
+    });
+  }
+  return walkers;
+}
 
-  // Full Sky Dome (bright daylight / tropical overcast / golden sunset / warm indoor / night)
-  const skyDome = new THREE.Mesh(
-    new THREE.SphereGeometry(62, 28, 18),
-    new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
-  );
+const DYNAMIC_MOOD_STYLES = {
+  golden_viral: {
+    fog: ['#b9dcfa', 36, 155],
+    hemi: ['#dbeafe', '#6b7599', 1.42],
+    sun: ['#fff0d2', 3.15, [-22, 12.2, 12]], // ~25deg golden side sun -> long crisp dark shadows!
+    stars: false, clouds: true, nightFill: 0,
+  },
+  daylight_clear: {
+    fog: ['#cfe6f4', 34, 150],
+    hemi: ['#dfe7ff', '#7b86ab', 1.48],
+    sun: ['#fff1dc', 2.95, [-20, 13.8, 13]], // ~28deg warm side sun (dramatically better shadows than flat 52deg!)
+    stars: false, clouds: true, nightFill: 0,
+  },
+  tropical_overcast: {
+    fog: ['#9eb7bf', 26, 125],
+    hemi: ['#d4e6eb', '#4d6645', 1.38],
+    sun: ['#eef7fa', 2.05, [-14, 17.5, 11]],
+    stars: false, clouds: true, nightFill: 0,
+  },
+  golden_sunset: {
+    fog: ['#de9a70', 28, 135],
+    hemi: ['#ffd4a3', '#6b5a8e', 1.32],
+    sun: ['#ffab66', 2.85, [-22, 7.5, 13]], // ~16deg warm dusk
+    stars: false, clouds: true, nightFill: 0,
+  },
+  indoor_bright: {
+    fog: ['#b5a998', 24, 95],
+    hemi: ['#fff7eb', '#786958', 1.52],
+    sun: ['#fff2dd', 2.15, [6, 16, 10]],
+    stars: false, clouds: false, nightFill: 0,
+  },
+  tense_night: {
+    fog: ['#0c152e', 22, 115],
+    hemi: ['#3e5aa8', '#111526', 0.92],
+    sun: ['#96b6ff', 1.35, [-12, 18, 12]],
+    stars: true, clouds: false, nightFill: 6.0,
+  },
+};
+
+export function applyLightingAndScenicBackdrop(THREE, scene, spec, backdropTex) {
+  const lookPreset = String(spec.look_preset || 'golden_viral');
+  let mood = spec.lighting_mood || (lookPreset === 'golden_viral' ? 'golden_viral' : 'daylight_clear');
+  if (mood === 'daylight_clear' && lookPreset === 'golden_viral') mood = 'golden_viral';
+
+  const skyCache = {};
+  const getSkyTex = (m) => {
+    if (!skyCache[m]) skyCache[m] = createSkyGradientTexture(THREE, m);
+    return skyCache[m];
+  };
+
+  // Full Sky Dome
+  const skyMat = new THREE.MeshBasicMaterial({ map: getSkyTex(mood), side: THREE.BackSide, fog: false });
+  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(68, 28, 18), skyMat);
+  skyDome.userData.noBlock = true;
   scene.add(skyDome);
+
+  // Night Starfield & Moon (toggled automatically when mood === 'tense_night' or on mid-scene night flips!)
+  const starCount = 420;
+  const starPos = new Float32Array(starCount * 3);
+  for (let i = 0; i < starCount; i++) {
+    const th = (i * 2.39996) % (Math.PI * 2);
+    const ph = 0.14 + ((i * 0.61803) % 0.78) * (Math.PI * 0.45);
+    const r = 56;
+    starPos[i * 3] = Math.cos(th) * Math.cos(ph) * r;
+    starPos[i * 3 + 1] = Math.sin(ph) * r + 4;
+    starPos[i * 3 + 2] = Math.sin(th) * Math.cos(ph) * r;
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: '#ffffff', size: 0.45, fog: false }));
+  stars.userData.noBlock = true;
+  const moon = new THREE.Mesh(
+    new THREE.SphereGeometry(2.6, 16, 12),
+    new THREE.MeshBasicMaterial({ color: '#fff8d6', fog: false })
+  );
+  moon.position.set(-24, 30, -34);
+  moon.userData.noBlock = true;
+  scene.add(stars, moon);
+
+  // Fluffy blocky Roblox sky clouds + layered pale-blue horizon mountain wedges + subtle volumetric sunbeams!
+  const cloudGroup = new THREE.Group();
+  cloudGroup.userData.noBlock = true;
+  const cloudMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#e6f0ff', emissiveIntensity: 0.35, roughness: 0.9, fog: false });
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.35;
+    const dist = 30 + (i % 3) * 8;
+    const cGrp = new THREE.Group();
+    cGrp.position.set(Math.cos(a) * dist, 15.5 + (i % 3) * 2.6, Math.sin(a) * dist);
+    const mainB = new THREE.Mesh(new RoundedBoxGeometry(6.8, 1.5, 3.2, 2, 0.35), cloudMat);
+    const puff = new THREE.Mesh(new RoundedBoxGeometry(3.8, 1.4, 2.6, 2, 0.35), cloudMat);
+    puff.position.set(0.8, 0.9, 0);
+    mainB.userData.noBlock = true; puff.userData.noBlock = true;
+    cGrp.add(mainB, puff);
+    cGrp.rotation.y = -a;
+    cloudGroup.add(cGrp);
+  }
+  scene.add(cloudGroup);
+
+  // Distant shadowless horizon mountain wedges + subtle volumetric sunbeam planes (only when open sky / no custom backdrop)
+  let mtnMat1 = null, mtnMat2 = null, beamGroup = null;
+  if (!backdropTex && mood !== 'indoor_bright') {
+    const mtnGroup = new THREE.Group();
+    mtnGroup.userData.noBlock = true;
+    mtnMat1 = new THREE.MeshBasicMaterial({ color: '#8ab4d8', fog: true });
+    mtnMat2 = new THREE.MeshBasicMaterial({ color: '#a8cbe6', fog: true });
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + 0.2;
+      const d = 46 + (i % 2) * 8;
+      const h = 9 + (i % 4) * 3.8;
+      const r = 11 + (i % 3) * 4.5;
+      const wedge = new THREE.Mesh(new THREE.ConeGeometry(r, h, 4), i % 2 === 0 ? mtnMat1 : mtnMat2);
+      wedge.position.set(Math.cos(a) * d, h * 0.42 - 0.5, Math.sin(a) * d);
+      wedge.rotation.y = a + 0.4;
+      wedge.userData.noBlock = true;
+      mtnGroup.add(wedge);
+    }
+    scene.add(mtnGroup);
+
+    // 4 faint translucent volumetric sunbeam shafts in upper sky (automatically hidden at night!)
+    beamGroup = new THREE.Group();
+    beamGroup.userData.noBlock = true;
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: '#fff4d6', transparent: true, opacity: 0.045, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    });
+    for (let i = 0; i < 4; i++) {
+      const beam = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 34), beamMat);
+      beam.position.set(-16 + i * 8, 14, -22 - i * 3);
+      beam.rotation.z = -0.45;
+      beam.userData.noBlock = true;
+      beamGroup.add(beam);
+    }
+    scene.add(beamGroup);
+  }
 
   // Realistic Nano Banana Scenic Panorama Cyclorama directly behind the 3D action stage!
   if (backdropTex) {
@@ -1332,54 +2027,112 @@ export function applyLightingAndScenicBackdrop(THREE, scene, spec, backdropTex) 
       new THREE.MeshBasicMaterial({ map: backdropTex, side: THREE.BackSide, fog: false })
     );
     cyc.position.set(0, 6.2, 2.0);
+    cyc.userData.noBlock = true;
     scene.add(cyc);
   }
 
-  // Dynamic Scene Lighting + Fog matching the script's time-of-day!
-  if (mood === 'daylight_clear') {
-    // Viral Roblox day look: warm sun 52deg front-left, blue-violet ambient shadows, pale-blue haze
-    scene.fog = new THREE.Fog('#cfe6f4', backdropTex ? 40 : 30, backdropTex ? 170 : 140);
-    scene.add(new THREE.HemisphereLight('#dfe7ff', '#a7aef0', 1.55));
-    const sun = new THREE.DirectionalLight('#fff1dc', 2.75);
-    sun.position.set(-12, 25.6, 14);
-    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.radius = 3;
-    sun.shadow.camera.left = -22; sun.shadow.camera.right = 22;
-    sun.shadow.camera.top = 22; sun.shadow.camera.bottom = -22;
-    scene.add(sun);
-  } else if (mood === 'tropical_overcast') {
-    scene.fog = new THREE.FogExp2('#9eb7bf', backdropTex ? 0.006 : 0.015);
-    scene.add(new THREE.HemisphereLight('#d4e6eb', '#4d6645', 1.35));
-    const sun = new THREE.DirectionalLight('#eef7fa', 1.85);
-    sun.position.set(10, 24, 12);
-    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-    scene.add(sun);
-  } else if (mood === 'golden_sunset') {
-    scene.fog = new THREE.FogExp2('#d9926a', backdropTex ? 0.005 : 0.011);
-    scene.add(new THREE.HemisphereLight('#ffd4a3', '#6b5a8e', 1.3));
-    const sun = new THREE.DirectionalLight('#ffb070', 2.6);
-    sun.position.set(-20, 6.5, 14); // ~14deg dusk elevation
-    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-    scene.add(sun);
-  } else if (mood === 'indoor_bright') {
-    scene.fog = new THREE.FogExp2('#b5a998', 0.007);
-    scene.add(new THREE.HemisphereLight('#fff7eb', '#786958', 1.5));
-    const key = new THREE.DirectionalLight('#fff2dd', 2.0);
-    key.position.set(6, 16, 10);
-    key.castShadow = true;
-    scene.add(key);
+  // Core Hemisphere + Crisp Low-Angle Shadow-Casting Sun Light
+  const hemi = new THREE.HemisphereLight('#dbeafe', '#6b7599', 1.45);
+  scene.add(hemi);
+
+  const sun = new THREE.DirectionalLight('#fff0d2', 3.0);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.radius = 1.6;
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.03;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 90;
+  sun.shadow.camera.left = -18;
+  sun.shadow.camera.right = 18;
+  sun.shadow.camera.top = 18;
+  sun.shadow.camera.bottom = -18;
+  scene.add(sun);
+  scene.add(sun.target);
+
+  if (mood === 'indoor_bright') {
     const fill = new THREE.PointLight('#ffe8c2', 4.5, 24);
     fill.position.set(-5, 6, 4);
     scene.add(fill);
-  } else {
-    // tense_night (only when script actually calls for night!)
-    scene.fog = new THREE.FogExp2('#151a2e', backdropTex ? 0.006 : 0.016);
-    scene.add(new THREE.HemisphereLight('#7a92c9', '#1e1b2e', 0.9));
-    const moon = new THREE.DirectionalLight('#bcd2ff', 1.55);
-    moon.position.set(12, 22, 12);
-    moon.castShadow = true;
-    scene.add(moon);
   }
+
+  const sunDir = new THREE.Vector3(-22, 12.2, 12).normalize();
+  let activeMood = '';
+  const setMood = (nextMood) => {
+    const mKey = DYNAMIC_MOOD_STYLES[nextMood] ? nextMood : 'golden_viral';
+    if (mKey === activeMood) return;
+    activeMood = mKey;
+    const st = DYNAMIC_MOOD_STYLES[mKey];
+    skyMat.map = getSkyTex(mKey);
+    skyMat.needsUpdate = true;
+    const fNear = backdropTex ? st.fog[1] + 10 : st.fog[1];
+    const fFar = backdropTex ? st.fog[2] + 35 : st.fog[2];
+    scene.fog = new THREE.Fog(st.fog[0], fNear, fFar);
+    hemi.color.set(st.hemi[0]);
+    hemi.groundColor.set(st.hemi[1]);
+    hemi.intensity = st.hemi[2];
+    sun.color.set(st.sun[0]);
+    sun.intensity = st.sun[1];
+    sunDir.set(st.sun[2][0], st.sun[2][1], st.sun[2][2]).normalize();
+    sun.position.copy(sunDir).multiplyScalar(32);
+    stars.visible = Boolean(st.stars);
+    moon.visible = Boolean(st.stars);
+    cloudGroup.visible = Boolean(st.clouds) && !backdropTex;
+    cloudMat.emissive.set(mKey === 'golden_sunset' ? '#ffb38a' : '#dfe9ff');
+    if (beamGroup) beamGroup.visible = !st.stars && mKey !== 'indoor_bright';
+    if (mtnMat1 && mtnMat2) {
+      if (st.stars) {
+        mtnMat1.color.set('#0c1733');
+        mtnMat2.color.set('#142347');
+      } else if (mKey === 'golden_sunset') {
+        mtnMat1.color.set('#b87a6a');
+        mtnMat2.color.set('#cc9478');
+      } else {
+        mtnMat1.color.set('#8ab4d8');
+        mtnMat2.color.set('#a8cbe6');
+      }
+    }
+    scene.userData.nightFillIntensity = st.nightFill;
+
+    // Toggle practical scene lights & glowing building windows automatically on mood switch!
+    const isNight = mKey === 'tense_night';
+    const isDusk = mKey === 'golden_sunset';
+    if (Array.isArray(scene.userData.practicalLights)) {
+      for (const pl of scene.userData.practicalLights) {
+        if (pl.light) pl.light.intensity = isNight ? (pl.nightInt ?? 16) : (isDusk ? (pl.duskInt ?? 6) : (pl.dayInt ?? 1.5));
+        if (pl.bulbMat) pl.bulbMat.emissiveIntensity = isNight ? 2.4 : (isDusk ? 1.4 : (pl.dayEmissive ?? 0.9));
+      }
+    }
+    if (Array.isArray(scene.userData.emissiveWindows)) {
+      for (const wm of scene.userData.emissiveWindows) {
+        wm.emissiveIntensity = isNight ? 1.5 : (isDusk ? 0.55 : 0.0);
+      }
+    }
+  };
+
+  setMood(mood);
+  scene.userData.sunLight = sun;
+  scene.userData.sunDir = sunDir;
+  scene.userData.hemiLight = hemi;
+  scene.userData.moodController = { setMood, getMood: () => activeMood, baseMood: mood };
+}
+
+/** Tightens the sun shadow frustum around the camera's active subject every frame -> 3x crisper shadows free! */
+export function updateDynamicShadows(scene, curTarget, camera) {
+  const sun = scene && scene.userData ? scene.userData.sunLight : null;
+  const sunDir = scene && scene.userData ? scene.userData.sunDir : null;
+  if (!sun || !sunDir || !curTarget) return;
+  const camDist = camera ? camera.position.distanceTo(curTarget) : 10;
+  const span = Math.max(6.5, Math.min(24.0, camDist * 0.92));
+  sun.target.position.set(curTarget.x, 0, curTarget.z);
+  sun.target.updateMatrixWorld();
+  sun.position.copy(sun.target.position).addScaledVector(sunDir, 32);
+  const sc = sun.shadow.camera;
+  sc.left = -span;
+  sc.right = span;
+  sc.top = span;
+  sc.bottom = -span;
+  sc.updateProjectionMatrix();
 }
 
 export function buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex = null) {
@@ -1881,6 +2634,13 @@ export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', ta
       const fr = localT * 30.0;
       e = 1 - Math.pow(0.85, fr);
       drift = Math.min(0.22, 0.0035 * fr);
+    } else if (active.ease === 'hard_snap') {
+      const k = Math.min(1, localT / 0.33);
+      e = 1 - Math.pow(1 - k, 3);
+      drift = Math.min(0.14, 0.0022 * localT * 30.0);
+    } else if (active.ease === 'hold') {
+      e = lu * 0.25;
+      drift = Math.min(0.06, 0.0012 * localT * 30.0);
     }
     let tx = ft[0] + (tt[0] - ft[0]) * e;
     let ty = ft[1] + (tt[1] - ft[1]) * e;
@@ -1894,19 +2654,80 @@ export function updateCameraRig(camera, t, duration, shotType = 'slow_orbit', ta
       cz = tz + (cz - tz) * (1 - drift);
     }
 
+    let fov = Number(active.fov || camera.fov || 48);
+
+    // Mid-shot whip pan to secondary target with +12% transient FOV bulge!
+    if (active.whip && t >= active.whip.t0) {
+      const durW = Math.max(0.08, Number(active.whip.dur || 0.26));
+      const wk = Math.max(0, Math.min(1, (t - active.whip.t0) / durW));
+      const we = wk < 0.5 ? 4 * wk * wk * wk : 1 - Math.pow(-2 * wk + 2, 3) / 2;
+      const wp = active.whip.toPos || tp;
+      const wt = active.whip.toTarget || tt;
+      cx = cx + (wp[0] - cx) * we;
+      cy = cy + (wp[1] - cy) * we;
+      cz = cz + (wp[2] - cz) * we;
+      tx = tx + (wt[0] - tx) * we;
+      ty = ty + (wt[1] - ty) * we;
+      tz = tz + (wt[2] - tz) * we;
+      fov *= 1 + 0.12 * Math.sin(wk * Math.PI);
+    }
+
+    // Mid-shot crash zoom + damped spring settle jolt!
+    let settleY = 0;
+    if (active.crash && t >= active.crash.t0) {
+      const durC = Math.max(0.12, Number(active.crash.dur || 0.32));
+      const ck = Math.max(0, Math.min(1, (t - active.crash.t0) / durC));
+      const ce = ck * ck * ck;
+      const cp = active.crash.toPos || tp;
+      const ct = active.crash.toTarget || tt;
+      cx = cx + (cp[0] - cx) * ce;
+      cy = cy + (cp[1] - cy) * ce;
+      cz = cz + (cp[2] - cz) * ce;
+      tx = tx + (ct[0] - tx) * ce;
+      ty = ty + (ct[1] - ty) * ce;
+      tz = tz + (ct[2] - tz) * ce;
+      fov *= 1 - 0.14 * ce;
+      if (t > active.crash.t0 + durC) {
+        const st = t - (active.crash.t0 + durC);
+        settleY = 0.055 * Math.exp(-st * 10.0) * Math.sin(st * 55.0);
+      }
+    }
+
+    // Mid-shot FOV punch-in (0.12s rapid emphasis zoom without cutting!)
+    if (active.punch && t >= active.punch.t0) {
+      const pk = Math.max(0, Math.min(1, (t - active.punch.t0) / 0.12));
+      const pe = 1 - Math.pow(1 - pk, 3);
+      fov *= 1 - Number(active.punch.amount || 0.16) * pe;
+    }
+
+    // Subtle organic handheld breathing on moving shots (feels filmed, not rail-locked!)
+    if (active.handheld !== false) {
+      const hb = Number(active.handheldAmt ?? 0.024);
+      cx += (Math.sin(t * 1.9 + 0.4) * 0.6 + Math.sin(t * 3.7) * 0.4) * hb;
+      cy += (Math.cos(t * 1.5 + 1.1) * 0.6 + Math.sin(t * 2.9) * 0.4) * hb * 0.75;
+    }
+
+    let shakeRoll = 0;
     if (active.shake && Number(active.shake) > 0) {
       let shAmp = Number(active.shake);
       if (active.shakeDecay) shAmp *= Math.exp(-localT / Number(active.shakeDecay));
-      cx += Math.sin(t * 37.0) * shAmp;
-      cy += Math.cos(t * 43.0) * shAmp * 0.8;
+      cx += Math.sin(t * 97.3) * shAmp + Math.sin(t * 41.1) * shAmp * 0.5;
+      cy += Math.cos(t * 83.7) * shAmp * 0.8;
+      shakeRoll = Math.sin(t * 61.7) * shAmp * 0.05;
     }
-    if (active.fov && Math.abs(camera.fov - Number(active.fov)) > 0.5) {
-      camera.fov = Number(active.fov);
+    cy = Math.max(0.35, cy + settleY);
+
+    if (Math.abs(camera.fov - fov) > 0.15) {
+      camera.fov = fov;
       camera.updateProjectionMatrix();
     }
     camera.position.set(cx, cy, cz);
     camera.lookAt(tx, ty, tz);
+    const rollRad = ((Number(active.rollDeg || 0) * Math.PI) / 180) + shakeRoll;
+    if (Math.abs(rollRad) > 0.0005) camera.rotateZ(rollRad);
     updateCameraRig._tgt.set(tx, ty, tz);
+    updateCameraRig._activeShot = active;
+    updateCameraRig._shotAge = localT;
     return updateCameraRig._tgt;
   }
 

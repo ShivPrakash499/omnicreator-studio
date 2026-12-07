@@ -27,6 +27,7 @@
     import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
     import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
     import { buildViralCoverage, prepareOccluders, updateOccluders, createVividPost } from './lib/cinematography.mjs';
+    import { compositeFrame2D } from './lib/overlays_2d.mjs';
     import {
       createProceduralTextures,
       createRobloxCharacter,
@@ -35,6 +36,9 @@
       createAnimatedFlagPole,
       createHueyHelicopter,
       createMilitaryVehicle,
+      createIdeaBulb,
+      spawnAmbientWalkers,
+      updateDynamicShadows,
       buildRobloxHistoryScene,
       buildToppersLab3DScene,
       buildFernNoir3DScene,
@@ -49,16 +53,27 @@
       buildOvalOfficeDeskLetter,
       buildUndergroundTunnelCutaway,
       buildBattlefieldTrenchBombing,
+      buildSuburbanTownStreet,
+      buildTownPlazaFountain,
+      buildSchoolClassroom,
+      buildEverydayBedroomOffice,
       getDefaultMultiShots,
     } from './lib/narrative_scenes.mjs';
 
     let renderer = null;
+    let outCanvas = null;
+    let outCtx = null;
+    let tmpCanvas = null;
+    let tmpCtx = null;
     let scene = null;
     let camera = null;
     let camFillLight = null;
     let tickFn = null;
     let activeSpec = {};
     let activeShots = null;
+    let activeRigs = [];
+    let activeFxList = [];
+    let activeSfxEvents = [];
     let sceneDuration = 8.0;
     let lookTarget = new THREE.Vector3(0, 1.9, -0.5);
     let composer = null;
@@ -75,6 +90,107 @@
           () => resolve(null)
         );
       });
+    }
+
+    function collectSceneRigs(sc) {
+      const rigs = [];
+      sc.traverse((o) => {
+        if (o.userData && o.userData.isCharacter && o.userData.rig) rigs.push(o.userData.rig);
+      });
+      return rigs;
+    }
+
+    function resolveAutoFxAndSfx(spec, rigs, shots, duration) {
+      const fxMode = String(spec.fx_mode || 'auto').toLowerCase();
+      const fxList = [];
+      const sfxEvents = Array.isArray(shots && shots.sfxEvents) ? [...shots.sfxEvents] : [];
+
+      // Always honor explicit FX passed in spec.fx
+      if (Array.isArray(spec.fx)) {
+        for (const item of spec.fx) {
+          if (item && typeof item === 'object') fxList.push({ ...item });
+        }
+      }
+
+      // Emit bulb sparkles + ding SFX for any character holding a 3D idea bulb
+      rigs.forEach((r, idx) => {
+        if (r.bulbAt != null && fxMode !== 'clean_cinema') {
+          fxList.push({ type: 'sparkle', actorIdx: idx, t0: Number(r.bulbAt), dy: 1.45 });
+          sfxEvents.push({ t: Number(r.bulbAt), sfx: 'ding', gain: 0.72, why: 'idea_bulb' });
+        }
+      });
+
+      // Emit mood flip SFX cues
+      if (Array.isArray(spec.mood_flips)) {
+        for (const mf of spec.mood_flips) {
+          if (mf && mf.t != null) {
+            const isNight = String(mf.mood || '').includes('night');
+            sfxEvents.push({ t: Number(mf.t), sfx: isNight ? 'night_hit' : 'day_chime', gain: 0.75, why: `mood_${mf.mood}` });
+          }
+        }
+      }
+
+      // Automatic tasteful viral comic accents when style is roblox_viral_story_3d or fx_mode === 'comic_pop'
+      const isViralStory = spec.style_id === 'roblox_viral_story_3d';
+      if (fxMode === 'comic_pop' || (fxMode === 'auto' && isViralStory)) {
+        if (!fxList.some((x) => x.type === 'icon' || x.type === 'glint')) {
+          const reactT = Number((duration * 0.36).toFixed(2));
+          fxList.push({ type: 'icon', actorIdx: 0, t0: reactT, dur: 1.05, icon: 'exclaim', size: 78 });
+          sfxEvents.push({ t: reactT, sfx: 'pop', gain: 0.55, why: 'reaction_icon' });
+          fxList.push({ type: 'glint', actorIdx: Math.min(1, Math.max(0, rigs.length - 1)), t0: Number((duration * 0.72).toFixed(2)) });
+          sfxEvents.push({ t: Number((duration * 0.72).toFixed(2)), sfx: 'sparkle', gain: 0.48, why: 'punchline_glint' });
+        }
+        if (fxMode === 'comic_pop' && spec.stamp_text && !fxList.some((x) => x.type === 'stamp')) {
+          const stT = Number((duration * 0.58).toFixed(2));
+          fxList.push({ type: 'stamp', t0: stT, until: duration, text: spec.stamp_text, color: '#dc2626' });
+          sfxEvents.push({ t: stT, sfx: 'stamp', gain: 0.85, why: 'rubber_stamp' });
+        }
+        if (spec.sign_card && !fxList.some((x) => x.type === 'sign')) {
+          const sgT = Number((duration * 0.14).toFixed(2));
+          fxList.push({
+            type: 'sign',
+            t0: sgT,
+            until: duration * 0.52,
+            text: spec.sign_card,
+            icon: spec.sign_icon || 'stop',
+          });
+          sfxEvents.push({ t: sgT, sfx: 'pop', gain: 0.68, why: 'warning_sign' });
+        }
+      }
+
+      // Record SFX for explicit stamps/signs/bursts
+      for (const item of fxList) {
+        if (item.type === 'stamp') sfxEvents.push({ t: Number(item.t0 || 0), sfx: 'stamp', gain: 0.85, why: 'stamp' });
+        else if (item.type === 'sign') sfxEvents.push({ t: Number(item.t0 || 0), sfx: 'pop', gain: 0.65, why: 'sign' });
+        else if (item.type === 'burst') sfxEvents.push({ t: Number(item.t0 || 0), sfx: 'clap', gain: 0.70, why: 'burst' });
+      }
+
+      sfxEvents.sort((a, b) => a.t - b.t);
+      return { fxList, sfxEvents };
+    }
+
+    function applyScheduledMood(t) {
+      const ctrl = scene && scene.userData ? scene.userData.moodController : null;
+      if (!ctrl) return;
+      let targetMood = ctrl.baseMood;
+      const flips = activeSpec.mood_flips;
+      if (Array.isArray(flips)) {
+        for (const mf of flips) {
+          if (!mf) continue;
+          if (mf.flicker && Array.isArray(mf.flicker) && t >= Number(mf.t0 ?? 0)) {
+            const until = Number(mf.until ?? sceneDuration);
+            if (t < until) {
+              const step = Math.max(0.08, Number(mf.every || 0.24));
+              targetMood = mf.flicker[Math.floor((t - Number(mf.t0 ?? 0)) / step) % mf.flicker.length];
+            } else if (mf.endMood) {
+              targetMood = mf.endMood;
+            }
+          } else if (mf.mood && t >= Number(mf.t ?? 0)) {
+            targetMood = mf.mood;
+          }
+        }
+      }
+      ctrl.setMood(targetMood);
     }
 
     window.__initScene = async function(spec = {}) {
@@ -95,19 +211,30 @@
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.15;
         renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.domElement.style.display = 'none';
+
+        outCanvas = document.createElement('canvas');
+        outCtx = outCanvas.getContext('2d');
+        tmpCanvas = document.createElement('canvas');
+        tmpCtx = tmpCanvas.getContext('2d');
         document.body.innerHTML = '';
         document.body.appendChild(renderer.domElement);
+        document.body.appendChild(outCanvas);
       }
       renderer.setPixelRatio(1);
       renderer.setSize(width, height, false);
+      outCanvas.width = width;
+      outCanvas.height = height;
+      tmpCanvas.width = width;
+      tmpCanvas.height = height;
 
       scene = new THREE.Scene();
       const aspect = width / Math.max(1, height);
-      camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 45, aspect, 0.1, 160);
+      camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 45, aspect, 0.1, 180);
       lookTarget = new THREE.Vector3(0, spec.style_id === 'topperslab_edu_3d' ? 2.1 : 1.9, -0.5);
       activeShots = null;
 
-      // Soft camera-side fill light so character faces stay readable on reverse close-up shots!
+      // Soft camera-side fill light so character faces stay crisp & legible even on night or reverse shots!
       camFillLight = new THREE.PointLight('#fff6e8', 2.2, 24);
       scene.add(camFillLight);
 
@@ -130,6 +257,8 @@
             createAnimatedFlagPole: (fac, h) => createAnimatedFlagPole(THREE, fac, h),
             createHueyHelicopter: () => createHueyHelicopter(THREE),
             createMilitaryVehicle: (fac) => createMilitaryVehicle(THREE, fac),
+            createIdeaBulb: () => createIdeaBulb(THREE),
+            spawnAmbientWalkers: (n, z, hooks) => spawnAmbientWalkers(THREE, scene, n, z, hooks),
             createVintageCRTTelevision: (hl, sub, mood, sc) => createVintageCRTTelevision(THREE, hl, sub, mood, sc),
           });
           if (typeof customRes === 'function') {
@@ -167,6 +296,14 @@
             tickFn = buildUndergroundTunnelCutaway(THREE, scene, spec, tex, backdropTex);
           } else if (variant === 'battlefield_trench_bombing') {
             tickFn = buildBattlefieldTrenchBombing(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'suburban_town_street') {
+            tickFn = buildSuburbanTownStreet(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'town_plaza_fountain') {
+            tickFn = buildTownPlazaFountain(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'school_classroom') {
+            tickFn = buildSchoolClassroom(THREE, scene, spec, tex, backdropTex);
+          } else if (variant === 'everyday_bedroom_office') {
+            tickFn = buildEverydayBedroomOffice(THREE, scene, spec, tex, backdropTex);
           } else {
             tickFn = buildRobloxHistoryScene(THREE, scene, spec, tex, backdropTex);
           }
@@ -192,16 +329,22 @@
         }
       }
 
+      activeRigs = collectSceneRigs(scene);
+      const resolved = resolveAutoFxAndSfx(spec, activeRigs, activeShots, sceneDuration);
+      activeFxList = resolved.fxList;
+      activeSfxEvents = resolved.sfxEvents;
+
       occluders = prepareOccluders(THREE, scene);
       const mood = String(spec.lighting_mood || '');
-      renderer.toneMappingExposure = mood === 'indoor_bright' ? 1.32 : (mood === 'tense_night' ? 1.05 : 1.15);
+      const lookPreset = String(spec.look_preset || 'golden_viral');
+      renderer.toneMappingExposure = mood === 'indoor_bright' ? 1.28 : (mood === 'tense_night' ? 1.08 : (lookPreset === 'vibrant_toy' ? 1.18 : 1.14));
       composer = null;
       if (spec.vivid_post !== false) {
         try {
           composer = createVividPost(
             THREE,
             { EffectComposer, RenderPass, UnrealBloomPass, OutputPass, ShaderPass },
-            renderer, scene, camera, width, height, mood === 'tense_night'
+            renderer, scene, camera, width, height, mood === 'tense_night', lookPreset
           );
         } catch (err) {
           console.warn('Vivid post pipeline unavailable:', err);
@@ -210,24 +353,61 @@
       }
 
       window.__renderFrame(0, 240, 24);
-      return { ok: true, usedCustom, hasBackdrop: Boolean(backdropTex), shots: activeShots ? activeShots.length : 0 };
+      return {
+        ok: true,
+        usedCustom,
+        hasBackdrop: Boolean(backdropTex),
+        shots: activeShots ? activeShots.length : 0,
+        sfxEvents: activeSfxEvents,
+      };
+    };
+
+    window.__getSfxEvents = function() {
+      return activeSfxEvents || [];
+    };
+
+    window.__getShotBounds = function() {
+      if (!Array.isArray(activeShots) || !activeShots.length) return [[0, sceneDuration]];
+      return activeShots.map((s) => [Number(s.startU || 0) * sceneDuration, Math.min(1, Number(s.endU || 1)) * sceneDuration]);
     };
 
     window.__renderFrame = function(frameIdx, totalFrames, fps) {
       const fRate = Math.max(1, Number(fps || 24));
       const t = Number(frameIdx || 0) / fRate;
       const dt = 1.0 / fRate;
+      applyScheduledMood(t);
       if (typeof tickFn === 'function') {
         tickFn(t, dt, Number(frameIdx || 0), Number(totalFrames || 1));
       }
       const curTarget = updateCameraRig(camera, t, sceneDuration, activeSpec.camera_shot || 'slow_orbit', lookTarget, activeShots);
       updateOccluders(THREE, occluders, camera, curTarget);
+      updateDynamicShadows(scene, curTarget, camera);
       if (camFillLight) {
+        const nf = Number(scene.userData.nightFillIntensity || 0);
+        camFillLight.color.set(nf > 0 ? '#9ab6ff' : '#fff6e8');
+        camFillLight.intensity = nf > 0 ? nf : 2.1;
         camFillLight.position.set(camera.position.x * 0.85, camera.position.y + 1.2, camera.position.z * 0.85);
       }
+      scene.updateMatrixWorld(true);
       if (composer) composer.render();
       else renderer.render(scene, camera);
-      return renderer.domElement.toDataURL('image/jpeg', 0.92);
+
+      const lookPreset = String(activeSpec.look_preset || 'golden_viral');
+      const vigAmt = activeSpec.vignette !== undefined
+        ? Number(activeSpec.vignette)
+        : (lookPreset === 'cinematic_doc' ? 0.34 : (lookPreset === 'vibrant_toy' ? 0.22 : 0.28));
+
+      compositeFrame2D(outCtx, tmpCanvas, tmpCtx, renderer.domElement, {
+        t,
+        camera,
+        activeShot: updateCameraRig._activeShot || null,
+        shotAge: updateCameraRig._shotAge ?? 99,
+        fxList: activeFxList,
+        rigs: activeRigs,
+        vignette: vigAmt,
+      });
+
+      return outCanvas.toDataURL('image/jpeg', 0.92);
     };
   </script>
 </body>

@@ -10,6 +10,7 @@
  *  + 3-Shot hard-cut camera storyboards for all sets (no static center dancing, no forced scene-name boxes!)
  */
 
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {
   makeCanvasTexture,
   drawFactionEmblem,
@@ -19,6 +20,7 @@ import {
   createHueyHelicopter,
   createPalmTree,
   applyLightingAndScenicBackdrop,
+  spawnAmbientWalkers,
 } from './rigs_and_props.mjs';
 
 function makeTvScreenCanvas(headline, subline, mood = 'defeat') {
@@ -775,6 +777,483 @@ export function buildBattlefieldTrenchBombing(THREE, scene, spec, tex, backdropT
   };
 }
 
+// Helper: Blocky multi-tier bright-green Roblox tree (matching viral thumbnail street look!)
+function createBlockyRobloxTree(THREE, x, z, scale = 1.0) {
+  const grp = new THREE.Group();
+  grp.position.set(x, 0, z);
+  grp.scale.setScalar(scale);
+  const trunk = new THREE.Mesh(
+    new RoundedBoxGeometry(0.62, 2.7, 0.62, 2, 0.08),
+    new THREE.MeshStandardMaterial({ color: '#7c4d2b', roughness: 0.85 })
+  );
+  trunk.position.y = 1.35; trunk.castShadow = true; trunk.receiveShadow = true;
+  const leafDark = new THREE.MeshStandardMaterial({ color: '#22a047', roughness: 0.62 });
+  const leafBright = new THREE.MeshStandardMaterial({ color: '#38c758', roughness: 0.58 });
+  const tier1 = new THREE.Mesh(new RoundedBoxGeometry(2.6, 1.5, 2.6, 2, 0.16), leafDark);
+  tier1.position.y = 3.1; tier1.castShadow = true; tier1.receiveShadow = true;
+  const tier2 = new THREE.Mesh(new RoundedBoxGeometry(1.9, 1.35, 1.9, 2, 0.16), leafBright);
+  tier2.position.set(0.15, 4.25, -0.1); tier2.castShadow = true;
+  const tier3 = new THREE.Mesh(new RoundedBoxGeometry(1.2, 0.95, 1.2, 2, 0.14), leafBright);
+  tier3.position.set(-0.1, 5.15, 0.08); tier3.castShadow = true;
+  grp.add(trunk, tier1, tier2, tier3);
+  return grp;
+}
+
+// Helper: Glowing amber Roblox streetlamp (warm glow even in daytime + full practical PointLight at night!)
+function createAmberStreetLamp(THREE, scene, x, z) {
+  const grp = new THREE.Group();
+  grp.position.set(x, 0, z);
+  const poleMat = new THREE.MeshStandardMaterial({ color: '#374151', metalness: 0.45, roughness: 0.42 });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.14, 4.4, 10), poleMat);
+  pole.position.y = 2.2; pole.castShadow = true;
+  pole.userData.isThinProp = true;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.46, 0.34, 6), poleMat);
+  cap.position.y = 4.92; cap.userData.isThinProp = true;
+  const bulbMat = new THREE.MeshStandardMaterial({
+    color: '#fef08a', emissive: '#f59e0b', emissiveIntensity: 1.15, roughness: 0.25,
+  });
+  const lantern = new THREE.Mesh(new RoundedBoxGeometry(0.56, 0.72, 0.56, 2, 0.08), bulbMat);
+  lantern.position.y = 4.48; lantern.userData.isThinProp = true;
+  const light = new THREE.PointLight('#ffcf70', 2.2, 16, 1.5);
+  light.position.set(0, 4.3, 0);
+  grp.add(pole, cap, lantern, light);
+  scene.add(grp);
+  if (!Array.isArray(scene.userData.practicalLights)) scene.userData.practicalLights = [];
+  scene.userData.practicalLights.push({ light, bulbMat, dayInt: 2.2, duskInt: 9.0, nightInt: 22.0, dayEmissive: 1.15 });
+  return grp;
+}
+
+// Helper: Pastel Pink & Blue Ice Cream Truck with Giant 3D Swirl Cone on Roof!
+function createIceCreamTruck(THREE) {
+  const grp = new THREE.Group();
+  const bodyTex = makeCanvasTexture(THREE, 256, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#f472b6'; ctx.fillRect(0, h * 0.56, w, h * 0.22);
+    ctx.fillStyle = '#60a5fa'; ctx.fillRect(0, h * 0.78, w, h * 0.22);
+    ctx.fillStyle = '#fef08a'; ctx.fillRect(0, h * 0.50, w, h * 0.06);
+  });
+  const vanBody = new THREE.Mesh(
+    new RoundedBoxGeometry(4.8, 2.2, 2.2, 3, 0.18),
+    new THREE.MeshStandardMaterial({ map: bodyTex, roughness: 0.42 })
+  );
+  vanBody.position.set(0, 1.52, 0); vanBody.castShadow = true; vanBody.receiveShadow = true;
+  const windshield = new THREE.Mesh(
+    new RoundedBoxGeometry(0.18, 0.88, 1.85, 2, 0.04),
+    new THREE.MeshStandardMaterial({ color: '#bae6fd', roughness: 0.15, metalness: 0.25 })
+  );
+  windshield.position.set(2.38, 1.86, 0);
+  const serveWin = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.75, 0.85),
+    new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.2 })
+  );
+  serveWin.position.set(-0.3, 1.82, 1.12);
+  const awnTex = makeCanvasTexture(THREE, 128, 64, (ctx, w, h) => {
+    for (let i = 0; i < 8; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#ec4899' : '#ffffff';
+      ctx.fillRect(i * (w / 8), 0, w / 8, h);
+    }
+  });
+  const awning = new THREE.Mesh(
+    new THREE.BoxGeometry(1.9, 0.12, 0.65),
+    new THREE.MeshStandardMaterial({ map: awnTex, roughness: 0.55 })
+  );
+  awning.position.set(-0.3, 2.32, 1.38); awning.rotation.x = 0.24;
+  const cone = new THREE.Mesh(
+    new THREE.ConeGeometry(0.42, 1.05, 12),
+    new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.68 })
+  );
+  cone.rotation.x = Math.PI; cone.position.set(0.3, 3.12, 0); cone.castShadow = true;
+  const scoop1 = new THREE.Mesh(
+    new THREE.SphereGeometry(0.52, 16, 12),
+    new THREE.MeshStandardMaterial({ color: '#f9a8d4', roughness: 0.45 })
+  );
+  scoop1.position.set(0.3, 3.82, 0); scoop1.castShadow = true;
+  const scoop2 = new THREE.Mesh(
+    new THREE.SphereGeometry(0.36, 14, 10),
+    new THREE.MeshStandardMaterial({ color: '#fbcfe8', roughness: 0.42 })
+  );
+  scoop2.position.set(0.3, 4.25, 0);
+  const wheelMat = new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.8 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: '#f4f4f5', roughness: 0.35 });
+  for (const wx of [-1.45, 1.45]) {
+    for (const wz of [-1.08, 1.08]) {
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.28, 16), wheelMat);
+      tire.rotation.x = Math.PI / 2; tire.position.set(wx, 0.46, wz);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.30, 12), rimMat);
+      rim.rotation.x = Math.PI / 2; rim.position.set(wx, 0.46, wz);
+      grp.add(tire, rim);
+    }
+  }
+  grp.add(vanBody, windshield, serveWin, awning, cone, scoop1, scoop2);
+  return grp;
+}
+
+// =============================================================================
+// 7. BRIGHT SUBURBAN ROBLOX TOWN STREET ("IN THIS TOWN" VIRAL LOOK!)
+// =============================================================================
+export function buildSuburbanTownStreet(THREE, scene, spec, tex, backdropTex = null) {
+  const animHooks = [];
+  const dur = Number(spec.duration_sec || 8.0);
+  const showBadges = spec.show_role_badges === true;
+
+  applyLightingAndScenicBackdrop(THREE, scene, { ...spec, lighting_mood: spec.lighting_mood || 'golden_viral' }, backdropTex);
+
+  const grass = new THREE.Mesh(
+    new THREE.PlaneGeometry(110, 110),
+    new THREE.MeshStandardMaterial({ color: '#52b44b', roughness: 0.92 })
+  );
+  grass.rotation.x = -Math.PI / 2; grass.receiveShadow = true;
+  const road = new THREE.Mesh(
+    new THREE.BoxGeometry(10.2, 0.06, 95),
+    new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.88 })
+  );
+  road.position.y = 0.03; road.receiveShadow = true;
+  scene.add(grass, road);
+
+  const dashMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
+  for (let z = -34; z <= 34; z += 4.5) {
+    const dash = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.02, 2.2), dashMat);
+    dash.position.set(0, 0.07, z);
+    dash.userData.noBlock = true;
+    scene.add(dash);
+  }
+  for (let i = -3; i <= 3; i++) {
+    const cw = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.02, 2.4), dashMat);
+    cw.position.set(i * 1.25, 0.07, 4.8);
+    cw.userData.noBlock = true;
+    scene.add(cw);
+  }
+  const swMat = new THREE.MeshStandardMaterial({ map: tex.concreteTex, color: '#cbd5e1', roughness: 0.85 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.82 });
+  for (const side of [-1, 1]) {
+    const sw = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.22, 95), swMat);
+    sw.position.set(side * 6.9, 0.11, 0); sw.receiveShadow = true;
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.26, 95), curbMat);
+    curb.position.set(side * 5.2, 0.13, 0); curb.receiveShadow = true;
+    scene.add(sw, curb);
+  }
+
+  if (!Array.isArray(scene.userData.emissiveWindows)) scene.userData.emissiveWindows = [];
+  const houseStyles = [
+    { side: -1, z: -15, w: 6.2, h: 6.2, col: '#e25444', roof: '#8a2a24' },
+    { side: -1, z: -6.5, w: 5.8, h: 4.8, col: '#f3d4a0', roof: '#475569' },
+    { side: -1, z: 3.0, w: 6.0, h: 5.6, col: '#93c5fd', roof: '#1e3a8a' },
+    { side: 1, z: -15, w: 6.0, h: 5.8, col: '#a7f3d0', roof: '#166534' },
+    { side: 1, z: -5.5, w: 6.4, h: 6.8, col: '#fde68a', roof: '#9a3412' },
+    { side: 1, z: 4.5, w: 5.6, h: 5.0, col: '#ddd6fe', roof: '#4c1d95' },
+  ];
+  for (const hs of houseStyles) {
+    const hg = new THREE.Group();
+    hg.position.set(hs.side * 12.2, 0, hs.z);
+    const body = new THREE.Mesh(
+      new RoundedBoxGeometry(6.0, hs.h, hs.w, 2, 0.12),
+      new THREE.MeshStandardMaterial({ color: hs.col, roughness: 0.72 })
+    );
+    body.position.y = hs.h * 0.5; body.castShadow = true; body.receiveShadow = true;
+    const roof = new THREE.Mesh(
+      new THREE.ConeGeometry(4.6, 2.3, 4),
+      new THREE.MeshStandardMaterial({ color: hs.roof, roughness: 0.75, flatShading: true })
+    );
+    roof.position.y = hs.h + 1.15; roof.rotation.y = Math.PI / 4; roof.castShadow = true;
+    hg.add(body, roof);
+
+    const faceX = -hs.side * 3.03;
+    const rotY = hs.side > 0 ? -Math.PI / 2 : Math.PI / 2;
+    for (const wy of [2.4, hs.h - 1.5]) {
+      for (const wz of [-1.4, 1.4]) {
+        const wMat = new THREE.MeshStandardMaterial({ color: '#bfe2ff', emissive: '#ffd27a', emissiveIntensity: 0, roughness: 0.2 });
+        const win = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 1.15), wMat);
+        win.position.set(faceX, wy, wz); win.rotation.y = rotY;
+        hg.add(win);
+        scene.userData.emissiveWindows.push(wMat);
+      }
+    }
+    scene.add(hg);
+  }
+
+  const truck = createIceCreamTruck(THREE);
+  truck.position.set(-3.6, 0.06, -4.4);
+  truck.rotation.y = -Math.PI / 2 + 0.14;
+  scene.add(truck);
+
+  for (const [tx, tz, ts] of [[6.9, -11.5, 1.05], [6.9, -3.5, 1.15], [6.9, 5.0, 1.0], [-7.2, -11.8, 1.1], [-7.2, 6.2, 1.05]]) {
+    scene.add(createBlockyRobloxTree(THREE, tx, tz, ts));
+  }
+  for (const [lx, lz] of [[5.6, -7.8], [5.6, 0.8], [5.6, 8.8], [-5.6, -9.2], [-5.6, 1.2]]) {
+    createAmberStreetLamp(THREE, scene, lx, lz);
+  }
+
+  spawnAmbientWalkers(THREE, scene, 4, { x: [-8.2, -5.8], z: [-14, 8], y: 0.22 }, animHooks);
+
+  const defaultCast = [
+    { outfit: 'streetwear_hoodie', torsoColor: '#181a20', accentColor: '#ffffff', headgear: 'spiky_hair', hairColor: '#3b2412', expression: 'grin', midExpression: 'shock', action: 'wave', x: 0.2, z: 1.5, rotY: 0.05 },
+    { outfit: 'casual_stripe', torsoColor: '#1fbf6a', accentColor: '#ffffff', headgear: 'cap', hatColor: '#e8352e', isKid: true, expression: 'smile', midExpression: 'surprised', action: 'clap', x: -2.2, z: 0.8, rotY: 0.42 },
+    { outfit: 'civilian_jacket', torsoColor: '#2563eb', headgear: 'bob_hair', hairColor: '#6b3a1e', expression: 'smile', midExpression: 'laugh', action: 'talk_gesture', x: 2.5, z: 0.6, rotY: -0.45 },
+  ];
+  const chars = spawnCharacters(THREE, scene, (spec.characters && spec.characters.length > 0) ? spec.characters : defaultCast, showBadges);
+  scene.userData.frontDir = [0, 1];
+
+  return (t, dt) => {
+    const u = Math.max(0, Math.min(1, t / Math.max(1.0, dur)));
+    for (const h of animHooks) h(t, dt);
+    for (const c of chars) animateRobloxCharacter(c.rig, t, c.action, c.offset, u);
+  };
+}
+
+// =============================================================================
+// 8. TOWN PLAZA WITH ANIMATED PARTICLE FOUNTAIN & MAYOR PODIUM (CLAP TOWN!)
+// =============================================================================
+export function buildTownPlazaFountain(THREE, scene, spec, tex, backdropTex = null) {
+  const animHooks = [];
+  const dur = Number(spec.duration_sec || 8.0);
+  const showBadges = spec.show_role_badges === true;
+
+  applyLightingAndScenicBackdrop(THREE, scene, { ...spec, lighting_mood: spec.lighting_mood || 'golden_viral' }, backdropTex);
+
+  const grass = new THREE.Mesh(
+    new THREE.PlaneGeometry(110, 110),
+    new THREE.MeshStandardMaterial({ color: '#4cb047', roughness: 0.94 })
+  );
+  grass.rotation.x = -Math.PI / 2; grass.receiveShadow = true;
+  const plaza = new THREE.Mesh(
+    new THREE.CylinderGeometry(16, 16.5, 0.14, 48),
+    new THREE.MeshStandardMaterial({ map: tex.concreteTex, color: '#9ca3af', roughness: 0.86 })
+  );
+  plaza.position.y = 0.07; plaza.receiveShadow = true;
+  scene.add(grass, plaza);
+
+  const ftn = new THREE.Group();
+  ftn.position.set(0, 0.14, -4.8);
+  const stoneM = new THREE.MeshStandardMaterial({ map: tex.stoneTex, color: '#cbd5e1', roughness: 0.82 });
+  const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.4, 0.85, 32), stoneM);
+  basin.position.y = 0.42; basin.castShadow = true; basin.receiveShadow = true;
+  const waterMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.25, roughness: 0.12, metalness: 0.15 });
+  const waterPool = new THREE.Mesh(new THREE.CylinderGeometry(2.95, 2.95, 0.08, 32), waterMat);
+  waterPool.position.y = 0.82;
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 1.05, 1.85, 20), stoneM);
+  pedestal.position.y = 1.65; pedestal.castShadow = true;
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 0.85, 0.36, 24), stoneM);
+  bowl.position.y = 2.65; bowl.castShadow = true;
+  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 1.0, 16), stoneM);
+  spire.position.y = 3.25;
+  ftn.add(basin, waterPool, pedestal, bowl, spire);
+
+  const dropTex = makeCanvasTexture(THREE, 64, 64, (c) => {
+    const q = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+    q.addColorStop(0, 'rgba(255,255,255,1)');
+    q.addColorStop(0.45, 'rgba(200,235,255,0.85)');
+    q.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = q; c.fillRect(0, 0, 64, 64);
+  });
+  const jetCount = 12;
+  const perJet = 32;
+  const pGeo = new THREE.BufferGeometry();
+  const pArr = new Float32Array(jetCount * perJet * 3);
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+  const pMat = new THREE.PointsMaterial({ color: '#e0f2fe', size: 0.20, map: dropTex, transparent: true, depthWrite: false, opacity: 0.88 });
+  const fountainDrops = new THREE.Points(pGeo, pMat);
+  fountainDrops.userData.noBlock = true;
+  ftn.add(fountainDrops);
+  scene.add(ftn);
+
+  animHooks.push((t) => {
+    const arr = pGeo.attributes.position.array;
+    let idx = 0;
+    for (let j = 0; j < jetCount; j++) {
+      const a = (j / jetCount) * Math.PI * 2;
+      for (let i = 0; i < perJet; i++) {
+        const s = (i / perJet + t * 0.62 + (j % 3) * 0.08) % 1.0;
+        const r = 0.25 + s * 2.35;
+        const y = 3.72 + (0.85 - 3.72) * s + 4 * 1.45 * s * (1 - s);
+        arr[idx++] = Math.cos(a) * r;
+        arr[idx++] = y;
+        arr[idx++] = Math.sin(a) * r;
+      }
+    }
+    pGeo.attributes.position.needsUpdate = true;
+  });
+
+  const lectern = new THREE.Group();
+  lectern.position.set(0, 0.14, 2.2);
+  const lWood = new THREE.MeshStandardMaterial({ map: tex.woodTex, roughness: 0.62 });
+  const lBody = new THREE.Mesh(new RoundedBoxGeometry(1.75, 1.55, 0.85, 2, 0.06), lWood);
+  lBody.position.y = 0.78; lBody.castShadow = true;
+  const lTop = new THREE.Mesh(new RoundedBoxGeometry(2.05, 0.14, 1.1, 2, 0.04), lWood);
+  lTop.position.set(0, 1.62, 0.04); lTop.rotation.x = 0.15;
+  const sealTex = makeCanvasTexture(THREE, 128, 128, (c, w, h) => {
+    c.fillStyle = '#facc15'; c.beginPath(); c.arc(w / 2, h / 2, 56, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#a16207'; c.beginPath(); c.arc(w / 2, h / 2, 42, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#fef08a'; c.font = '900 54px Arial'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('★', w / 2, h / 2 + 4);
+  });
+  const seal = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.75), new THREE.MeshBasicMaterial({ map: sealTex, transparent: true }));
+  seal.position.set(0, 0.92, 0.44);
+  lectern.add(lBody, lTop, seal);
+  scene.add(lectern);
+
+  for (const [lx, lz] of [[-7.2, -5.2], [7.2, -5.2], [-8.4, 2.2], [8.4, 2.2]]) {
+    createAmberStreetLamp(THREE, scene, lx, lz);
+  }
+  for (const [tx, tz, ts] of [[-11.5, -9.5, 1.25], [11.5, -9.5, 1.2], [-12.2, -1.0, 1.1], [12.4, -0.5, 1.15], [0, -13.5, 1.3]]) {
+    scene.add(createBlockyRobloxTree(THREE, tx, tz, ts));
+  }
+
+  const defaultCast = [
+    { outfit: 'mayor_suit', skinColor: '#f5cd30', headgear: 'top_hat', extras: ['stache'], prop: 'gavel', expression: 'smirk', midExpression: 'shock', action: 'point_command', x: 0.0, y: 0.14, z: 1.15, rotY: 0.0 },
+    { outfit: 'casual_stripe', skinColor: '#f5cd30', headgear: 'cap', hatColor: '#e8352e', isKid: true, expression: 'smile', midExpression: 'grin', bulbAt: 2.2, action: 'clap', x: -2.9, y: 0.14, z: 0.8, rotY: 0.35 },
+    { outfit: 'streetwear_hoodie', headgear: 'spiky_hair', expression: 'sus', midExpression: 'laugh', action: 'shrug', x: 3.0, y: 0.14, z: 0.7, rotY: -0.35 },
+    { outfit: 'civilian_dress', torsoColor: '#ec4899', headgear: 'ponytail', expression: 'happy', midExpression: 'surprised', action: 'crowd_rally', x: -5.2, y: 0.14, z: -0.5, rotY: 0.55 },
+    { outfit: 'civilian_jacket', torsoColor: '#2563eb', headgear: 'short_part', expression: 'furious', midExpression: 'strain', action: 'tremble', x: 5.0, y: 0.14, z: -0.6, rotY: -0.55 },
+  ];
+  const chars = spawnCharacters(THREE, scene, (spec.characters && spec.characters.length > 0) ? spec.characters : defaultCast, showBadges);
+  scene.userData.propAnchors = [{ pos: [0, 2.3, -4.8], facing: [0, 1], size: 4.0 }];
+
+  return (t, dt) => {
+    const u = Math.max(0, Math.min(1, t / Math.max(1.0, dur)));
+    for (const h of animHooks) h(t, dt);
+    for (const c of chars) animateRobloxCharacter(c.rig, t, c.action, c.offset, u);
+  };
+}
+
+// =============================================================================
+// 9. SUNLIT SCHOOL CLASSROOM — CHALKBOARD, STUDENT DESKS & TEACHER
+// =============================================================================
+export function buildSchoolClassroom(THREE, scene, spec, tex, backdropTex = null) {
+  const animHooks = [];
+  const dur = Number(spec.duration_sec || 8.0);
+  const showBadges = spec.show_role_badges === true;
+
+  applyLightingAndScenicBackdrop(THREE, scene, { ...spec, lighting_mood: spec.lighting_mood || 'indoor_bright' }, backdropTex);
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 20),
+    new THREE.MeshStandardMaterial({ map: tex.woodTex, roughness: 0.72 })
+  );
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+  scene.add(floor);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#f2e8cf', roughness: 0.88 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: '#3b82f6', roughness: 0.78 });
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 6.8, 0.35), wallMat);
+  backWall.position.set(0, 3.4, -4.6); backWall.receiveShadow = true; backWall.userData.occluder = true;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(16, 1.4, 0.38), trimMat);
+  trim.position.set(0, 0.7, -4.58); trim.userData.occluder = true;
+  scene.add(backWall, trim);
+
+  const boardHeadline = String(spec.tv_headline || spec.callout || 'POP QUIZ TODAY!').toUpperCase().slice(0, 26);
+  const boardTex = makeCanvasTexture(THREE, 512, 256, (c, w, h) => {
+    c.fillStyle = '#1f4d36'; c.fillRect(0, 0, w, h);
+    c.strokeStyle = '#925d30'; c.lineWidth = 22; c.strokeRect(0, 0, w, h);
+    c.fillStyle = '#f8fafc'; c.font = '800 44px Inter, Arial, sans-serif';
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(boardHeadline, w / 2, h * 0.42, w - 70);
+    c.fillStyle = '#fde047'; c.font = '700 28px Inter, Arial, sans-serif';
+    c.fillText('RULE #1: NO TALKING', w / 2, h * 0.70, w - 80);
+  });
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 3.1), new THREE.MeshBasicMaterial({ map: boardTex }));
+  board.position.set(0, 3.55, -4.38);
+  scene.add(board);
+  scene.userData.propAnchors = [{ pos: [0, 3.55, -4.3], facing: [0, 1], size: 3.4 }];
+
+  const deskWood = new THREE.MeshStandardMaterial({ map: tex.woodTex, roughness: 0.65 });
+  const metalM = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.55, roughness: 0.38 });
+  for (const rz of [0.8, 3.4]) {
+    for (const cx of [-3.4, 0.0, 3.4]) {
+      const top = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.12, 1.15, 2, 0.04), deskWood);
+      top.position.set(cx, 0.96, rz); top.castShadow = true; top.receiveShadow = true;
+      const legL = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.94, 0.10), metalM);
+      legL.position.set(cx - 0.85, 0.47, rz);
+      const legR = legL.clone(); legR.position.x = cx + 0.85;
+      scene.add(top, legL, legR);
+    }
+  }
+
+  const defaultCast = [
+    { outfit: 'news_anchor_suit', torsoColor: '#f8fafc', headgear: 'glasses', extras: ['glasses'], prop: 'pointer', expression: 'serious', midExpression: 'shock', action: 'point_explain', x: -2.2, z: -2.4, rotY: 0.25 },
+    { outfit: 'casual_stripe', skinColor: '#f5cd30', headgear: 'cap', hatColor: '#e8352e', isKid: true, expression: 'smirk', midExpression: 'grin', bulbAt: 2.0, action: 'sit_desk_read', x: 0.0, z: 1.55, rotY: Math.PI },
+    { outfit: 'streetwear_hoodie', headgear: 'spiky_hair', isKid: true, expression: 'nervous', midExpression: 'shock', action: 'sit_desk_read', x: -3.4, z: 1.55, rotY: Math.PI },
+    { outfit: 'civilian_dress', torsoColor: '#ec4899', headgear: 'ponytail', isKid: true, expression: 'surprised', midExpression: 'laugh', action: 'sit_desk_read', x: 3.4, z: 1.55, rotY: Math.PI },
+  ];
+  const chars = spawnCharacters(THREE, scene, (spec.characters && spec.characters.length > 0) ? spec.characters : defaultCast, showBadges);
+
+  return (t, dt) => {
+    const u = Math.max(0, Math.min(1, t / Math.max(1.0, dur)));
+    for (const h of animHooks) h(t, dt);
+    for (const c of chars) animateRobloxCharacter(c.rig, t, c.action, c.offset, u);
+  };
+}
+
+// =============================================================================
+// 10. MODERN BEDROOM / CREATOR STUDIO OFFICE — GLOWING MONITORS & SKYLINE
+// =============================================================================
+export function buildEverydayBedroomOffice(THREE, scene, spec, tex, backdropTex = null) {
+  const animHooks = [];
+  const dur = Number(spec.duration_sec || 8.0);
+  const showBadges = spec.show_role_badges === true;
+
+  applyLightingAndScenicBackdrop(THREE, scene, { ...spec, lighting_mood: spec.lighting_mood || 'indoor_bright' }, backdropTex);
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 20),
+    new THREE.MeshStandardMaterial({ map: tex.woodTex, roughness: 0.72 })
+  );
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+  scene.add(floor);
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#dbeafe', roughness: 0.88 });
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 6.8, 0.35), wallMat);
+  backWall.position.set(0, 3.4, -4.4); backWall.receiveShadow = true; backWall.userData.occluder = true;
+  scene.add(backWall);
+
+  const winMat = backdropTex
+    ? new THREE.MeshBasicMaterial({ map: backdropTex })
+    : new THREE.MeshStandardMaterial({ color: '#60a5fa', emissive: '#93c5fd', emissiveIntensity: 0.55 });
+  const win = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.8), winMat);
+  win.position.set(-3.2, 3.8, -4.18);
+  scene.add(win);
+
+  const desk = new THREE.Mesh(
+    new RoundedBoxGeometry(4.2, 1.35, 1.65, 2, 0.06),
+    new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
+  );
+  desk.position.set(1.6, 0.68, -2.1); desk.castShadow = true; desk.receiveShadow = true;
+  const monTex = makeCanvasTexture(THREE, 256, 160, (c, w, h) => {
+    c.fillStyle = '#0f172a'; c.fillRect(0, 0, w, h);
+    c.fillStyle = '#00d4aa'; c.fillRect(16, 18, w - 32, 24);
+    c.fillStyle = '#38bdf8'; c.fillRect(16, 56, w * 0.55, 80);
+    c.fillStyle = '#f59e0b'; c.fillRect(w * 0.66, 56, w * 0.28, 36);
+    c.fillStyle = '#f43f5e'; c.fillRect(w * 0.66, 100, w * 0.28, 36);
+  });
+  const mon = new THREE.Mesh(new RoundedBoxGeometry(2.1, 1.25, 0.12, 2, 0.03), new THREE.MeshStandardMaterial({ color: '#090d16', roughness: 0.35 }));
+  mon.position.set(1.6, 2.08, -2.55);
+  const monScr = new THREE.Mesh(new THREE.PlaneGeometry(1.94, 1.08), new THREE.MeshBasicMaterial({ map: monTex }));
+  monScr.position.set(1.6, 2.08, -2.47);
+  const monGlow = new THREE.PointLight('#38bdf8', 4.0, 12);
+  monGlow.position.set(1.6, 2.1, -1.6);
+  scene.add(desk, mon, monScr, monGlow);
+  scene.userData.propAnchors = [{ pos: [1.6, 2.08, -2.4], facing: [0, 1], size: 2.2 }];
+
+  const bedFrame = new THREE.Mesh(new RoundedBoxGeometry(3.1, 0.85, 4.4, 2, 0.10), new THREE.MeshStandardMaterial({ color: '#784523', roughness: 0.72 }));
+  bedFrame.position.set(-4.6, 0.42, -1.2); bedFrame.castShadow = true;
+  const blanket = new THREE.Mesh(new RoundedBoxGeometry(3.0, 0.36, 3.0, 2, 0.10), new THREE.MeshStandardMaterial({ color: '#2563eb', roughness: 0.88 }));
+  blanket.position.set(-4.6, 0.98, -0.5);
+  const pillow = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.34, 0.95, 2, 0.14), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 }));
+  pillow.position.set(-4.6, 1.02, -2.6);
+  scene.add(bedFrame, blanket, pillow);
+
+  const defaultCast = [
+    { outfit: 'streetwear_hoodie', headgear: 'spiky_hair', expression: 'determined', midExpression: 'shock', bulbAt: 2.6, action: 'type', x: 1.6, z: -0.85, rotY: Math.PI },
+    { outfit: 'casual_stripe', headgear: 'beanie', hatColor: '#8b5cf6', prop: 'phone', expression: 'smirk', midExpression: 'laugh', action: 'talk_gesture', x: -1.4, z: 0.6, rotY: 0.55 },
+  ];
+  const chars = spawnCharacters(THREE, scene, (spec.characters && spec.characters.length > 0) ? spec.characters : defaultCast, showBadges);
+
+  return (t, dt) => {
+    const u = Math.max(0, Math.min(1, t / Math.max(1.0, dur)));
+    for (const h of animHooks) h(t, dt);
+    for (const c of chars) animateRobloxCharacter(c.rig, t, c.action, c.offset, u);
+  };
+}
+
 // =============================================================================
 // DEFAULT 3-SHOT HARD-CUT CINEMATOGRAPHY PLANS (ZERO STATIC CENTER ORBITS!)
 // =============================================================================
@@ -841,6 +1320,20 @@ export function getDefaultMultiShots(variant, isPortrait = false) {
       { startU: 0.0, endU: 0.36, fromPos: [-4.6 * zMul, 2.9, 8.2 * zMul], toPos: [-3.2 * zMul, 2.6, 6.4 * zMul], fromTarget: [0.4, 2.2, -1.2], toTarget: [0.8, 2.4, -1.8], fov: fDef, shake: 0.025 },
       { startU: 0.36, endU: 0.70, fromPos: [0.2, 2.2, 5.0 * zMul], toPos: [0.8, 2.15, 4.1 * zMul], fromTarget: [-1.0, 1.85, 1.1], toTarget: [-0.4, 1.85, 1.1], fov: fDef - 3, shake: 0.03 },
       { startU: 0.70, endU: 1.01, fromPos: [5.4 * zMul, 3.8, 7.2 * zMul], toPos: [3.8 * zMul, 3.3, 5.6 * zMul], fromTarget: [0.6, 2.5, -1.6], toTarget: [0.6, 2.6, -1.6], fov: fDef, shake: 0.02 },
+    ];
+  }
+  if (variant === 'suburban_town_street' || variant === 'town_plaza_fountain') {
+    return [
+      { startU: 0.0, endU: 0.36, fromPos: [0.5, 2.75, 8.2 * zMul], toPos: [0.1, 2.45, 5.8 * zMul], fromTarget: [0.0, 1.9, 0.4], toTarget: [0.0, 1.9, 0.4], fov: fDef },
+      { startU: 0.36, endU: 0.70, fromPos: [-2.6 * zMul, 2.25, 4.6 * zMul], toPos: [-1.8 * zMul, 2.15, 3.6 * zMul], fromTarget: [0.0, 2.0, 1.1], toTarget: [0.0, 2.0, 1.1], fov: fDef - 3 },
+      { startU: 0.70, endU: 1.01, fromPos: [4.2 * zMul, 3.4, 7.6 * zMul], toPos: [2.8 * zMul, 2.95, 6.0 * zMul], fromTarget: [-0.4, 2.0, -1.0], toTarget: [-0.4, 2.0, -1.0], fov: fDef },
+    ];
+  }
+  if (variant === 'school_classroom' || variant === 'everyday_bedroom_office') {
+    return [
+      { startU: 0.0, endU: 0.36, fromPos: [-1.8 * zMul, 2.8, 6.2 * zMul], toPos: [-1.0 * zMul, 2.6, 4.8 * zMul], fromTarget: [0.0, 2.0, -1.6], toTarget: [0.0, 2.0, -1.6], fov: fDef },
+      { startU: 0.36, endU: 0.70, fromPos: [1.6 * zMul, 2.3, 4.2 * zMul], toPos: [1.0 * zMul, 2.2, 3.4 * zMul], fromTarget: [0.0, 1.85, 0.5], toTarget: [0.0, 1.85, 0.5], fov: fDef - 3 },
+      { startU: 0.70, endU: 1.01, fromPos: [3.8 * zMul, 3.0, 5.8 * zMul], toPos: [2.6 * zMul, 2.7, 4.8 * zMul], fromTarget: [0.0, 2.0, -0.8], toTarget: [0.0, 2.0, -0.8], fov: fDef },
     ];
   }
   // Clean 3-shot documentary framing for briefing room, street, jungle, temple

@@ -45,8 +45,14 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     "roblox_history_3d": {
         "label": "🧱 Roblox 3D Narrative Documentary (Multi-Shot Acting, TV/Crowd/Desk/Tunnels/War)",
         "short_name": "Roblox 3D Narrative",
-        "description": "True narrative 3D acting with 3-shot hard cuts: living-room TV broadcasts in despair, 11-person protest crowds, Oval Office letters, 3D underground tunnel cutaways, bombing trenches, Huey evacuations & clean film framing (no forced scene labels).",
+        "description": "Beveled Roblox 3D narrative acting with curved expressive faces, golden-hour crisp shadows & viral ~1.1s fast cuts: living-room TV broadcasts, protest crowds, Oval Office letters, 3D underground tunnel cutaways, bombing trenches & Huey evacuations.",
         "default_palette": ["#b45309", "#991b1b", "#1e3a8a", "#fbbf24"],
+    },
+    "roblox_viral_story_3d": {
+        "label": "🏘️ Roblox 3D Viral Town Story ('In This Town' · Plaza/Street/Classroom/Office)",
+        "short_name": "Roblox 3D Viral Story",
+        "description": "Vibrant viral Roblox Shorts style: beveled toy rigs, chunky 3D sneakers, spiky hair, 28 expressive faces, low-sun golden shadows, animated particle fountain plaza, suburban ice-cream-truck street, classroom, comic impact bursts & slamming stamps.",
+        "default_palette": ["#1fbf6a", "#2b7bf0", "#ffdc1f", "#e8352e"],
     },
     "topperslab_edu_3d": {
         "label": "🔬 ToppersLab 3D Science & Education Lab (Optics, Atoms & Math)",
@@ -75,7 +81,19 @@ _BESPOKE_STAGED_VARIANTS = {
     "oval_office_desk_letter",
     "underground_tunnel_cutaway",
     "battlefield_trench_bombing",
+    "suburban_town_street",
+    "town_plaza_fountain",
+    "school_classroom",
+    "everyday_bedroom_office",
 }
+_VIRAL_STORY_VARIANTS = (
+    "suburban_town_street",
+    "town_plaza_fountain",
+    "school_classroom",
+    "everyday_bedroom_office",
+    "tv_broadcast_living_room",
+    "street_crowd_despair_protest",
+)
 _HISTORY_VARIANTS = (
     "tv_broadcast_living_room",
     "tv_news_studio",
@@ -91,9 +109,16 @@ _HISTORY_VARIANTS = (
     "battlefield_fortress",
     "ancient_temple",
     "throne_palace",
+    "suburban_town_street",
+    "town_plaza_fountain",
+    "school_classroom",
+    "everyday_bedroom_office",
 )
 _EDU_VARIANTS = ("optics_mirror_lens", "atom_quantum", "dna_biology", "mechanics_forces", "math_graph_3d")
-_LIGHTING_MOODS = ("daylight_clear", "tropical_overcast", "golden_sunset", "indoor_bright", "tense_night")
+_LIGHTING_MOODS = ("golden_viral", "daylight_clear", "tropical_overcast", "golden_sunset", "indoor_bright", "tense_night")
+_LOOK_PRESETS = ("golden_viral", "vibrant_toy", "cinematic_doc")
+_FX_MODES = ("auto", "comic_pop", "clean_cinema")
+_SELF_CONTAINED_3D_WORLDS = {"tv_news_studio", "suburban_town_street", "town_plaza_fountain", "school_classroom"}
 _CAMERA_SHOTS = ("slow_orbit", "dolly_in", "low_angle_push", "crane_reveal", "pan_tracking", "isometric_float")
 
 
@@ -353,6 +378,44 @@ def _heuristic_scene_blueprint(
             "camera_shot": "isometric_float" if idx % 2 == 1 else camera_shot,
         }
 
+    if style_id == "roblox_viral_story_3d":
+        if any(k in scene_blob for k in ("school", "class", "teacher", "quiz", "test", "homework", "student", "chalkboard")):
+            set_variant = "school_classroom"
+        elif any(k in scene_blob for k in ("mayor", "plaza", "fountain", "podium", "speech", "law", "rule", "banned", "town square")):
+            set_variant = "town_plaza_fountain"
+        elif any(k in scene_blob for k in ("bedroom", "room", "computer", "office", "sleep", "alarm", "morning", "desk", "laptop", "game")):
+            set_variant = "everyday_bedroom_office"
+        elif any(k in scene_blob for k in ("tv", "television", "living room", "sofa", "news")):
+            set_variant = "tv_broadcast_living_room"
+        elif any(k in scene_blob for k in ("street", "town", "ice cream", "neighborhood", "sidewalk", "walk", "house", "road")):
+            set_variant = "suburban_town_street"
+        else:
+            set_variant = _VIRAL_STORY_VARIANTS[(idx - 1) % len(_VIRAL_STORY_VARIANTS)]
+            if set_variant == prev_variant:
+                set_variant = _VIRAL_STORY_VARIANTS[idx % len(_VIRAL_STORY_VARIANTS)]
+
+        lighting_mood = "indoor_bright" if set_variant in ("school_classroom", "everyday_bedroom_office", "tv_broadcast_living_room") else (
+            "tense_night" if any(k in scene_blob for k in ("midnight", "night", "dark", "stars")) else "golden_viral"
+        )
+        diegetic = _extract_diegetic_props(scene, scene_blob)
+        return {
+            "style_id": "roblox_viral_story_3d",
+            "set_variant": set_variant,
+            "lighting_mood": lighting_mood,
+            "look_preset": "golden_viral",
+            "fx_mode": "auto",
+            "weather": "clear",
+            "flags": [],
+            "palette": THREEJS_STYLE_PRESETS["roblox_viral_story_3d"]["default_palette"],
+            "callout": callout,
+            "show_callout": bool(show_callout),
+            "show_role_badges": bool(show_role_badges),
+            "chapter_label": scene.chapter_label or "VIRAL STORY 3D",
+            "camera_shot": camera_shot,
+            "characters": [],
+            **diegetic,
+        }
+
     # roblox_history_3d — Narrative-First Staging matching the ACTUAL narration events!
     if any(k in scene_blob for k in ("tv", "television", "broadcast", "living room", "watching news", "families watched", "american homes", "evening news", "on screen", "watched in horror", "watched in shock", "lost the war")):
         set_variant = "tv_broadcast_living_room"
@@ -410,6 +473,8 @@ def _heuristic_scene_blueprint(
         "style_id": "roblox_history_3d",
         "set_variant": set_variant,
         "lighting_mood": lighting_mood,
+        "look_preset": "golden_viral",
+        "fx_mode": "auto",
         "weather": weather,
         "flags": flags,
         "palette": THREEJS_STYLE_PRESETS["roblox_history_3d"]["default_palette"],
@@ -514,7 +579,10 @@ def plan_threejs_scene_blueprint(
 
     try:
         client = get_genai_client(cfg.gemini_api_key, location="global")
-        allowed_sets = _EDU_VARIANTS if style_id == "topperslab_edu_3d" else _HISTORY_VARIANTS
+        allowed_sets = (
+            _EDU_VARIANTS if style_id == "topperslab_edu_3d"
+            else (_VIRAL_STORY_VARIANTS if style_id == "roblox_viral_story_3d" else _HISTORY_VARIANTS)
+        )
         prompt = (
             f"You are an Award-Winning Roblox 3D Documentary Director (Zack D. Films / Fern style).\n"
             f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
@@ -611,6 +679,55 @@ def plan_threejs_scene_blueprint(
     return bp
 
 
+def render_threejs_preview_sheet(
+    spec: Dict[str, Any],
+    out_jpg: Path,
+    *,
+    width: int = 960,
+    height: int = 540,
+    fps: int = 24,
+    duration_sec: float = 8.0,
+    timeout_sec: int = 60,
+) -> Path:
+    """Fast (<1.5s) pre-render multi-shot proof contact sheet with red cut bars & timestamps."""
+    rt = probe_threejs_runtime()
+    if not rt["ready"]:
+        raise RuntimeError(f"Three.js 3D runtime incomplete. Missing: {', '.join(rt['missing'])}")
+
+    out_jpg = Path(out_jpg)
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(spec)
+    payload["width"] = int(width)
+    payload["height"] = int(height)
+    payload["fps"] = int(fps)
+    payload["duration_sec"] = max(1.0, float(duration_sec))
+
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+        json.dump(payload, tf, ensure_ascii=False)
+        spec_file = Path(tf.name)
+
+    try:
+        cmd = [
+            rt["node_exe"],
+            str(RENDER_SCRIPT_PATH),
+            "--spec", str(spec_file),
+            "--preview-sheet", str(out_jpg),
+            "--width", str(int(width)),
+            "--height", str(int(height)),
+            "--fps", str(int(fps)),
+            "--duration", f"{payload['duration_sec']:.2f}",
+        ]
+        env = dict(os.environ)
+        env["PLAYWRIGHT_CHROME_PATH"] = rt["chrome_exe"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, env=env)
+        if res.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size < 2048:
+            err_tail = (res.stderr or res.stdout or "Unknown preview sheet error")[-600:]
+            raise RuntimeError(f"Three.js preview sheet failed (exit {res.returncode}): {err_tail}")
+        return out_jpg
+    finally:
+        spec_file.unlink(missing_ok=True)
+
+
 def render_threejs_scene_clip(
     spec: Dict[str, Any],
     out_mp4: Path,
@@ -689,6 +806,8 @@ def run_threejs_batch_pipeline(
     show_callout: bool = False,
     show_role_badges: bool = False,
     cut_pacing: str = "viral",
+    look_preset: str = "golden_viral",
+    fx_mode: str = "auto",
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     config: Optional[OmniStudioConfig] = None,
@@ -778,7 +897,9 @@ def run_threejs_batch_pipeline(
             last_variant = str(spec.get("set_variant") or "")
             spec["scene_index"] = s_idx
             spec["cut_pacing"] = "documentary" if str(cut_pacing).lower().startswith("doc") else "viral"
-            if use_nanobanana_backdrops and last_variant != "tv_news_studio":
+            spec["look_preset"] = look_preset if look_preset in _LOOK_PRESETS else "golden_viral"
+            spec["fx_mode"] = fx_mode if fx_mode in _FX_MODES else "auto"
+            if use_nanobanana_backdrops and last_variant not in _SELF_CONTAINED_3D_WORLDS:
                 bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
                 gen_bd = generate_threejs_scenic_backdrop(
                     sc,
