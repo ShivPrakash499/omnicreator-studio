@@ -983,7 +983,7 @@ def list_recent_channel_videos(
             return []
         vd_r = requests.get(
             "https://www.googleapis.com/youtube/v3/videos",
-            params={"part": "snippet,contentDetails,status", "id": ",".join(vids)},
+            params={"part": "snippet,contentDetails,status,statistics", "id": ",".join(vids)},
             headers=hdrs,
             timeout=15.0,
         )
@@ -995,18 +995,34 @@ def list_recent_channel_videos(
             snip = item.get("snippet") or {}
             cdet = item.get("contentDetails") or {}
             stat = item.get("status") or {}
+            vstats = item.get("statistics") or {}
+            thumbs = snip.get("thumbnails") or {}
+            thumb_url = (
+                (thumbs.get("high") or {}).get("url")
+                or (thumbs.get("medium") or {}).get("url")
+                or (thumbs.get("default") or {}).get("url")
+                or ""
+            )
             dur_s = _parse_iso8601_duration_sec(str(cdet.get("duration") or ""))
             title = str(snip.get("title") or "Untitled")
             is_sh = (dur_s > 0 and dur_s <= 62) or ("#shorts" in title.lower())
             if vid:
                 _SHORT_DETECT_CACHE[vid] = is_sh
+            views_n = int(vstats.get("viewCount") or 0)
+            likes_n = int(vstats.get("likeCount") or 0)
+            comments_n = int(vstats.get("commentCount") or 0)
             results.append(
                 {
                     "video_id": vid,
                     "title": title,
+                    "published_at": str(snip.get("publishedAt") or ""),
+                    "thumbnail_url": thumb_url,
                     "duration_sec": dur_s,
                     "is_short": is_sh,
                     "privacy": str(stat.get("privacyStatus") or ""),
+                    "views": views_n,
+                    "likes": likes_n,
+                    "comments": comments_n,
                     "watch_url": f"https://www.youtube.com/shorts/{vid}" if is_sh else f"https://www.youtube.com/watch?v={vid}",
                     "studio_url": f"https://studio.youtube.com/video/{vid}/edit",
                 }
@@ -1677,3 +1693,327 @@ def update_youtube_channel_branding(
         return True, f"Updated {summary_str} live on YouTube!"
     except Exception as exc:
         return False, f"YouTube branding update failed: {exc}"
+
+
+def _format_duration_label(duration_sec: int) -> str:
+    sec = max(0, int(duration_sec or 0))
+    hrs, rem = divmod(sec, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
+
+
+def _safe_int(val: Any) -> int:
+    try:
+        return int(val or 0)
+    except Exception:
+        return 0
+
+
+def fetch_youtube_channel_dashboard(
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+    *,
+    channel_id: Optional[str] = None,
+    max_videos: int = 50,
+) -> Dict[str, Any]:
+    """
+    Fetches live YouTube channel statistics AND the channel's uploaded videos
+    (Longs + Shorts, including Public / Unlisted / Private / Scheduled) with
+    per-video views, likes, comments, duration, thumbnails, and engagement stats
+    using the already-connected OAuth token (`youtube.readonly` / `youtube`).
+    """
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    creds, _ = get_valid_youtube_credentials(cfg, database, channel_id=channel_id)
+    if creds is None:
+        return {
+            "ok": False,
+            "error": "YouTube channel token is missing or expired. Reconnect this channel to view live statistics.",
+            "channel": {},
+            "summary": {},
+            "videos": [],
+        }
+
+    hdrs = {"Authorization": f"Bearer {creds.token}"}
+    try:
+        ch_r = requests.get(
+            "https://www.googleapis.com/youtube/v3/channels",
+            params={"part": "snippet,statistics,contentDetails,brandingSettings", "mine": "true"},
+            headers=hdrs,
+            timeout=15.0,
+        )
+        if ch_r.status_code != 200:
+            return {
+                "ok": False,
+                "error": f"YouTube channels API returned HTTP {ch_r.status_code}.",
+                "channel": {},
+                "summary": {},
+                "videos": [],
+            }
+        ch_items = (ch_r.json() or {}).get("items") or []
+        if not ch_items:
+            return {
+                "ok": False,
+                "error": "No YouTube channel found for this OAuth token.",
+                "channel": {},
+                "summary": {},
+                "videos": [],
+            }
+
+        ch_raw = ch_items[0]
+        resolved_cid = str(ch_raw.get("id") or channel_id or "")
+        snip = ch_raw.get("snippet") or {}
+        stats = ch_raw.get("statistics") or {}
+        cdet = ch_raw.get("contentDetails") or {}
+        branding = ch_raw.get("brandingSettings") or {}
+        ch_thumbs = snip.get("thumbnails") or {}
+        avatar_url = (
+            (ch_thumbs.get("high") or {}).get("url")
+            or (ch_thumbs.get("medium") or {}).get("url")
+            or (ch_thumbs.get("default") or {}).get("url")
+            or ""
+        )
+        custom_url = str(snip.get("customUrl") or "")
+        channel_url = (
+            f"https://www.youtube.com/{custom_url}"
+            if custom_url.startswith("@")
+            else (f"https://www.youtube.com/channel/{resolved_cid}" if resolved_cid else "")
+        )
+        studio_channel_url = f"https://studio.youtube.com/channel/{resolved_cid}" if resolved_cid else "https://studio.youtube.com"
+
+        sub_count = _safe_int(stats.get("subscriberCount"))
+        total_views = _safe_int(stats.get("viewCount"))
+        total_videos = _safe_int(stats.get("videoCount"))
+        hidden_subs = bool(stats.get("hiddenSubscriberCount"))
+        uploads_pl = str((cdet.get("relatedPlaylists") or {}).get("uploads") or "")
+
+        channel_info: Dict[str, Any] = {
+            "channel_id": resolved_cid,
+            "title": str(snip.get("title") or "Connected Channel"),
+            "custom_url": custom_url,
+            "description": str(snip.get("description") or ""),
+            "country": str(snip.get("country") or (branding.get("channel") or {}).get("country") or ""),
+            "published_at": str(snip.get("publishedAt") or ""),
+            "avatar_url": avatar_url,
+            "banner_url": str((branding.get("image") or {}).get("bannerExternalUrl") or ""),
+            "subscriber_count": sub_count,
+            "hidden_subscriber_count": hidden_subs,
+            "view_count": total_views,
+            "video_count": total_videos,
+            "channel_url": channel_url,
+            "studio_url": studio_channel_url,
+        }
+
+        # Collect video IDs from the channel's uploads playlist (paginated cleanly up to max_videos)
+        target_max = max(1, min(100, int(max_videos or 50)))
+        video_ids: List[str] = []
+        next_token: Optional[str] = None
+        if uploads_pl:
+            while len(video_ids) < target_max:
+                batch_n = min(50, target_max - len(video_ids))
+                pl_params: Dict[str, Any] = {
+                    "part": "contentDetails",
+                    "playlistId": uploads_pl,
+                    "maxResults": batch_n,
+                }
+                if next_token:
+                    pl_params["pageToken"] = next_token
+                pl_r = requests.get(
+                    "https://www.googleapis.com/youtube/v3/playlistItems",
+                    params=pl_params,
+                    headers=hdrs,
+                    timeout=15.0,
+                )
+                if pl_r.status_code != 200:
+                    break
+                pl_json = pl_r.json() or {}
+                for it in pl_json.get("items") or []:
+                    vid = str((it.get("contentDetails") or {}).get("videoId") or "").strip()
+                    if vid and vid not in video_ids:
+                        video_ids.append(vid)
+                next_token = pl_json.get("nextPageToken")
+                if not next_token:
+                    break
+
+        # Fetch rich per-video snippets, durations, privacy status & live statistics in chunks of 50
+        videos: List[Dict[str, Any]] = []
+        for start_i in range(0, len(video_ids), 50):
+            chunk_ids = video_ids[start_i : start_i + 50]
+            vd_r = requests.get(
+                "https://www.googleapis.com/youtube/v3/videos",
+                params={"part": "snippet,contentDetails,status,statistics", "id": ",".join(chunk_ids)},
+                headers=hdrs,
+                timeout=15.0,
+            )
+            if vd_r.status_code != 200:
+                continue
+            for item in (vd_r.json() or {}).get("items") or []:
+                vid = str(item.get("id") or "")
+                v_snip = item.get("snippet") or {}
+                v_cdet = item.get("contentDetails") or {}
+                v_stat = item.get("status") or {}
+                v_metrics = item.get("statistics") or {}
+                v_thumbs = v_snip.get("thumbnails") or {}
+                thumb_url = (
+                    (v_thumbs.get("high") or {}).get("url")
+                    or (v_thumbs.get("medium") or {}).get("url")
+                    or (v_thumbs.get("default") or {}).get("url")
+                    or ""
+                )
+                dur_s = _parse_iso8601_duration_sec(str(v_cdet.get("duration") or ""))
+                title = str(v_snip.get("title") or "Untitled")
+                is_sh = (dur_s > 0 and dur_s <= 62) or ("#shorts" in title.lower())
+                if vid:
+                    _SHORT_DETECT_CACHE[vid] = is_sh
+                views_n = _safe_int(v_metrics.get("viewCount"))
+                likes_n = _safe_int(v_metrics.get("likeCount"))
+                comments_n = _safe_int(v_metrics.get("commentCount"))
+                eng_pct = round(((likes_n + comments_n) / views_n) * 100.0, 2) if views_n > 0 else 0.0
+                privacy = str(v_stat.get("privacyStatus") or "unknown").lower()
+                publish_at = str(v_stat.get("publishAt") or "")
+                videos.append(
+                    {
+                        "video_id": vid,
+                        "title": title,
+                        "description": str(v_snip.get("description") or ""),
+                        "published_at": str(v_snip.get("publishedAt") or ""),
+                        "publish_at": publish_at,
+                        "thumbnail_url": thumb_url,
+                        "duration_sec": dur_s,
+                        "duration_label": _format_duration_label(dur_s),
+                        "is_short": is_sh,
+                        "format": "Short" if is_sh else "Long",
+                        "privacy": privacy,
+                        "views": views_n,
+                        "likes": likes_n,
+                        "comments": comments_n,
+                        "engagement_pct": eng_pct,
+                        "watch_url": f"https://www.youtube.com/shorts/{vid}" if is_sh else f"https://www.youtube.com/watch?v={vid}",
+                        "studio_url": f"https://studio.youtube.com/video/{vid}/edit",
+                    }
+                )
+
+        # Rollup metrics across fetched uploads
+        shorts_count = sum(1 for v in videos if v["is_short"])
+        long_count = len(videos) - shorts_count
+        public_count = sum(1 for v in videos if v["privacy"] == "public")
+        private_unlisted_count = len(videos) - public_count
+        recent_views_sum = sum(v["views"] for v in videos)
+        recent_likes_sum = sum(v["likes"] for v in videos)
+        recent_comments_sum = sum(v["comments"] for v in videos)
+        avg_views = (
+            int(round(total_views / total_videos))
+            if total_videos > 0
+            else (int(round(recent_views_sum / len(videos))) if videos else 0)
+        )
+        avg_eng = round(((recent_likes_sum + recent_comments_sum) / recent_views_sum) * 100.0, 2) if recent_views_sum > 0 else 0.0
+        top_video = max(videos, key=lambda x: x["views"]) if videos else None
+
+        return {
+            "ok": True,
+            "error": "",
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "channel": channel_info,
+            "summary": {
+                "fetched_videos_count": len(videos),
+                "long_count": long_count,
+                "shorts_count": shorts_count,
+                "public_count": public_count,
+                "private_or_unlisted_count": private_unlisted_count,
+                "recent_views_sum": recent_views_sum,
+                "recent_likes_sum": recent_likes_sum,
+                "recent_comments_sum": recent_comments_sum,
+                "avg_views_per_video": avg_views,
+                "avg_engagement_pct": avg_eng,
+                "top_video": top_video,
+            },
+            "videos": videos,
+        }
+    except Exception as exc:
+        logger.warning("Channel dashboard fetch failed for %s: %s", channel_id, exc)
+        return {
+            "ok": False,
+            "error": f"Could not load channel statistics: {exc}",
+            "channel": {},
+            "summary": {},
+            "videos": [],
+        }
+
+
+def fetch_all_channels_overview(
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Fetches lightweight side-by-side live statistics (Subscribers, Total Views, Total Videos)
+    across all connected YouTube channels for the multi-channel comparison view.
+    """
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    channels = list_connected_youtube_channels(cfg, database)
+    rows: List[Dict[str, Any]] = []
+    for ch in channels:
+        cid = str(ch.get("channel_id") or "")
+        title = str(ch.get("channel_title") or "Connected Channel")
+        custom_url = str(ch.get("custom_url") or "")
+        creds, _ = get_valid_youtube_credentials(cfg, database, channel_id=cid)
+        if creds is None:
+            rows.append(
+                {
+                    "channel_id": cid,
+                    "title": title,
+                    "custom_url": custom_url,
+                    "subscribers": 0,
+                    "views": 0,
+                    "videos": 0,
+                    "avg_views": 0,
+                    "auth_ok": False,
+                }
+            )
+            continue
+        try:
+            resp = requests.get(
+                "https://www.googleapis.com/youtube/v3/channels",
+                params={"part": "snippet,statistics", "mine": "true"},
+                headers={"Authorization": f"Bearer {creds.token}"},
+                timeout=10.0,
+            )
+            if resp.status_code == 200:
+                items = (resp.json() or {}).get("items") or []
+                if items:
+                    it = items[0]
+                    st_d = it.get("statistics") or {}
+                    sn_d = it.get("snippet") or {}
+                    subs = _safe_int(st_d.get("subscriberCount"))
+                    vws = _safe_int(st_d.get("viewCount"))
+                    vids = _safe_int(st_d.get("videoCount"))
+                    rows.append(
+                        {
+                            "channel_id": str(it.get("id") or cid),
+                            "title": str(sn_d.get("title") or title),
+                            "custom_url": str(sn_d.get("customUrl") or custom_url),
+                            "subscribers": subs,
+                            "views": vws,
+                            "videos": vids,
+                            "avg_views": int(round(vws / vids)) if vids > 0 else 0,
+                            "auth_ok": True,
+                        }
+                    )
+                    continue
+        except Exception as exc:
+            logger.debug("Overview fetch skipped for %s: %s", cid, exc)
+        rows.append(
+            {
+                "channel_id": cid,
+                "title": title,
+                "custom_url": custom_url,
+                "subscribers": 0,
+                "views": 0,
+                "videos": 0,
+                "avg_views": 0,
+                "auth_ok": True,
+            }
+        )
+    return rows

@@ -371,6 +371,145 @@ class AppUISmokeTests(unittest.TestCase):
             saved_proj = self.tmp_db.get_project("proj_lang_switch")
             self.assertEqual(saved_proj["language_tone"], "English (Global Dynamic)")
 
+    def test_step0_channel_stats_and_videos_dashboard_ui(self) -> None:
+        from types import SimpleNamespace
+        from backend.agent4_youtube_publisher import (
+            fetch_all_channels_overview,
+            fetch_youtube_channel_dashboard,
+        )
+
+        # 1. Verify backend YouTube Data API v3 dashboard parser + overview aggregator
+        class _FakeResp:
+            def __init__(self, payload: dict, status_code: int = 200) -> None:
+                self._payload = payload
+                self.status_code = status_code
+
+            def json(self) -> dict:
+                return self._payload
+
+        def _fake_requests_get(url: str, params=None, headers=None, timeout=10.0):
+            if url.endswith("/channels"):
+                return _FakeResp(
+                    {
+                        "items": [
+                            {
+                                "id": "UC_HIST_DEMO",
+                                "snippet": {
+                                    "title": "historic",
+                                    "customUrl": "@historic-epic",
+                                    "country": "US",
+                                    "publishedAt": "2026-01-10T10:00:00Z",
+                                    "thumbnails": {"high": {"url": "https://img.youtube.com/vi/abc/hqdefault.jpg"}},
+                                },
+                                "statistics": {
+                                    "subscriberCount": "1420",
+                                    "viewCount": "48500",
+                                    "videoCount": "12",
+                                    "hiddenSubscriberCount": False,
+                                },
+                                "contentDetails": {"relatedPlaylists": {"uploads": "UU_HIST_DEMO"}},
+                                "brandingSettings": {"channel": {"country": "US"}},
+                            }
+                        ]
+                    }
+                )
+            if url.endswith("/playlistItems"):
+                return _FakeResp(
+                    {
+                        "items": [
+                            {"contentDetails": {"videoId": "vidLong001"}},
+                            {"contentDetails": {"videoId": "vidShort01"}},
+                        ]
+                    }
+                )
+            if url.endswith("/videos"):
+                return _FakeResp(
+                    {
+                        "items": [
+                            {
+                                "id": "vidLong001",
+                                "snippet": {
+                                    "title": "Why a Superpower Lost to a 250-Mile Underground City",
+                                    "publishedAt": "2026-12-06T12:00:00Z",
+                                    "thumbnails": {"high": {"url": "https://img.youtube.com/vi/vidLong001/hqdefault.jpg"}},
+                                },
+                                "contentDetails": {"duration": "PT6M46S"},
+                                "status": {"privacyStatus": "public"},
+                                "statistics": {"viewCount": "28400", "likeCount": "1950", "commentCount": "142"},
+                            },
+                            {
+                                "id": "vidShort01",
+                                "snippet": {
+                                    "title": "Cu Chi Tunnels Secret #shorts",
+                                    "publishedAt": "2026-12-07T09:00:00Z",
+                                    "thumbnails": {"high": {"url": "https://img.youtube.com/vi/vidShort01/hqdefault.jpg"}},
+                                },
+                                "contentDetails": {"duration": "PT42S"},
+                                "status": {"privacyStatus": "unlisted"},
+                                "statistics": {"viewCount": "20100", "likeCount": "1100", "commentCount": "58"},
+                            },
+                        ]
+                    }
+                )
+            return _FakeResp({}, status_code=404)
+
+        fake_creds = SimpleNamespace(token="fake_access_token")
+        mock_channels = [
+            {"channel_id": "UC_HIST_DEMO", "channel_title": "historic", "custom_url": "@historic-epic", "source": "mock"},
+            {"channel_id": "UC_TOPP_DEMO", "channel_title": "TopperLab 3D", "custom_url": "@topperlab3d", "source": "mock"},
+        ]
+
+        with (
+            patch("backend.agent4_youtube_publisher.get_valid_youtube_credentials", return_value=(fake_creds, "")),
+            patch("backend.agent4_youtube_publisher.list_connected_youtube_channels", return_value=mock_channels),
+            patch("backend.agent4_youtube_publisher.requests.get", side_effect=_fake_requests_get),
+        ):
+            dash = fetch_youtube_channel_dashboard(db=self.tmp_db, channel_id="UC_HIST_DEMO", max_videos=25)
+            self.assertTrue(dash["ok"])
+            self.assertEqual(dash["channel"]["subscriber_count"], 1420)
+            self.assertEqual(dash["channel"]["view_count"], 48500)
+            self.assertEqual(dash["summary"]["long_count"], 1)
+            self.assertEqual(dash["summary"]["shorts_count"], 1)
+            self.assertEqual(dash["summary"]["top_video"]["video_id"], "vidLong001")
+            self.assertEqual(dash["videos"][0]["duration_label"], "6:46")
+            self.assertEqual(dash["videos"][1]["duration_label"], "0:42")
+            self.assertGreater(dash["videos"][0]["engagement_pct"], 7.0)
+
+            overview = fetch_all_channels_overview(db=self.tmp_db)
+            self.assertEqual(len(overview), 2)
+            self.assertTrue(all(r["auth_ok"] for r in overview))
+
+        # 2. Verify Step 0 'Channel Stats & Videos' tab renders cleanly in Streamlit AppTest
+        with (
+            patch("storage.db.get_db", return_value=self.tmp_db),
+            patch("backend.agent4_youtube_publisher.list_connected_youtube_channels", return_value=mock_channels),
+            patch("backend.agent4_youtube_publisher.list_user_youtube_playlists", return_value=[]),
+            patch("backend.agent4_youtube_publisher.get_valid_youtube_credentials", return_value=(fake_creds, "")),
+            patch("backend.agent4_youtube_publisher.fetch_youtube_channel_dashboard", return_value=dash),
+            patch("backend.agent4_youtube_publisher.fetch_all_channels_overview", return_value=overview),
+        ):
+            app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+            at = AppTest.from_file(app_path, default_timeout=45)
+            at.run()
+            at.text_input(key="omni_pin_input").set_value("9999")
+            [b for b in at.button if "Unlock Studio" in (b.label or "")][0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Step 0 Channel Stats tab raised: {at.exception}")
+
+            metric_lbls = [m.label for m in at.metric]
+            self.assertIn("👥 Subscribers", metric_lbls)
+            self.assertIn("👁️ Total Views", metric_lbls)
+            self.assertIn("🎬 Total Videos", metric_lbls)
+
+            # Switch to Stats Table display & filter Shorts + click Multi-Channel Comparison
+            at.selectbox(key="ch_vid_view_UC_HIST_DEMO").select("table").run()
+            self.assertEqual(len(at.exception), 0, f"Stats table mode raised: {at.exception}")
+            at.selectbox(key="ch_vid_fmt_UC_HIST_DEMO").select("short").run()
+            self.assertEqual(len(at.exception), 0, f"Shorts filter raised: {at.exception}")
+            cmp_btns = [b for b in at.button if b.key == "ch_stats_cmp_btn_UC_HIST_DEMO"]
+            self.assertTrue(cmp_btns, "All-channel comparison button missing")
+            cmp_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"All-channel comparison raised: {at.exception}")
+
 
 if __name__ == "__main__":
     unittest.main()

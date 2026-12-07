@@ -136,7 +136,9 @@ from backend.agent4_youtube_publisher import (
     create_youtube_playlist,
     exchange_oauth_code_and_store,
     extract_youtube_video_id,
+    fetch_all_channels_overview,
     fetch_youtube_channel_branding,
+    fetch_youtube_channel_dashboard,
     format_channel_streamlit_secret_toml,
     get_valid_youtube_credentials,
     import_youtube_token_json,
@@ -2513,6 +2515,328 @@ def _render_series_engine_hub() -> None:
                 st.rerun()
 
 
+def _fmt_compact_stat(val: Any) -> str:
+    try:
+        n = int(val or 0)
+    except Exception:
+        return "0"
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    if n >= 10_000:
+        return f"{n / 1_000:.1f}K"
+    return f"{n:,}"
+
+
+def _fmt_short_date(iso_str: str) -> str:
+    raw = str(iso_str or "").strip()
+    if len(raw) >= 10:
+        try:
+            dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return dt.strftime("%b %d, %Y")
+        except Exception:
+            return raw[:10]
+    return "—"
+
+
+def _render_channel_stats_tab(
+    sel_cid: str,
+    sel_title: str,
+    auth_ok: bool,
+    all_channels: List[Dict[str, Any]],
+) -> None:
+    """Live YouTube Channel Statistics & Uploaded Videos Library (Longs + Shorts) inside Step 0."""
+    if not auth_ok:
+        st.warning(
+            f"⚠️ **{sel_title}** needs an active YouTube sign-in to load live channel statistics and videos. "
+            f"Open **➕ Connect or Manage YouTube Channels** above to reconnect."
+        )
+        return
+
+    cache_map: Dict[str, Dict[str, Any]] = st.session_state.setdefault("ch_stats_cache", {})
+    limit_col, ref_col = st.columns([1.4, 0.8])
+    with limit_col:
+        max_vids_pick = st.selectbox(
+            "🎞️ Videos to Load:",
+            options=[25, 50, 100],
+            index=1,
+            format_func=lambda n: f"Latest {n} Uploads (Longs + Shorts)",
+            key=f"ch_stats_limit_{sel_cid}",
+        )
+    with ref_col:
+        st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+        btn_refresh_stats = st.button(
+            "🔄 Refresh Live Stats",
+            use_container_width=True,
+            key=f"ch_stats_refresh_{sel_cid}",
+        )
+
+    cache_key = f"{sel_cid}:{int(max_vids_pick)}"
+    if btn_refresh_stats or cache_key not in cache_map:
+        with st.spinner(f"Fetching live YouTube statistics & videos for {sel_title}..."):
+            cache_map[cache_key] = fetch_youtube_channel_dashboard(
+                cfg,
+                db,
+                channel_id=sel_cid,
+                max_videos=int(max_vids_pick),
+            )
+
+    dash = cache_map.get(cache_key) or {}
+    if not dash.get("ok"):
+        st.error(dash.get("error") or "Could not load channel statistics from YouTube.")
+        return
+
+    ch = dash.get("channel") or {}
+    summ = dash.get("summary") or {}
+    videos: List[Dict[str, Any]] = list(dash.get("videos") or [])
+
+    # 1. Channel Identity Header Card
+    with st.container(border=True):
+        hc1, hc2, hc3 = st.columns([0.45, 2.2, 1.35])
+        with hc1:
+            if ch.get("avatar_url"):
+                st.image(ch["avatar_url"], width=76)
+            else:
+                st.markdown("### 📺")
+        with hc2:
+            handle_txt = ch.get("custom_url") or ch.get("channel_id") or ""
+            ctry_txt = f" · 🌍 {ch['country']}" if ch.get("country") else ""
+            joined_txt = f" · Joined {_fmt_short_date(ch.get('published_at', ''))}" if ch.get("published_at") else ""
+            st.markdown(f"### {ch.get('title') or sel_title}")
+            st.caption(f"**{handle_txt}**{ctry_txt}{joined_txt}")
+            if dash.get("fetched_at"):
+                st.caption(f"Live via YouTube Data API v3 · Last synced `{dash['fetched_at'][:19].replace('T', ' ')} UTC`")
+        with hc3:
+            st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
+            l_col1, l_col2 = st.columns(2)
+            with l_col1:
+                if ch.get("channel_url"):
+                    st.link_button("🌐 Channel", ch["channel_url"], use_container_width=True)
+            with l_col2:
+                if ch.get("studio_url"):
+                    st.link_button("🎬 Studio", ch["studio_url"], use_container_width=True)
+
+    # 2. Live Channel KPI Cards
+    k1, k2, k3, k4, k5 = st.columns(5)
+    sub_lbl = "Hidden" if ch.get("hidden_subscriber_count") else _fmt_compact_stat(ch.get("subscriber_count", 0))
+    k1.metric("👥 Subscribers", sub_lbl)
+    k2.metric("👁️ Total Views", _fmt_compact_stat(ch.get("view_count", 0)))
+    k3.metric(
+        "🎬 Total Videos",
+        f"{int(ch.get('video_count', 0)):,}",
+        delta=f"{summ.get('long_count', 0)} Long · {summ.get('shorts_count', 0)} Short" if videos else None,
+        delta_color="off",
+    )
+    k4.metric("📈 Avg Views / Video", _fmt_compact_stat(summ.get("avg_views_per_video", 0)))
+    k5.metric(
+        "⚡ Recent Engagement",
+        f"{float(summ.get('avg_engagement_pct', 0.0)):.2f}%",
+        delta=f"👍 {_fmt_compact_stat(summ.get('recent_likes_sum', 0))} · 💬 {_fmt_compact_stat(summ.get('recent_comments_sum', 0))}" if videos else None,
+        delta_color="off",
+    )
+
+    # 3. Optional Multi-Channel Side-by-Side Comparison (when 2+ channels are connected)
+    if len(all_channels) >= 2:
+        with st.expander(f"🌐 Compare All Connected Channels ({len(all_channels)} channels)", expanded=False):
+            ov_cache = st.session_state.get("ch_overview_cache")
+            if st.button("🔄 Load / Refresh All-Channel Comparison", key=f"ch_stats_cmp_btn_{sel_cid}"):
+                with st.spinner("Loading live stats for all connected channels..."):
+                    ov_cache = fetch_all_channels_overview(cfg, db)
+                    st.session_state["ch_overview_cache"] = ov_cache
+            if ov_cache:
+                st.dataframe(
+                    [
+                        {
+                            "Channel": r["title"],
+                            "Handle": r["custom_url"] or r["channel_id"],
+                            "Subscribers": int(r["subscribers"]),
+                            "Total Views": int(r["views"]),
+                            "Videos": int(r["videos"]),
+                            "Avg Views/Video": int(r["avg_views"]),
+                            "Status": "✅ Active" if r["auth_ok"] else "⚠️ Reconnect",
+                        }
+                        for r in ov_cache
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.caption("Click **🔄 Load / Refresh All-Channel Comparison** to compare Subscribers, Views & Videos across all connected channels side-by-side.")
+
+    if not videos:
+        st.info(
+            "📭 No uploaded videos found on this channel yet. Once you publish your first Long Video or Short in **Step 4**, "
+            "it will appear right here with live views, likes, comments & thumbnails!"
+        )
+        return
+
+    # 4. Views Performance Chart + Top Performing Video Spotlight
+    chart_col, top_col = st.columns([1.55, 1.0])
+    with chart_col:
+        with st.container(border=True):
+            ch_hdr1, ch_hdr2 = st.columns([1.4, 0.9])
+            with ch_hdr1:
+                st.markdown("**📊 Recent Uploads Performance (Latest 15)**")
+            with ch_hdr2:
+                chart_metric = st.selectbox(
+                    "Metric:",
+                    options=["views", "likes", "comments"],
+                    index=0,
+                    format_func=lambda m: {"views": "👁️ Views", "likes": "👍 Likes", "comments": "💬 Comments"}[m],
+                    label_visibility="collapsed",
+                    key=f"ch_stats_chart_metric_{sel_cid}",
+                )
+            chart_slice = list(reversed(videos[:15]))
+            chart_rows: Dict[str, int] = {}
+            for idx_c, v in enumerate(chart_slice, start=1):
+                short_t = (v["title"][:22] + "…") if len(v["title"]) > 23 else v["title"]
+                lbl_c = f"{idx_c:02d}. {short_t}"
+                chart_rows[lbl_c] = int(v.get(chart_metric, 0))
+            st.bar_chart(chart_rows, height=235)
+
+    with top_col:
+        top_v = summ.get("top_video")
+        if top_v:
+            with st.container(border=True):
+                st.markdown("**🏆 Top Performing Video**")
+                if top_v.get("thumbnail_url"):
+                    st.image(top_v["thumbnail_url"], use_container_width=True)
+                st.markdown(f"**{top_v['title']}**")
+                fmt_tag = "📱 Short" if top_v.get("is_short") else "📺 Long"
+                st.caption(
+                    f"{fmt_tag} · ⏱️ {top_v.get('duration_label', '0:00')} · 📅 {_fmt_short_date(top_v.get('published_at', ''))}\n\n"
+                    f"👁️ **{int(top_v.get('views', 0)):,}** views · 👍 **{int(top_v.get('likes', 0)):,}** · "
+                    f"💬 **{int(top_v.get('comments', 0)):,}** · ⚡ **{float(top_v.get('engagement_pct', 0.0)):.1f}%**"
+                )
+                tl1, tl2 = st.columns(2)
+                with tl1:
+                    st.link_button("▶️ Watch", top_v["watch_url"], use_container_width=True)
+                with tl2:
+                    st.link_button("🛠️ Studio", top_v["studio_url"], use_container_width=True)
+
+    # 5. Interactive Uploaded Videos Gallery & Stats Table
+    st.markdown(f"#### 🎞️ Uploaded Videos ({len(videos)} loaded)")
+    f1, f2, f3, f4 = st.columns(4)
+    with f1:
+        fmt_filter = st.selectbox(
+            "Format:",
+            options=["all", "long", "short"],
+            index=0,
+            format_func=lambda x: {"all": "🎬 All Formats", "long": "📺 Long Videos", "short": "📱 Shorts"}[x],
+            key=f"ch_vid_fmt_{sel_cid}",
+        )
+    with f2:
+        priv_filter = st.selectbox(
+            "Visibility:",
+            options=["all", "public", "unlisted", "private"],
+            index=0,
+            format_func=lambda x: {"all": "🌐 All Visibility", "public": "🌍 Public", "unlisted": "🔗 Unlisted", "private": "🔒 Private"}[x],
+            key=f"ch_vid_priv_{sel_cid}",
+        )
+    with f3:
+        sort_by = st.selectbox(
+            "Sort By:",
+            options=["newest", "views", "likes", "comments"],
+            index=0,
+            format_func=lambda x: {
+                "newest": "🕒 Newest First",
+                "views": "👁️ Most Viewed",
+                "likes": "👍 Most Liked",
+                "comments": "💬 Most Commented",
+            }[x],
+            key=f"ch_vid_sort_{sel_cid}",
+        )
+    with f4:
+        view_mode = st.selectbox(
+            "Display:",
+            options=["cards", "table"],
+            index=0,
+            format_func=lambda x: "🖼️ Video Cards" if x == "cards" else "📋 Stats Table",
+            key=f"ch_vid_view_{sel_cid}",
+        )
+
+    search_q = st.text_input(
+        "🔍 Search channel videos by title:",
+        placeholder="Filter videos by keyword...",
+        key=f"ch_vid_search_{sel_cid}",
+    ).strip().lower()
+
+    filtered = list(videos)
+    if fmt_filter == "long":
+        filtered = [v for v in filtered if not v.get("is_short")]
+    elif fmt_filter == "short":
+        filtered = [v for v in filtered if v.get("is_short")]
+    if priv_filter != "all":
+        filtered = [v for v in filtered if v.get("privacy") == priv_filter]
+    if search_q:
+        filtered = [v for v in filtered if search_q in str(v.get("title", "")).lower()]
+
+    if sort_by == "views":
+        filtered.sort(key=lambda v: int(v.get("views", 0)), reverse=True)
+    elif sort_by == "likes":
+        filtered.sort(key=lambda v: int(v.get("likes", 0)), reverse=True)
+    elif sort_by == "comments":
+        filtered.sort(key=lambda v: int(v.get("comments", 0)), reverse=True)
+    else:
+        filtered.sort(key=lambda v: str(v.get("published_at", "")), reverse=True)
+
+    st.caption(f"Showing **{len(filtered)}** of **{len(videos)}** videos")
+    if not filtered:
+        st.info("No videos match the current filter.")
+        return
+
+    if view_mode == "table":
+        table_rows = [
+            {
+                "Title": v["title"],
+                "Type": "📱 Short" if v.get("is_short") else "📺 Long",
+                "Visibility": str(v.get("privacy", "")).title(),
+                "Published": _fmt_short_date(v.get("published_at", "")),
+                "Duration": v.get("duration_label", "0:00"),
+                "Views": int(v.get("views", 0)),
+                "Likes": int(v.get("likes", 0)),
+                "Comments": int(v.get("comments", 0)),
+                "Eng %": float(v.get("engagement_pct", 0.0)),
+                "Watch": v.get("watch_url", ""),
+                "Studio": v.get("studio_url", ""),
+            }
+            for v in filtered
+        ]
+        st.dataframe(
+            table_rows,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Watch": st.column_config.LinkColumn("Watch", display_text="▶️ Open"),
+                "Studio": st.column_config.LinkColumn("Studio", display_text="🛠️ Edit"),
+                "Eng %": st.column_config.NumberColumn("Eng %", format="%.2f%%"),
+            },
+        )
+    else:
+        priv_badge_map = {"public": "🌍 Public", "unlisted": "🔗 Unlisted", "private": "🔒 Private"}
+        for row_start in range(0, len(filtered), 3):
+            row_items = filtered[row_start : row_start + 3]
+            cols = st.columns(3)
+            for col_idx, v in enumerate(row_items):
+                with cols[col_idx]:
+                    with st.container(border=True):
+                        if v.get("thumbnail_url"):
+                            st.image(v["thumbnail_url"], use_container_width=True)
+                        fmt_b = "📱 Short" if v.get("is_short") else "📺 Long"
+                        priv_b = priv_badge_map.get(v.get("privacy", ""), str(v.get("privacy", "")).title())
+                        st.caption(f"{fmt_b} · {priv_b} · ⏱️ {v.get('duration_label', '0:00')} · {_fmt_short_date(v.get('published_at', ''))}")
+                        disp_title = v["title"] if len(v["title"]) <= 68 else (v["title"][:65].rstrip() + "...")
+                        st.markdown(f"**{disp_title}**")
+                        st.caption(
+                            f"👁️ **{int(v.get('views', 0)):,}** · 👍 **{int(v.get('likes', 0)):,}** · "
+                            f"💬 **{int(v.get('comments', 0)):,}** · ⚡ {float(v.get('engagement_pct', 0.0)):.1f}%"
+                        )
+                        b1, b2 = st.columns(2)
+                        with b1:
+                            st.link_button("▶️ Watch", v["watch_url"], use_container_width=True)
+                        with b2:
+                            st.link_button("🛠️ Studio", v["studio_url"], use_container_width=True)
+
+
 def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> None:
     """Channel Branding Studio: AI-powered Brand Kit, 800x800 Avatar, 2560x1440 Banner, Niche, Bio & Keywords."""
     brand_dir = Path(getattr(db, "db_path", Path("storage/omni_studio.db"))).parent / "channel_branding" / sanitize_slug(sel_cid, 32)
@@ -3384,10 +3708,13 @@ if step == 0:
     cur_ch_id_s0 = st.session_state.get("omni_channel_id", "")
     cur_ch_title_s0 = st.session_state.get("omni_channel_title", "Connected Channel")
     if cur_ch_id_s0:
-        ch_tab1, ch_tab2 = st.tabs([
+        ch_tab0, ch_tab1, ch_tab2 = st.tabs([
+            "📊 Channel Stats & Videos",
             "🎨 Channel Branding (Pic, Banner, Bio & Keywords)",
             "📅 Monthly Strategy Calendar (Weekly 1 Long + 10 Shorts)",
         ])
+        with ch_tab0:
+            _render_channel_stats_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok, all_connected_channels)
         with ch_tab1:
             _render_channel_branding_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok)
         with ch_tab2:
