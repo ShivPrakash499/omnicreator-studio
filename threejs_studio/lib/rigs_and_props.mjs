@@ -2533,23 +2533,29 @@ export function buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex = nu
     });
   }
 
-  const presenter = createRobloxCharacter(THREE, {
-    torsoColor: '#0f766e', limbColor: '#0f172a', accentColor: '#00d4aa',
-    headgear: 'glasses', prop: 'pointer', expression: 'happy', role_label: 'TOPPERSLAB 3D',
-    show_role_badge: spec.show_role_badges === true, scale: 0.92,
-  });
-  presenter.basePos.set(-4.3, 0, 1.6);
-  presenter.root.position.copy(presenter.basePos);
-  presenter.root.rotation.y = 0.55;
-  scene.add(presenter.root);
+  // Clean pure-diagram explainer mode: NO teacher/presenter character by default!
+  let presenter = null;
+  if (spec.show_presenter === true) {
+    presenter = createRobloxCharacter(THREE, {
+      torsoColor: '#0f766e', limbColor: '#0f172a', accentColor: '#00d4aa',
+      headgear: 'glasses', prop: 'pointer', expression: 'happy', role_label: 'TOPPERSLAB 3D',
+      show_role_badge: spec.show_role_badges === true, scale: 0.92,
+    });
+    presenter.basePos.set(-4.3, 0, 1.6);
+    presenter.root.position.copy(presenter.basePos);
+    presenter.root.rotation.y = 0.55;
+    scene.add(presenter.root);
+  }
 
   if (spec.show_callout === true && spec.callout) {
     const bb = createCalloutBillboard(THREE, spec.callout, accent, spec.chapter_label || 'TOPPERSLAB 3D');
-    if (bb) { bb.position.set(0.3, 4.55, -0.5); scene.add(bb); }
+    if (bb) { bb.position.set(0.0, 4.55, -0.5); scene.add(bb); }
   }
   return (t, dt) => {
     for (const h of animHooks) h(t, dt);
-    animateRobloxCharacter(presenter, t, 'point_explain', 0.3);
+    if (presenter) {
+      animateRobloxCharacter(presenter, t, 'point_explain', 0.3);
+    }
   };
 }
 

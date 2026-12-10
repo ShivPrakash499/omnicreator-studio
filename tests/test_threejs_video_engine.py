@@ -111,6 +111,13 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
         bp_e = plan_threejs_scene_blueprint(a2_e.scenes[0], a1_e, style_id="topperslab_edu_3d", use_ai_director=False)
         self.assertEqual(bp_e["style_id"], "topperslab_edu_3d")
         self.assertEqual(bp_e["set_variant"], "optics_mirror_lens")
+        self.assertFalse(bp_e.get("show_presenter", True))
+        self.assertEqual(bp_e.get("characters"), [])
+
+        bp_vox = plan_threejs_scene_blueprint(a2_e.scenes[0], a1_e, style_id="pixel_explainer_3d", use_ai_director=False)
+        self.assertEqual(bp_vox["style_id"], "pixel_explainer_3d")
+        self.assertFalse(bp_vox.get("show_presenter", True))
+        self.assertEqual(bp_vox.get("characters"), [])
 
     def test_vietnam_embassy_choreography_lighting_and_faction_badges(self) -> None:
         a1_v, a2_v = self._sample_project(niche="History & Geopolitics", topic="Vietnam War: Fall of Saigon 1975")

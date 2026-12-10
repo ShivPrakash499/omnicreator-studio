@@ -348,6 +348,8 @@ def _heuristic_scene_blueprint(
             "callout": callout,
             "show_callout": bool(show_callout),
             "show_role_badges": bool(show_role_badges),
+            "show_presenter": False,
+            "characters": [],
             "chapter_label": scene.chapter_label or "TOPPERSLAB 3D",
             "camera_shot": camera_shot if idx % 3 != 0 else "isometric_float",
         }
@@ -374,6 +376,8 @@ def _heuristic_scene_blueprint(
             "callout": callout,
             "show_callout": bool(show_callout),
             "show_role_badges": bool(show_role_badges),
+            "show_presenter": False,
+            "characters": [],
             "chapter_label": scene.chapter_label or "3D EXPLAINER",
             "camera_shot": "isometric_float" if idx % 2 == 1 else camera_shot,
         }
@@ -635,8 +639,8 @@ def plan_threejs_scene_blueprint(
                 if isinstance(parsed.get("sign_texts"), list) and len(parsed["sign_texts"]) >= 2:
                     bp["sign_texts"] = [str(s).strip().upper()[:18] for s in parsed["sign_texts"][:4] if str(s).strip()]
 
-                # Keep bespoke furniture-staged worlds using their exact couch/desk/tunnel/crowd casts!
-                if bp["set_variant"] in _BESPOKE_STAGED_VARIANTS:
+                # Keep bespoke furniture-staged worlds & pure 3D explainer styles free of injected cast!
+                if style_id in ("topperslab_edu_3d", "pixel_explainer_3d") or bp["set_variant"] in _BESPOKE_STAGED_VARIANTS:
                     bp["characters"] = []
                 elif not bp.get("characters"):
                     c_list, f_list = _build_story_cast(
@@ -652,6 +656,12 @@ def plan_threejs_scene_blueprint(
     if generate_custom_js:
         try:
             client = get_genai_client(cfg.gemini_api_key, location="global")
+            explainer_no_teacher_rule = (
+                "IMPORTANT: This is an EXPLAINER video — DO NOT generate any teacher, presenter, or human character! "
+                "Focus 100% on pure 3D diagrams, apparatus, geometric objects, rays, particles, and clear visual explanations.\n"
+                if style_id in ("topperslab_edu_3d", "pixel_explainer_3d")
+                else ""
+            )
             js_prompt = (
                 f"Write a JavaScript function body for `function(THREE, scene, camera, spec, helpers)` that builds a vivid Three.js 3D scene "
                 f"and returns an animation callback `function(t, dt) {{ ... }}`.\n"
@@ -660,6 +670,7 @@ def plan_threejs_scene_blueprint(
                 f"`helpers.createHueyHelicopter()`, `helpers.createMilitaryVehicle(faction)`, `helpers.createCalloutBillboard(text, hex, sub)`, "
                 f"`helpers.tex.stoneTex`, `helpers.tex.grassTex`, `helpers.tex.concreteTex`, `helpers.tex.blueprintTex`, `helpers.backdropTex`.\n"
                 f"Style: {style_id} ({bp['set_variant']}, lighting: {bp.get('lighting_mood', 'daylight_clear')}). Scene narration: {scene.voiceover_text[:260]}.\n"
+                f"{explainer_no_teacher_rule}"
                 f"Include bright daylight/matching lighting + ground plane + clear 3D action so the scene is NEVER dark.\n"
                 f"Return ONLY raw JavaScript statements (no markdown fences, no outer function signature)."
             )
