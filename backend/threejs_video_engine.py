@@ -31,6 +31,7 @@ from backend.config import (
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_genai_client,
+    is_tutorial_video,
     resolve_current_model,
 )
 from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec
@@ -55,9 +56,9 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
         "default_palette": ["#1fbf6a", "#2b7bf0", "#ffdc1f", "#e8352e"],
     },
     "topperslab_edu_3d": {
-        "label": "🔬 ToppersLab 3D Science & Education Lab (Optics, Atoms & Math)",
-        "short_name": "ToppersLab 3D Lab",
-        "description": "Interactive 3D Physics/Optics ray diagrams, atoms, DNA, gears, and clean 3D teaching studio.",
+        "label": "🔬 3D Tutorials & Science Lab (Diagrams, Pipelines, Optics & Math · No Roblox Characters)",
+        "short_name": "3D Tutorials & Lab",
+        "description": "Pure 3D instructional visuals (step-by-step workflow pipelines, 3D data graphs, physics optics, atoms, DNA & gears) with ZERO Roblox or teacher characters.",
         "default_palette": ["#00d4aa", "#38bdf8", "#fbbf24", "#f43f5e"],
     },
     "fern_noir_3d": {
@@ -67,12 +68,14 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
         "default_palette": ["#1f2937", "#ef4444", "#0f172a", "#e2e8f0"],
     },
     "pixel_explainer_3d": {
-        "label": "🧊 Pixel / Voxel 3D Explainer (Isometric Studio)",
+        "label": "🧊 Pixel / Voxel 3D Tutorial Studio (Isometric Blocks · No Roblox Characters)",
         "short_name": "Pixel / Voxel 3D",
-        "description": "Clean isometric colorful voxel stacks with crisp 3D storytelling.",
+        "description": "Clean isometric colorful 3D voxel stacks and modular blocks with ZERO Roblox or explainer characters.",
         "default_palette": ["#00d4aa", "#38bdf8", "#f59e0b", "#a855f7"],
     },
 }
+
+TUTORIAL_NON_ROBLOX_STYLES: Tuple[str, ...] = ("topperslab_edu_3d", "pixel_explainer_3d")
 
 _BESPOKE_STAGED_VARIANTS = {
     "tv_broadcast_living_room",
@@ -114,7 +117,14 @@ _HISTORY_VARIANTS = (
     "school_classroom",
     "everyday_bedroom_office",
 )
-_EDU_VARIANTS = ("optics_mirror_lens", "atom_quantum", "dna_biology", "mechanics_forces", "math_graph_3d")
+_EDU_VARIANTS = (
+    "tutorial_pipeline_3d",
+    "optics_mirror_lens",
+    "atom_quantum",
+    "dna_biology",
+    "mechanics_forces",
+    "math_graph_3d",
+)
 _LIGHTING_MOODS = ("golden_viral", "daylight_clear", "tropical_overcast", "golden_sunset", "indoor_bright", "tense_night")
 _LOOK_PRESETS = ("golden_viral", "vibrant_toy", "cinematic_doc")
 _FX_MODES = ("auto", "comic_pop", "clean_cinema")
@@ -182,9 +192,13 @@ def probe_threejs_runtime() -> Dict[str, Any]:
     }
 
 
-def auto_recommend_threejs_style(niche: str, channel_title: str = "") -> str:
-    """Recommends the ideal 3D style automatically from the project niche and active channel."""
-    blob = f"{niche or ''} {channel_title or ''}".lower()
+def auto_recommend_threejs_style(niche: str, channel_title: str = "", topic: str = "") -> str:
+    """Recommends the ideal 3D style automatically from the project niche, topic, and active channel."""
+    blob = f"{niche or ''} {channel_title or ''} {topic or ''}".lower()
+    if is_tutorial_video(niche=niche, topic=topic, channel_title=channel_title):
+        if any(k in blob for k in ("voxel", "isometric", "pixel")):
+            return "pixel_explainer_3d"
+        return "topperslab_edu_3d"
     if any(k in blob for k in ("topperslab", "topper", "education", "science", "physics", "chemistry", "biology", "math", "space")):
         return "topperslab_edu_3d"
     if any(k in blob for k in ("crime", "peaky", "prison", "heist", "mystery")):
@@ -192,6 +206,31 @@ def auto_recommend_threejs_style(niche: str, channel_title: str = "") -> str:
     if any(k in blob for k in ("tech", "gadget", "ai &", "startup", "finance", "business")):
         return "pixel_explainer_3d"
     return "roblox_history_3d"
+
+
+def sanitize_style_for_tutorial(
+    style_id: str,
+    niche: str = "",
+    topic: str = "",
+    channel_title: str = "",
+) -> str:
+    """
+    Guarantees tutorial / educational videos NEVER use a Roblox character style.
+    Coerces any Roblox or character-driven style to a pure character-free 3D tutorial preset.
+    """
+    if is_tutorial_video(niche=niche, topic=topic, channel_title=channel_title):
+        if style_id in TUTORIAL_NON_ROBLOX_STYLES:
+            return style_id
+        rec = auto_recommend_threejs_style(niche=niche, channel_title=channel_title, topic=topic)
+        logger.info(
+            "Tutorial video detected (niche='%s', topic='%s'): overriding style '%s' -> '%s' (no Roblox explainer characters).",
+            niche,
+            topic[:48],
+            style_id,
+            rec,
+        )
+        return rec
+    return style_id
 
 
 def _infer_lighting_mood(blob: str, set_variant: str, scene_index: int) -> str:
@@ -308,6 +347,18 @@ def _extract_diegetic_props(scene: SceneClipSpec, blob: str) -> Dict[str, Any]:
     }
 
 
+def _extract_tutorial_step_labels(scene: SceneClipSpec, callout: str) -> List[str]:
+    """Extracts 3 crisp uppercase workflow step badges for 3D tutorial pipeline scenes."""
+    ch = re.sub(r"^chapter\s*\d+\s*[:\-]?\s*", "", (scene.chapter_label or "").strip(), flags=re.IGNORECASE)
+    ch = re.sub(r"[^A-Za-z0-9\s\-\.\+\/]", "", ch).strip().upper()[:16]
+    co = re.sub(r"[^A-Za-z0-9\s\-\.\+\/]", "", (callout or "").strip()).strip().upper()[:16]
+    idx = int(scene.scene_index or 1)
+    step1 = ch or f"STEP {idx:02d} INPUT"
+    step2 = co if (co and co != step1) else "CORE PROCESS"
+    step3 = "3D OUTPUT"
+    return [step1[:16], step2[:16], step3[:16]]
+
+
 def _heuristic_scene_blueprint(
     scene: SceneClipSpec,
     agent1: Agent1Output,
@@ -318,6 +369,7 @@ def _heuristic_scene_blueprint(
     prev_variant: str = "",
 ) -> Dict[str, Any]:
     """Zero-cost narrative choreographer choosing real story-acted sets, lighting, diegetic props & clean film framing."""
+    style_id = sanitize_style_for_tutorial(style_id, niche=agent1.niche, topic=agent1.topic)
     idx = int(scene.scene_index)
     scene_blob = f"{scene.chapter_label} {scene.voiceover_text} {scene.visual_prompt_veo_omni} {scene.on_screen_callout}".lower()
     blob = f"{scene_blob} {agent1.topic}".lower()
@@ -329,16 +381,22 @@ def _heuristic_scene_blueprint(
     camera_shot = _CAMERA_SHOTS[(idx - 1) % len(_CAMERA_SHOTS)]
 
     if style_id == "topperslab_edu_3d":
-        if any(k in blob for k in ("mirror", "lens", "optics", "refract", "reflect", "concave", "convex", "focus", "focal", "ray", "light", "image")):
+        if any(k in blob for k in ("mirror", "lens", "optics", "refract", "reflect", "concave", "convex", "focus", "focal", "ray", "light", "prism")):
             set_variant = "optics_mirror_lens"
-        elif any(k in blob for k in ("atom", "electron", "proton", "quantum", "nucleus", "orbit", "chem", "molecule")):
+        elif any(k in blob for k in ("atom", "electron", "proton", "quantum", "nucleus", "chem", "molecule")):
             set_variant = "atom_quantum"
-        elif any(k in blob for k in ("dna", "cell", "gene", "bio", "protein", "helix", "human", "organ")):
+        elif any(k in blob for k in ("dna", "cell", "gene", "bio", "protein", "helix", "organ")):
             set_variant = "dna_biology"
-        elif any(k in blob for k in ("gear", "force", "torque", "newton", "motion", "velocity", "gravity", "planet", "orbit", "engine")):
+        elif any(k in blob for k in ("gear", "force", "torque", "newton", "motion", "velocity", "gravity", "planet", "orbit", "engine", "pulley")):
             set_variant = "mechanics_forces"
+        elif any(k in blob for k in ("graph", "chart", "bar", "matrix", "calculus", "algebra", "equation", "formula", "statistics", "probability", "histogram", "data", "curve", "metric")):
+            set_variant = "math_graph_3d"
+        elif any(k in blob for k in ("tutorial", "how to", "step", "code", "python", "javascript", "docker", "git", "api", "server", "database", "workflow", "pipeline", "setup", "install", "deploy", "architecture", "system", "node", "app", "web", "sql", "excel", "algorithm", "trading", "strategy")):
+            set_variant = "tutorial_pipeline_3d"
         else:
             set_variant = _EDU_VARIANTS[(idx - 1) % len(_EDU_VARIANTS)]
+            if set_variant == prev_variant:
+                set_variant = _EDU_VARIANTS[idx % len(_EDU_VARIANTS)]
 
         return {
             "style_id": "topperslab_edu_3d",
@@ -349,8 +407,10 @@ def _heuristic_scene_blueprint(
             "show_callout": bool(show_callout),
             "show_role_badges": bool(show_role_badges),
             "show_presenter": False,
+            "no_roblox_characters": True,
             "characters": [],
-            "chapter_label": scene.chapter_label or "TOPPERSLAB 3D",
+            "tutorial_steps": _extract_tutorial_step_labels(scene, callout),
+            "chapter_label": scene.chapter_label or "3D TUTORIAL",
             "camera_shot": camera_shot if idx % 3 != 0 else "isometric_float",
         }
 
@@ -377,8 +437,9 @@ def _heuristic_scene_blueprint(
             "show_callout": bool(show_callout),
             "show_role_badges": bool(show_role_badges),
             "show_presenter": False,
+            "no_roblox_characters": True,
             "characters": [],
-            "chapter_label": scene.chapter_label or "3D EXPLAINER",
+            "chapter_label": scene.chapter_label or "3D TUTORIAL",
             "camera_shot": "isometric_float" if idx % 2 == 1 else camera_shot,
         }
 
@@ -521,12 +582,26 @@ def generate_threejs_scenic_backdrop(
     }.get(mood, "bright vivid daylight")
 
     set_var = blueprint.get("set_variant", "saigon_daylight_street").replace("_", " ")
-    prompt = (
-        f"Wide-angle cinematic scenic environment background plate for a documentary about '{agent1.topic}'. "
-        f"Setting: {set_var}. Scene context: {scene.visual_prompt_veo_omni[:220]}. "
-        f"Lighting: {mood_desc}. Ultra-detailed realistic architecture, sky, distant horizon, and atmospheric depth. "
-        f"IMPORTANT: EMPTY stage background plate — ZERO close-up people, ZERO foreground faces, ZERO text, ZERO watermarks."
+    is_tutorial_plate = bool(
+        blueprint.get("no_roblox_characters")
+        or blueprint.get("style_id") in TUTORIAL_NON_ROBLOX_STYLES
+        or is_tutorial_video(agent1.niche, agent1.topic)
     )
+    if is_tutorial_plate:
+        prompt = (
+            f"Clean futuristic 3D instructional studio background plate for a visual tutorial about '{agent1.topic}'. "
+            f"Theme: {set_var}. Subtle glowing geometric blueprint depth, soft teal and sapphire studio ambient light, "
+            f"minimalist modern laboratory/tech environment with deep depth of field. "
+            f"IMPORTANT: STRICTLY EMPTY background plate — ZERO people, ZERO teachers, ZERO Roblox characters, "
+            f"ZERO cartoon avatars, ZERO faces, ZERO text, ZERO watermarks."
+        )
+    else:
+        prompt = (
+            f"Wide-angle cinematic scenic environment background plate for a documentary about '{agent1.topic}'. "
+            f"Setting: {set_var}. Scene context: {scene.visual_prompt_veo_omni[:220]}. "
+            f"Lighting: {mood_desc}. Ultra-detailed realistic architecture, sky, distant horizon, and atmospheric depth. "
+            f"IMPORTANT: EMPTY stage background plate — ZERO close-up people, ZERO foreground faces, ZERO text, ZERO watermarks."
+        )
     try:
         from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, probe_flow_mcp
         from render_engine.thumbnail_studio import _call_ai_image_generation
@@ -564,10 +639,15 @@ def plan_threejs_scene_blueprint(
     prev_variant: str = "",
 ) -> Dict[str, Any]:
     """
-    Plans a rich multi-shot 3D Three.js narrative scene blueprint matching the exact narration
-    (TV living room in despair, newsroom broadcast, protest crowds, Oval Office letter desk,
-    3D underground tunnel cutaways, bombing trenches, Huey evacuations) with clean film framing.
+    Plans a rich multi-shot 3D Three.js narrative scene blueprint matching the exact narration.
+    For tutorial / educational videos, strictly enforces character-free Three.js styles
+    (`topperslab_edu_3d` / `pixel_explainer_3d`) with ZERO Roblox explainer characters.
     """
+    style_id = sanitize_style_for_tutorial(style_id, niche=agent1.niche, topic=agent1.topic)
+    is_tutorial_no_roblox = bool(
+        style_id in TUTORIAL_NON_ROBLOX_STYLES
+        or is_tutorial_video(agent1.niche, agent1.topic)
+    )
     bp = _heuristic_scene_blueprint(
         scene,
         agent1,
@@ -579,41 +659,68 @@ def plan_threejs_scene_blueprint(
     cfg = config or OmniStudioConfig()
 
     if not use_ai_director or not getattr(cfg, "has_valid_gemini_key", False):
+        if is_tutorial_no_roblox:
+            bp["show_presenter"] = False
+            bp["no_roblox_characters"] = True
+            bp["characters"] = []
         return bp
 
     try:
         client = get_genai_client(cfg.gemini_api_key, location="global")
-        allowed_sets = (
-            _EDU_VARIANTS if style_id == "topperslab_edu_3d"
-            else (_VIRAL_STORY_VARIANTS if style_id == "roblox_viral_story_3d" else _HISTORY_VARIANTS)
-        )
-        prompt = (
-            f"You are an Award-Winning Roblox 3D Documentary Director (Zack D. Films / Fern style).\n"
-            f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
-            f"Scene {scene.scene_index}: {scene.chapter_label}\n"
-            f"Narration to ACT OUT visually: {scene.voiceover_text[:340]}\n"
-            f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
-            f"Previous scene set_variant (avoid repeating if narration moves forward): {prev_variant or 'none'}\n\n"
-            f"PICK THE EXACT NARRATIVE WORLD that visually acts out the narration:\n"
-            f"- 'tv_broadcast_living_room': American families seated on a sofa watching Breaking News on a vintage CRT TV in shock & despair (e.g., news of losing the war, shock on the home front, evening TV reports)\n"
-            f"- 'tv_news_studio': Retro TV evening news anchor at desk with glowing live Special Report screen\n"
-            f"- 'street_crowd_despair_protest': 11-person American street crowd grieving/kneeling in front of a glowing TV shop window + protesters marching with picket signs\n"
-            f"- 'oval_office_desk_letter': President/Leader seated at executive desk reading/slamming an unread letter, telegram, treaty, or classified Pentagon dossier\n"
-            f"- 'underground_tunnel_cutaway': Literal 3D cross-section cutaway showing jungle & US patrol ABOVE and lit underground Cu Chi tunnel fighters BELOW\n"
-            f"- 'battlefield_trench_bombing': Soldiers crouched taking cover behind sandbags while fighter jets & smoke plumes erupt overhead\n"
-            f"- 'embassy_rooftop_evac': Daylight embassy rooftop helipad with hovering Huey chopper & urgent evacuees\n"
-            f"- 'embassy_briefing_room' / 'war_room_map': Strategy table & tactical Vietnam map\n"
-            f"- 'jungle_patrol' / 'saigon_daylight_street' / 'battlefield_fortress' / 'ancient_temple'\n\n"
-            f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
-            f"- set_variant: one of {list(allowed_sets)}\n"
-            f"- lighting_mood: one of {list(_LIGHTING_MOODS)} (bright/sunset/indoor unless script is explicitly night)\n"
-            f"- weather: 'clear' or 'rain'\n"
-            f"- tv_headline: crisp 2-5 word ALL-CAPS headline shown ON the TV screen (e.g. 'U.S. LOSES VIETNAM WAR')\n"
-            f"- tv_subline: crisp 3-6 word ALL-CAPS lower-third chyron on the TV screen\n"
-            f"- tv_mood: 'defeat' or 'crisis'\n"
-            f"- document_title: crisp 2-3 word cover title stamped on the physical desk letter/file (e.g. 'HANOI 1946')\n"
-            f"- sign_texts: array of 4 short protest picket sign slogans (2-3 words each)\n"
-        )
+        if is_tutorial_no_roblox:
+            allowed_sets = _EDU_VARIANTS if style_id == "topperslab_edu_3d" else ("voxel_blocks",)
+            prompt = (
+                f"You are an Award-Winning Three.js 3D Visual Tutorial & Science Explainer Director (3Blue1Brown / ToppersLab 3D style).\n"
+                f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers — 100% pure 3D diagrams, apparatus, pipelines, and animated graphics.\n"
+                f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
+                f"Scene {scene.scene_index}: {scene.chapter_label}\n"
+                f"Narration to visualize in 3D: {scene.voiceover_text[:340]}\n"
+                f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
+                f"Previous scene set_variant (vary when the concept shifts): {prev_variant or 'none'}\n\n"
+                f"PICK THE BEST PURE-3D VISUAL APPARATUS:\n"
+                f"- 'tutorial_pipeline_3d': Glowing 3D workflow/software architecture nodes, animated data packets, and holographic step blocks (ideal for coding, how-to, workflows, trading, tech & step-by-step tutorials)\n"
+                f"- 'optics_mirror_lens': 3D curved concave mirror, optical axis, focal point & animated photon light rays\n"
+                f"- 'atom_quantum': 3D spinning atomic nucleus with glowing multi-axis electron orbital rings\n"
+                f"- 'dna_biology': 3D rotating double-helix molecular structure with base-pair bridges\n"
+                f"- 'mechanics_forces': 3D interlocking metallic gears & mechanical torque motion\n"
+                f"- 'math_graph_3d': 3D animated bar/surface data graph & mathematical wave matrix\n"
+                f"- 'voxel_blocks': Isometric colorful floating modular 3D voxel clusters\n\n"
+                f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
+                f"- set_variant: one of {list(allowed_sets)}\n"
+                f"- lighting_mood: one of ['indoor_bright', 'daylight_clear']\n"
+                f"- tutorial_steps: array of 3 crisp 2-3 word ALL-CAPS step labels shown on the 3D pipeline nodes (e.g. ['1. INPUT DATA', '2. PROCESS LOGIC', '3. CLEAN OUTPUT'])\n"
+            )
+        else:
+            allowed_sets = (
+                _VIRAL_STORY_VARIANTS if style_id == "roblox_viral_story_3d" else _HISTORY_VARIANTS
+            )
+            prompt = (
+                f"You are an Award-Winning Roblox 3D Documentary Director (Zack D. Films / Fern style).\n"
+                f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
+                f"Scene {scene.scene_index}: {scene.chapter_label}\n"
+                f"Narration to ACT OUT visually: {scene.voiceover_text[:340]}\n"
+                f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
+                f"Previous scene set_variant (avoid repeating if narration moves forward): {prev_variant or 'none'}\n\n"
+                f"PICK THE EXACT NARRATIVE WORLD that visually acts out the narration:\n"
+                f"- 'tv_broadcast_living_room': American families seated on a sofa watching Breaking News on a vintage CRT TV in shock & despair (e.g., news of losing the war, shock on the home front, evening TV reports)\n"
+                f"- 'tv_news_studio': Retro TV evening news anchor at desk with glowing live Special Report screen\n"
+                f"- 'street_crowd_despair_protest': 11-person American street crowd grieving/kneeling in front of a glowing TV shop window + protesters marching with picket signs\n"
+                f"- 'oval_office_desk_letter': President/Leader seated at executive desk reading/slamming an unread letter, telegram, treaty, or classified Pentagon dossier\n"
+                f"- 'underground_tunnel_cutaway': Literal 3D cross-section cutaway showing jungle & US patrol ABOVE and lit underground Cu Chi tunnel fighters BELOW\n"
+                f"- 'battlefield_trench_bombing': Soldiers crouched taking cover behind sandbags while fighter jets & smoke plumes erupt overhead\n"
+                f"- 'embassy_rooftop_evac': Daylight embassy rooftop helipad with hovering Huey chopper & urgent evacuees\n"
+                f"- 'embassy_briefing_room' / 'war_room_map': Strategy table & tactical Vietnam map\n"
+                f"- 'jungle_patrol' / 'saigon_daylight_street' / 'battlefield_fortress' / 'ancient_temple'\n\n"
+                f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
+                f"- set_variant: one of {list(allowed_sets)}\n"
+                f"- lighting_mood: one of {list(_LIGHTING_MOODS)} (bright/sunset/indoor unless script is explicitly night)\n"
+                f"- weather: 'clear' or 'rain'\n"
+                f"- tv_headline: crisp 2-5 word ALL-CAPS headline shown ON the TV screen (e.g. 'U.S. LOSES VIETNAM WAR')\n"
+                f"- tv_subline: crisp 3-6 word ALL-CAPS lower-third chyron on the TV screen\n"
+                f"- tv_mood: 'defeat' or 'crisis'\n"
+                f"- document_title: crisp 2-3 word cover title stamped on the physical desk letter/file (e.g. 'HANOI 1946')\n"
+                f"- sign_texts: array of 4 short protest picket sign slogans (2-3 words each)\n"
+            )
         inter = call_interaction_with_fallback(
             client,
             models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
@@ -638,9 +745,11 @@ def plan_threejs_scene_blueprint(
                     bp["tv_mood"] = parsed["tv_mood"]
                 if isinstance(parsed.get("sign_texts"), list) and len(parsed["sign_texts"]) >= 2:
                     bp["sign_texts"] = [str(s).strip().upper()[:18] for s in parsed["sign_texts"][:4] if str(s).strip()]
+                if isinstance(parsed.get("tutorial_steps"), list) and len(parsed["tutorial_steps"]) >= 2:
+                    bp["tutorial_steps"] = [str(s).strip().upper()[:18] for s in parsed["tutorial_steps"][:3] if str(s).strip()]
 
-                # Keep bespoke furniture-staged worlds & pure 3D explainer styles free of injected cast!
-                if style_id in ("topperslab_edu_3d", "pixel_explainer_3d") or bp["set_variant"] in _BESPOKE_STAGED_VARIANTS:
+                # Keep bespoke furniture-staged worlds & pure 3D tutorial/explainer styles free of injected cast!
+                if is_tutorial_no_roblox or bp["set_variant"] in _BESPOKE_STAGED_VARIANTS:
                     bp["characters"] = []
                 elif not bp.get("characters"):
                     c_list, f_list = _build_story_cast(
@@ -653,27 +762,41 @@ def plan_threejs_scene_blueprint(
     except Exception as exc:
         logger.debug("AI 3D blueprint enrichment fell back to heuristic: %s", exc)
 
+    if is_tutorial_no_roblox:
+        bp["style_id"] = style_id
+        bp["show_presenter"] = False
+        bp["no_roblox_characters"] = True
+        bp["characters"] = []
+
     if generate_custom_js:
         try:
             client = get_genai_client(cfg.gemini_api_key, location="global")
-            explainer_no_teacher_rule = (
-                "IMPORTANT: This is an EXPLAINER video — DO NOT generate any teacher, presenter, or human character! "
-                "Focus 100% on pure 3D diagrams, apparatus, geometric objects, rays, particles, and clear visual explanations.\n"
-                if style_id in ("topperslab_edu_3d", "pixel_explainer_3d")
-                else ""
-            )
-            js_prompt = (
-                f"Write a JavaScript function body for `function(THREE, scene, camera, spec, helpers)` that builds a vivid Three.js 3D scene "
-                f"and returns an animation callback `function(t, dt) {{ ... }}`.\n"
-                f"Available helpers: `helpers.createRobloxCharacter(opts)` (supports outfit, faction, role_label, prop), "
-                f"`helpers.animateRobloxCharacter(rig, t, action, offset, progressU)`, `helpers.createAnimatedFlagPole(faction, h)`, "
-                f"`helpers.createHueyHelicopter()`, `helpers.createMilitaryVehicle(faction)`, `helpers.createCalloutBillboard(text, hex, sub)`, "
-                f"`helpers.tex.stoneTex`, `helpers.tex.grassTex`, `helpers.tex.concreteTex`, `helpers.tex.blueprintTex`, `helpers.backdropTex`.\n"
-                f"Style: {style_id} ({bp['set_variant']}, lighting: {bp.get('lighting_mood', 'daylight_clear')}). Scene narration: {scene.voiceover_text[:260]}.\n"
-                f"{explainer_no_teacher_rule}"
-                f"Include bright daylight/matching lighting + ground plane + clear 3D action so the scene is NEVER dark.\n"
-                f"Return ONLY raw JavaScript statements (no markdown fences, no outer function signature)."
-            )
+            if is_tutorial_no_roblox:
+                js_prompt = (
+                    f"Write a JavaScript function body for `function(THREE, scene, camera, spec, helpers)` that builds a vivid, crystal-clear "
+                    f"Three.js 3D visual tutorial diagram scene and returns an animation callback `function(t, dt) {{ ... }}`.\n"
+                    f"STRICT RULE: This is a TUTORIAL / EXPLAINER video — DO NOT generate ANY Roblox character, blocky avatar, human, teacher, "
+                    f"or presenter figure! Build 100% pure 3D instructional objects: geometric models, interactive apparatus, glowing data flows, "
+                    f"animated arrows/rays, 3D charts, code/step blocks, and smooth kinetic motion.\n"
+                    f"Available helpers: `helpers.createCalloutBillboard(text, hex, sub)`, `helpers.createIdeaBulb()`, "
+                    f"`helpers.tex.blueprintTex`, `helpers.tex.stoneTex`, `helpers.tex.concreteTex`, `helpers.backdropTex`.\n"
+                    f"Style: {style_id} ({bp['set_variant']}, lighting: {bp.get('lighting_mood', 'indoor_bright')}). "
+                    f"Scene narration: {scene.voiceover_text[:260]}.\n"
+                    f"Include clean studio lighting + blueprint grid floor + clear animated 3D visuals so the scene is NEVER dark.\n"
+                    f"Return ONLY raw JavaScript statements (no markdown fences, no outer function signature)."
+                )
+            else:
+                js_prompt = (
+                    f"Write a JavaScript function body for `function(THREE, scene, camera, spec, helpers)` that builds a vivid Three.js 3D scene "
+                    f"and returns an animation callback `function(t, dt) {{ ... }}`.\n"
+                    f"Available helpers: `helpers.createRobloxCharacter(opts)` (supports outfit, faction, role_label, prop), "
+                    f"`helpers.animateRobloxCharacter(rig, t, action, offset, progressU)`, `helpers.createAnimatedFlagPole(faction, h)`, "
+                    f"`helpers.createHueyHelicopter()`, `helpers.createMilitaryVehicle(faction)`, `helpers.createCalloutBillboard(text, hex, sub)`, "
+                    f"`helpers.tex.stoneTex`, `helpers.tex.grassTex`, `helpers.tex.concreteTex`, `helpers.tex.blueprintTex`, `helpers.backdropTex`.\n"
+                    f"Style: {style_id} ({bp['set_variant']}, lighting: {bp.get('lighting_mood', 'daylight_clear')}). Scene narration: {scene.voiceover_text[:260]}.\n"
+                    f"Include bright daylight/matching lighting + ground plane + clear 3D action so the scene is NEVER dark.\n"
+                    f"Return ONLY raw JavaScript statements (no markdown fences, no outer function signature)."
+                )
             inter_js = call_interaction_with_fallback(
                 client,
                 models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
@@ -819,6 +942,7 @@ def run_threejs_batch_pipeline(
     cut_pacing: str = "viral",
     look_preset: str = "golden_viral",
     fx_mode: str = "auto",
+    scene_durations: Optional[Dict[int, float]] = None,
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     config: Optional[OmniStudioConfig] = None,
@@ -826,12 +950,18 @@ def run_threejs_batch_pipeline(
 ) -> Dict[str, Any]:
     """
     Renders a range of Agent 2 scenes directly in Three.js WebGL 3D ($0 video credits),
-    optionally compositing Nano Banana realistic scenic backdrops behind the 3D characters,
+    optionally compositing Nano Banana realistic scenic backdrops behind the 3D scene,
     saves MP4 clips into `custom_dir`, and attaches them to `agent2_data` cleanly.
+    For tutorial videos, strictly enforces character-free Three.js presets (zero Roblox explainers).
     """
     custom_dir = Path(custom_dir)
     custom_dir.mkdir(parents=True, exist_ok=True)
     cfg = config or OmniStudioConfig()
+    style_id = sanitize_style_for_tutorial(style_id, niche=agent1.niche, topic=agent1.topic)
+    is_tutorial_no_roblox = bool(
+        style_id in TUTORIAL_NON_ROBLOX_STYLES
+        or is_tutorial_video(agent1.niche, agent1.topic)
+    )
 
     def _report(pct: int, msg: str, status: str = "running") -> None:
         logger.info("[ThreeJS3D %s] %d%% — %s", project_id[:8], pct, msg)
@@ -910,6 +1040,11 @@ def run_threejs_batch_pipeline(
             spec["cut_pacing"] = "documentary" if str(cut_pacing).lower().startswith("doc") else "viral"
             spec["look_preset"] = look_preset if look_preset in _LOOK_PRESETS else "golden_viral"
             spec["fx_mode"] = fx_mode if fx_mode in _FX_MODES else "auto"
+            if is_tutorial_no_roblox:
+                spec["style_id"] = style_id
+                spec["show_presenter"] = False
+                spec["no_roblox_characters"] = True
+                spec["characters"] = []
             if use_nanobanana_backdrops and last_variant not in _SELF_CONTAINED_3D_WORLDS:
                 bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
                 gen_bd = generate_threejs_scenic_backdrop(
@@ -927,7 +1062,8 @@ def run_threejs_batch_pipeline(
 
             out_mp4 = custom_dir / f"scene_{s_idx:03d}_threejs.mp4"
             prev_png = custom_dir / f"scene_{s_idx:03d}_threejs_preview.png"
-            dur = max(4.0, float(sc.duration_sec or 8.0))
+            override_dur = (scene_durations or {}).get(s_idx)
+            dur = max(2.0, float(override_dur)) if override_dur is not None else max(4.0, float(sc.duration_sec or 8.0))
             render_threejs_scene_clip(
                 spec,
                 out_mp4,

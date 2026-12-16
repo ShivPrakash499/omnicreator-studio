@@ -165,6 +165,7 @@ from backend.config import (
     get_flow_nano_banana_models,
     get_free_stock_api_keys,
     get_nano_banana_model_chain,
+    is_tutorial_video,
     sanitize_slug,
     sync_streamlit_secrets_to_env,
 )
@@ -187,9 +188,11 @@ from backend.zero_cost_studio import (
 )
 from backend.threejs_video_engine import (
     THREEJS_STYLE_PRESETS,
+    TUTORIAL_NON_ROBLOX_STYLES,
     auto_recommend_threejs_style,
     probe_threejs_runtime,
     run_threejs_batch_pipeline,
+    sanitize_style_for_tutorial,
 )
 from backend.reel_miner import (
     extract_youtube_video_id_from_url,
@@ -1278,16 +1281,16 @@ STUDIO_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "id": "science",
-        "title": "3D Science & Education",
-        "badge": "EXPLAINER",
+        "title": "3D Tutorials & Science",
+        "badge": "THREE.JS 3D",
         "length_lbl": "5.5 min · 16:9",
-        "desc": "Crystal-clear physics, optics & space visuals paired with structured retention chapters.",
+        "desc": "Pure Three.js 3D step-by-step tutorials, diagrams, code pipelines & science visuals — zero Roblox explainer characters.",
         "image": "tpl_science.jpg",
-        "niche": "Science & Space",
-        "language": "Hinglish (Spirited Indian Mentor)",
+        "niche": "Tutorials & How-To",
+        "language": "English (Global Dynamic)",
         "minutes": 5.5,
         "cinema": "🌌 Epic Cosmic & Nature (Interstellar / BBC)",
-        "sample_topic": "How Light Bends Through Prisms & Mirrors — Visual 3D Masterclass",
+        "sample_topic": "How Light Bends Through Prisms & Mirrors — Visual 3D Tutorial",
     },
     {
         "id": "finance",
@@ -5140,17 +5143,45 @@ elif step == 3:
         has_t9_ready = _safe_file_size(t9_saved_p) > 2048
 
         active_daily_limit = float(worker.get_daily_cost_limit_usd())
-        studio_tabs = st.tabs([
-            "🍌 Nano Banana Animated & $0 Studio",
-            "🧊 Three.js 3D Code Studio ($0)",
-            "⚡ Google Flow (Local)",
-            "☁️ Google Cloud (Vertex AI)",
-        ])
+        active_ch_title_s3 = st.session_state.get("omni_channel_title", "")
+        is_tutorial_s3 = is_tutorial_video(a1.niche, a1.topic, active_ch_title_s3)
+        if is_tutorial_s3:
+            studio_tabs = st.tabs([
+                "🧊 Three.js 3D Tutorial Studio ($0 · Default)",
+                "🍌 Nano Banana & $0 Studio",
+                "⚡ Google Flow (Local)",
+                "☁️ Google Cloud (Vertex AI)",
+            ])
+            tab_threejs, tab_nanobanana, tab_flow, tab_cloud = (
+                studio_tabs[0],
+                studio_tabs[1],
+                studio_tabs[2],
+                studio_tabs[3],
+            )
+        else:
+            studio_tabs = st.tabs([
+                "🍌 Nano Banana Animated & $0 Studio",
+                "🧊 Three.js 3D Code Studio ($0)",
+                "⚡ Google Flow (Local)",
+                "☁️ Google Cloud (Vertex AI)",
+            ])
+            tab_nanobanana, tab_threejs, tab_flow, tab_cloud = (
+                studio_tabs[0],
+                studio_tabs[1],
+                studio_tabs[2],
+                studio_tabs[3],
+            )
 
         # ==============================================================
         # SECTION 1: 🍌 NANO BANANA ANIMATED & $0 STUDIO
         # ==============================================================
-        with studio_tabs[0]:
+        with tab_nanobanana:
+            if is_tutorial_s3:
+                st.info(
+                    "🧊 **Tutorial Video Policy Active:** Tutorial videos always render using the **Three.js 3D Engine** "
+                    "with pure 3D diagrams & step-by-step visuals (**zero Roblox explainer characters**). "
+                    "Any unattached scenes will automatically render in Three.js 3D when you click Render."
+                )
             st.markdown(
                 """
                 <div class="omni-cost-card">
@@ -5312,19 +5343,33 @@ elif step == 3:
         # ==============================================================
         # SECTION 2: 🧊 THREE.JS 3D CODE STUDIO ($0 CREDITS)
         # ==============================================================
-        with studio_tabs[1]:
-            st.markdown(
-                """
-                <div class="omni-cost-card">
-                    <div>
-                        <div class="omni-cost-main">🧊 Three.js 3D Code Video Engine — Roblox History &amp; ToppersLab 3D Science</div>
-                        <div class="omni-cost-sub">Generates true WebGL 3D scenes with <b>script-matched time-of-day lighting</b>, <b>faction-badged uniforms</b> (US Flag / Communist Star / Press), <b>animated Huey/flags/vehicles</b>, and <b>Nano Banana realistic scenic backdrops</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
+        with tab_threejs:
+            if is_tutorial_s3:
+                st.markdown(
+                    """
+                    <div class="omni-cost-card">
+                        <div>
+                            <div class="omni-cost-main">🧊 Three.js 3D Tutorial Engine — Default Engine for Tutorial Videos</div>
+                            <div class="omni-cost-sub">Renders crisp WebGL 3D diagrams, step-by-step architecture pipelines, math graphs &amp; science optics — <b>strictly NO Roblox or teacher explainer characters</b>, and uses <b>0 Flow/Veo Video Credits</b>!</div>
+                        </div>
+                        <span class="omni-cost-save">TUTORIAL 3D · $0</span>
                     </div>
-                    <span class="omni-cost-save">$0 VIDEO CREDITS</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                    """,
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    """
+                    <div class="omni-cost-card">
+                        <div>
+                            <div class="omni-cost-main">🧊 Three.js 3D Code Video Engine — Roblox History &amp; ToppersLab 3D Science</div>
+                            <div class="omni-cost-sub">Generates true WebGL 3D scenes with <b>script-matched time-of-day lighting</b>, <b>faction-badged uniforms</b> (US Flag / Communist Star / Press), <b>animated Huey/flags/vehicles</b>, and <b>Nano Banana realistic scenic backdrops</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
+                        </div>
+                        <span class="omni-cost-save">$0 VIDEO CREDITS</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
             rt_3js = probe_threejs_runtime()
             if rt_3js.get("ready"):
@@ -5337,10 +5382,15 @@ elif step == 3:
                     "Ensure Node, Google Chrome, and `threejs_studio` npm dependencies (`npm install`) are present locally."
                 )
 
-            style_keys_3js = list(THREEJS_STYLE_PRESETS.keys())
+            style_keys_3js = (
+                [k for k in TUTORIAL_NON_ROBLOX_STYLES if k in THREEJS_STYLE_PRESETS]
+                if is_tutorial_s3
+                else list(THREEJS_STYLE_PRESETS.keys())
+            )
             rec_style_3js = auto_recommend_threejs_style(
                 a1.niche,
-                st.session_state.get("omni_channel_title", ""),
+                active_ch_title_s3,
+                topic=a1.topic,
             )
             def_idx_3js = style_keys_3js.index(rec_style_3js) if rec_style_3js in style_keys_3js else 0
 
@@ -5348,7 +5398,7 @@ elif step == 3:
                 tj_c1, tj_c2 = st.columns([1.45, 1.0])
                 with tj_c1:
                     sel_style_3js = st.selectbox(
-                        "🎭 3D Visual Style Preset (auto-matched to your Niche / Channel):",
+                        "🎭 3D Visual Style Preset (Pure 3D · No Roblox Explainers):" if is_tutorial_s3 else "🎭 3D Visual Style Preset (auto-matched to your Niche / Channel):",
                         options=style_keys_3js,
                         index=def_idx_3js,
                         format_func=lambda k: THREEJS_STYLE_PRESETS[k]["label"],
@@ -5401,9 +5451,12 @@ elif step == 3:
                 with tj_o1:
                     tj_nb_bg = st.checkbox(
                         "🍌 Nano Banana Scenic Backdrops",
-                        value=True,
+                        value=not is_tutorial_s3,
                         help=(
-                            "Generates realistic environment panorama backdrops behind the 3D stage "
+                            "Generates realistic environment panorama backdrops behind the 3D stage. "
+                            "OFF by default for clean pure-3D tutorial diagrams."
+                            if is_tutorial_s3
+                            else "Generates realistic environment panorama backdrops behind the 3D stage "
                             "(e.g. Saigon skyline, US Embassy rooftop, daylight jungle, living-room window) "
                             "matching the script's time of day."
                         ),
@@ -5524,7 +5577,7 @@ elif step == 3:
                             "agent1": a1,
                             "agent2": a2,
                             "custom_dir": flow_custom_dir,
-                            "style_id": sel_style_3js,
+                            "style_id": sanitize_style_for_tutorial(sel_style_3js, a1.niche, a1.topic, active_ch_title_s3),
                             "width": int(tj_w),
                             "height": int(tj_h),
                             "fps": int(tj_fps),
@@ -5583,11 +5636,17 @@ elif step == 3:
                             else:
                                 st.video(str(item_p))
 
+                if rendered_3js_clips or is_tutorial_s3:
+                    assemble_3js_lbl = (
+                        "🎬 Assemble Final 3D Video (16:9 + 9:16 + Voiceover + Subtitles + Nano Banana Thumb · $0)"
+                        if rendered_3js_clips
+                        else "🎬 One-Click Render & Assemble Full 3D Tutorial Video (Three.js 3D + Voiceover + Subtitles · $0)"
+                    )
                     if st.button(
-                        "🎬 Assemble Final 3D Video (16:9 + 9:16 + Voiceover + Subtitles + Nano Banana Thumb · $0)",
+                        assemble_3js_lbl,
                         type="primary",
                         use_container_width=True,
-                        disabled=any_busy,
+                        disabled=any_busy or (not rendered_3js_clips and not rt_3js.get("ready")),
                         key=f"s3_3js_btn_assemble_{pid}",
                     ):
                         st.session_state["agent3_output"] = None
@@ -5636,7 +5695,7 @@ elif step == 3:
         # ==============================================================
         # SECTION 3: ⚡ GOOGLE FLOW (LOCAL)
         # ==============================================================
-        with studio_tabs[2]:
+        with tab_flow:
             mcp_url_s3 = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_probe_s3_key = f"flow_mcp_probe_{pid}"
             if mcp_probe_s3_key not in st.session_state:
@@ -5862,7 +5921,7 @@ elif step == 3:
         # ==============================================================
         # SECTION 4: ☁️ GOOGLE CLOUD (VERTEX AI)
         # ==============================================================
-        with studio_tabs[3]:
+        with tab_cloud:
             cached_vis_count = (
                 len([fp for fp in proj_clips_dir.glob("scene_*_vis.mp4") if _safe_file_size(fp) > 16384])
                 if proj_clips_dir.exists()

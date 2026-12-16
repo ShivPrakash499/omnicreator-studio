@@ -240,6 +240,13 @@
 
       const tex = createProceduralTextures(THREE);
       const backdropTex = await loadBackdropTexture(spec.backdrop_url || '');
+      const sidRaw = String(spec.style_id || 'roblox_history_3d');
+      const blockRobloxChars = (
+        spec.no_roblox_characters === true ||
+        ((sidRaw === 'topperslab_edu_3d' || sidRaw === 'pixel_explainer_3d') && spec.show_presenter !== true)
+      );
+      scene.userData.robloxCharactersBlocked = blockRobloxChars;
+      scene.userData.robloxCharacterBlockedCalls = 0;
       let usedCustom = false;
 
       if (spec.custom_scene_js && String(spec.custom_scene_js).trim()) {
@@ -248,17 +255,31 @@
             'THREE', 'scene', 'camera', 'spec', 'helpers',
             String(spec.custom_scene_js)
           );
+          const safeCreateRoblox = blockRobloxChars
+            ? () => {
+                scene.userData.robloxCharacterBlockedCalls += 1;
+                const emptyRoot = new THREE.Group();
+                emptyRoot.visible = false;
+                emptyRoot.name = 'blocked_roblox_explainer';
+                return { root: emptyRoot, basePos: new THREE.Vector3(), limbs: {}, blocked: true };
+              }
+            : (o) => createRobloxCharacter(THREE, o);
+          const safeAnimateRoblox = blockRobloxChars ? () => {} : animateRobloxCharacter;
+          const safeSpawnWalkers = blockRobloxChars
+            ? () => []
+            : (n, z, hooks) => spawnAmbientWalkers(THREE, scene, n, z, hooks);
+
           const customRes = factory(THREE, scene, camera, spec, {
             tex,
             backdropTex,
-            createRobloxCharacter: (o) => createRobloxCharacter(THREE, o),
-            animateRobloxCharacter,
+            createRobloxCharacter: safeCreateRoblox,
+            animateRobloxCharacter: safeAnimateRoblox,
             createCalloutBillboard: (txt, hex, sub) => createCalloutBillboard(THREE, txt, hex, sub),
             createAnimatedFlagPole: (fac, h) => createAnimatedFlagPole(THREE, fac, h),
             createHueyHelicopter: () => createHueyHelicopter(THREE),
             createMilitaryVehicle: (fac) => createMilitaryVehicle(THREE, fac),
             createIdeaBulb: () => createIdeaBulb(THREE),
-            spawnAmbientWalkers: (n, z, hooks) => spawnAmbientWalkers(THREE, scene, n, z, hooks),
+            spawnAmbientWalkers: safeSpawnWalkers,
             createVintageCRTTelevision: (hl, sub, mood, sc) => createVintageCRTTelevision(THREE, hl, sub, mood, sc),
           });
           if (typeof customRes === 'function') {
@@ -268,6 +289,8 @@
         } catch (err) {
           console.warn('Custom JS fallback to built-in builder:', err);
           scene = new THREE.Scene();
+          scene.userData.robloxCharactersBlocked = blockRobloxChars;
+          scene.userData.robloxCharacterBlockedCalls = 0;
           camFillLight = new THREE.PointLight('#fff6e8', 2.2, 24);
           scene.add(camFillLight);
           usedCustom = false;
@@ -275,14 +298,22 @@
       }
 
       if (!usedCustom) {
-        const sid = String(spec.style_id || 'roblox_history_3d');
+        const sid = sidRaw;
         const variant = String(spec.set_variant || '');
         if (sid === 'topperslab_edu_3d') {
           tickFn = buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex);
-        } else if (sid === 'fern_noir_3d') {
-          tickFn = buildFernNoir3DScene(THREE, scene, spec, tex, backdropTex);
         } else if (sid === 'pixel_explainer_3d') {
           tickFn = buildVoxelExplainer3DScene(THREE, scene, spec, tex, backdropTex);
+        } else if (blockRobloxChars) {
+          tickFn = buildToppersLab3DScene(
+            THREE,
+            scene,
+            { ...spec, style_id: 'topperslab_edu_3d', show_presenter: false, no_roblox_characters: true, characters: [] },
+            tex,
+            backdropTex
+          );
+        } else if (sid === 'fern_noir_3d') {
+          tickFn = buildFernNoir3DScene(THREE, scene, spec, tex, backdropTex);
         } else {
           if (variant === 'tv_broadcast_living_room') {
             tickFn = buildTvBroadcastLivingRoom(THREE, scene, spec, tex, backdropTex);
@@ -358,6 +389,9 @@
         usedCustom,
         hasBackdrop: Boolean(backdropTex),
         shots: activeShots ? activeShots.length : 0,
+        rigCount: activeRigs ? activeRigs.length : 0,
+        robloxCharactersBlocked: Boolean(scene.userData.robloxCharactersBlocked),
+        robloxCharacterBlockedCalls: Number(scene.userData.robloxCharacterBlockedCalls || 0),
         sfxEvents: activeSfxEvents,
       };
     };

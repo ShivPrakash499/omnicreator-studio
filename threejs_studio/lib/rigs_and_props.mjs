@@ -2515,6 +2515,112 @@ export function buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex = nu
     };
     makeGear(-1.45, 1.35, 12, '#00d4aa', 1); makeGear(1.38, 1.05, 10, '#f59e0b', -1.25);
     animHooks.push((t) => { for (const item of gears) item.g.rotation.z = t * 1.4 * item.dir; });
+  } else if (variant === 'tutorial_pipeline_3d') {
+    const rawSteps = Array.isArray(spec.tutorial_steps) && spec.tutorial_steps.length >= 2
+      ? spec.tutorial_steps
+      : ['STEP 01 · INPUT', 'STEP 02 · PROCESS', 'STEP 03 · OUTPUT'];
+    const stepColors = [accent, secondary, '#fbbf24'];
+    const nodeXs = [-3.1, 0.0, 3.1];
+    const nodeGroups = [];
+
+    const makeStepScreenTex = (numStr, labelStr, colHex) => {
+      const c = document.createElement('canvas');
+      c.width = 512; c.height = 320;
+      const g = c.getContext('2d');
+      const bg = g.createLinearGradient(0, 0, 512, 320);
+      bg.addColorStop(0, '#0b1830'); bg.addColorStop(1, '#112240');
+      g.fillStyle = bg; g.fillRect(0, 0, 512, 320);
+      g.strokeStyle = colHex; g.lineWidth = 8; g.strokeRect(10, 10, 492, 300);
+      g.fillStyle = colHex;
+      g.fillRect(28, 28, 128, 42);
+      g.fillStyle = '#07101f'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center';
+      g.fillText(`STEP ${numStr}`, 92, 57);
+      g.fillStyle = '#f8fafc'; g.font = 'bold 34px sans-serif'; g.textAlign = 'left';
+      g.fillText(String(labelStr || '').slice(0, 18), 28, 134);
+      const barLens = [390, 295, 355];
+      barLens.forEach((bl, bi) => {
+        g.fillStyle = 'rgba(148, 163, 184, 0.22)';
+        g.fillRect(28, 174 + bi * 38, 456, 18);
+        g.fillStyle = colHex;
+        g.fillRect(28, 174 + bi * 38, bl, 18);
+      });
+      const tx = new THREE.CanvasTexture(c);
+      tx.colorSpace = THREE.SRGBColorSpace;
+      return tx;
+    };
+
+    for (let i = 0; i < 3; i++) {
+      const col = stepColors[i % stepColors.length];
+      const ng = new THREE.Group();
+      ng.position.set(nodeXs[i], 0.15, 0);
+      const basePed = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.12, 1.28, 0.26, 24),
+        new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.65, roughness: 0.25 })
+      );
+      basePed.position.y = -1.25; basePed.castShadow = true; basePed.receiveShadow = true;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(1.18, 0.045, 10, 48),
+        new THREE.MeshBasicMaterial({ color: col })
+      );
+      ring.rotation.x = Math.PI / 2; ring.position.y = -1.1;
+      const chassis = new THREE.Mesh(
+        new THREE.BoxGeometry(2.12, 1.44, 0.36),
+        new THREE.MeshStandardMaterial({ color: '#0f172a', metalness: 0.55, roughness: 0.28 })
+      );
+      chassis.castShadow = true;
+      const scrTex = makeStepScreenTex(`0${i + 1}`, rawSteps[i] || `MODULE 0${i + 1}`, col);
+      const screen = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.94, 1.24),
+        new THREE.MeshBasicMaterial({ map: scrTex })
+      );
+      screen.position.z = 0.19;
+      const crown = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.24, 0),
+        new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.45, roughness: 0.2 })
+      );
+      crown.position.y = 1.15;
+      ng.add(basePed, ring, chassis, screen, crown);
+      stageGroup.add(ng);
+      nodeGroups.push({ ng, crown, idx: i });
+    }
+
+    const packets = [];
+    for (let seg = 0; seg < 2; seg++) {
+      const midX = (nodeXs[seg] + nodeXs[seg + 1]) / 2;
+      const pipe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.055, 1.05, 12),
+        new THREE.MeshBasicMaterial({ color: secondary })
+      );
+      pipe.rotation.z = Math.PI / 2; pipe.position.set(midX, 0.15, 0);
+      stageGroup.add(pipe);
+      for (let p = 0; p < 2; p++) {
+        const pkt = new THREE.Mesh(
+          new THREE.SphereGeometry(0.14, 14, 14),
+          new THREE.MeshBasicMaterial({ color: '#ffffff' })
+        );
+        stageGroup.add(pkt);
+        packets.push({ pkt, x0: nodeXs[seg] + 1.05, x1: nodeXs[seg + 1] - 1.05, phase: seg * 0.35 + p * 0.5 });
+      }
+    }
+    const haloRing = new THREE.Mesh(
+      new THREE.TorusGeometry(4.4, 0.025, 8, 96),
+      new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.45 })
+    );
+    haloRing.rotation.x = Math.PI / 2.25; haloRing.position.y = -0.35;
+    stageGroup.add(haloRing);
+
+    animHooks.push((t) => {
+      haloRing.rotation.z = t * 0.32;
+      for (const item of nodeGroups) {
+        item.ng.position.y = 0.15 + Math.sin(t * 2.1 + item.idx * 1.1) * 0.14;
+        item.crown.rotation.y = t * 1.8 + item.idx;
+        item.crown.rotation.x = t * 0.9;
+      }
+      for (const pk of packets) {
+        const u = (t * 0.72 + pk.phase) % 1;
+        pk.pkt.position.set(pk.x0 + (pk.x1 - pk.x0) * u, 0.15 + Math.sin(u * Math.PI) * 0.18, 0.12);
+      }
+    });
   } else {
     const bars = [];
     for (let ix = -3; ix <= 3; ix++) {
@@ -2533,9 +2639,9 @@ export function buildToppersLab3DScene(THREE, scene, spec, tex, backdropTex = nu
     });
   }
 
-  // Clean pure-diagram explainer mode: NO teacher/presenter character by default!
+  // Clean pure-diagram tutorial/explainer mode: STRICTLY NO Roblox/teacher character unless explicitly unlocked!
   let presenter = null;
-  if (spec.show_presenter === true) {
+  if (spec.show_presenter === true && spec.no_roblox_characters !== true) {
     presenter = createRobloxCharacter(THREE, {
       torsoColor: '#0f766e', limbColor: '#0f172a', accentColor: '#00d4aa',
       headgear: 'glasses', prop: 'pointer', expression: 'happy', role_label: 'TOPPERSLAB 3D',

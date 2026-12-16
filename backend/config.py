@@ -121,6 +121,7 @@ def get_flow_nano_banana_models(tier: str = "highest") -> List[str]:
 # ==============================================================================
 SUPPORTED_NICHES: List[str] = [
     "Education",
+    "Tutorials & How-To",
     "Finance & Investing",
     "AI & Future Tech",
     "Gadgets & Reviews",
@@ -155,6 +156,18 @@ NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {
         "secondary_hex": "#FFD600",
         "badge_prefix": "EXPLAINED",
         "preferred_graphics": "manim_or_diagram",
+    },
+    "Tutorials & How-To": {
+        "visual_style": (
+            "Ultra-clean Three.js 3D instructional studio aesthetic, crisp interactive 3D diagrams, "
+            "floating geometric workflow modules, glowing step-by-step callouts, technical light-grid backdrop, "
+            "bright studio clarity with electric teal and cyan accents, ZERO human or Roblox presenter characters"
+        ),
+        "music_vibe": "Clean upbeat modern tech-explainer instrumental pulse with warm arpeggio and crisp percussive rhythm, strictly instrumental",
+        "accent_hex": "#00D4AA",
+        "secondary_hex": "#38BDF8",
+        "badge_prefix": "3D TUTORIAL",
+        "preferred_graphics": "threejs_3d",
     },
     "Finance & Investing": {
         "visual_style": (
@@ -331,6 +344,54 @@ NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {
 }
 
 DEFAULT_NICHE_PROFILE: Dict[str, Any] = NICHE_VISUAL_PROFILES["AI & Future Tech"]
+
+_TUTORIAL_NICHES = {
+    "tutorials & how-to",
+    "education",
+    "science & space",
+}
+_STORY_NARRATIVE_NICHES = {
+    "history & geopolitics",
+    "stories & mysteries",
+    "religious & devotional",
+    "1920s crime saga (peaky blinders)",
+    "prison escape thriller (prison break)",
+    "medieval dynasty & empire",
+    "modern heist & underworld",
+}
+_STRICT_TUTORIAL_TOPIC_RE = re.compile(
+    r"\b(?:tutorials?|how\s+to|step[\s-]+by[\s-]+step|walkthrough|for\s+beginners?|"
+    r"beginner'?s?\s+guide|crash\s+course|full\s+course|setup\s+guide|"
+    r"install(?:ation)?\s+guide|getting\s+started)\b",
+    re.IGNORECASE,
+)
+_GENERAL_TUTORIAL_TOPIC_RE = re.compile(
+    r"\b(?:(?:complete|full|ultimate|practical|quick|hands[\s-]+on)\s+guide|"
+    r"masterclass|lesson\s*\d*|ncert|cbse|icse|jee|neet|class\s+(?:6|7|8|9|10|11|12)|"
+    r"learn\s+[a-z0-9#+\-]+|how\s+[a-z0-9\s\-]{2,42}\s+works?|diy)\b",
+    re.IGNORECASE,
+)
+
+
+def is_tutorial_video(niche: str = "", topic: str = "", channel_title: str = "") -> bool:
+    """
+    Returns True when a video is a tutorial / how-to / educational explainer that MUST
+    always be rendered with the Three.js 3D engine and strictly WITHOUT any Roblox
+    explainer/presenter character.
+    """
+    n_low = (niche or "").strip().lower()
+    t_str = (topic or "").strip()
+    ch_low = (channel_title or "").strip().lower()
+
+    if n_low in _TUTORIAL_NICHES or "tutorial" in n_low or "how-to" in n_low or "how to" in n_low:
+        return True
+    if any(k in ch_low for k in ("topperlab", "topperslab", "tutorial", "academy")):
+        return True
+    if t_str and _STRICT_TUTORIAL_TOPIC_RE.search(t_str):
+        return True
+    if n_low not in _STORY_NARRATIVE_NICHES and t_str and _GENERAL_TUTORIAL_TOPIC_RE.search(t_str):
+        return True
+    return False
 
 # Curated Theatrical Look Presets (ZERO physical camera brand/rig names so video models NEVER draw cameras on screen!)
 CINEMA_STYLE_PRESETS: Dict[str, Dict[str, str]] = {

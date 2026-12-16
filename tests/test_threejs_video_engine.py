@@ -8,18 +8,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest.mock import patch
+
 import imageio_ffmpeg
 import numpy as np
 from PIL import Image
 
+from backend.config import OmniStudioConfig, is_tutorial_video
 from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec, StoryboardBeat
 from backend.threejs_video_engine import (
+    THREEJS_STUDIO_DIR,
+    TUTORIAL_NON_ROBLOX_STYLES,
     auto_recommend_threejs_style,
     plan_threejs_scene_blueprint,
     probe_threejs_runtime,
     render_threejs_preview_sheet,
     render_threejs_scene_clip,
     run_threejs_batch_pipeline,
+    sanitize_style_for_tutorial,
 )
 from storage.db import OmniDatabase
 
@@ -452,6 +458,296 @@ class ThreeJSVideoEngineTests(unittest.TestCase):
         self.assertGreaterEqual(len(ev_payload.get("sfx_events", [])), 3)
         sfx_names = {e.get("sfx") for e in ev_payload["sfx_events"]}
         self.assertTrue(bool(sfx_names & {"night_hit", "stamp", "pop", "ding"}), f"Expected key SFX cues, got {sfx_names}")
+
+    def test_tutorial_detection_and_non_roblox_enforcement(self) -> None:
+        # Positive tutorial / explainer cases
+        self.assertTrue(is_tutorial_video("Tutorials & How-To", "Git Branching"))
+        self.assertTrue(is_tutorial_video("Education", "Concave Mirror Optics"))
+        self.assertTrue(is_tutorial_video("Science & Space", "How Prisms Refract Light"))
+        self.assertTrue(is_tutorial_video("AI & Future Tech", "Python Tutorial for Beginners"))
+        self.assertTrue(is_tutorial_video("AI & Future Tech", "How to Setup Docker Step by Step"))
+        self.assertTrue(is_tutorial_video("Finance & Investing", "Candlestick Chart Crash Course"))
+        self.assertTrue(is_tutorial_video("", "How DNS Works"))
+        self.assertTrue(is_tutorial_video("AI & Future Tech", "Optics Guide", channel_title="TopperLab 3D"))
+
+        # Negative cases (documentaries & viral Roblox stories MUST stay unaffected!)
+        self.assertFalse(is_tutorial_video("History & Geopolitics", "Vietnam War"))
+        self.assertFalse(is_tutorial_video("History & Geopolitics", "How Vietnam Outlasted the Most Powerful Military"))
+        self.assertFalse(is_tutorial_video("History & Geopolitics", "Battle of Panipat Explained"))
+        self.assertFalse(is_tutorial_video("Stories & Mysteries", "In This Town Clapping Turns Night"))
+        self.assertFalse(is_tutorial_video("Stories & Mysteries", "Ancient Mystery of Mount Kailash Explained"))
+        self.assertFalse(is_tutorial_video("Religious & Devotional", "Mahadev ka Rahasya"))
+
+        # Style recommendation & hard coercion for tutorials
+        self.assertIn(auto_recommend_threejs_style("Tutorials & How-To", topic="Python Tutorial"), TUTORIAL_NON_ROBLOX_STYLES)
+        self.assertIn(auto_recommend_threejs_style("AI & Future Tech", topic="How to Build REST APIs"), TUTORIAL_NON_ROBLOX_STYLES)
+        self.assertEqual(
+            sanitize_style_for_tutorial("roblox_history_3d", niche="Tutorials & How-To", topic="Git Tutorial"),
+            "topperslab_edu_3d",
+        )
+        self.assertEqual(
+            sanitize_style_for_tutorial("roblox_viral_story_3d", niche="AI & Future Tech", topic="Python Tutorial for Beginners"),
+            "topperslab_edu_3d",
+        )
+        self.assertEqual(
+            sanitize_style_for_tutorial("pixel_explainer_3d", niche="Tutorials & How-To", topic="Git Tutorial"),
+            "pixel_explainer_3d",
+        )
+        # Non-tutorial documentary retains Roblox style
+        self.assertEqual(
+            sanitize_style_for_tutorial("roblox_history_3d", niche="History & Geopolitics", topic="Vietnam War"),
+            "roblox_history_3d",
+        )
+
+        # Blueprint planner coerces even an explicit Roblox style_id on tutorial videos
+        a1_tut, a2_tut = self._sample_project(niche="Tutorials & How-To", topic="Python Tutorial for Beginners")
+        sc_tut = a2_tut.scenes[0].model_copy(
+            update={
+                "chapter_label": "Step 1: Setup Virtual Environment",
+                "voiceover_text": "In this Python tutorial step, we create a virtual environment and install dependencies cleanly.",
+                "visual_prompt_veo_omni": "Clean 3D workflow pipeline showing code setup, virtual env, and package execution",
+                "on_screen_callout": "PYTHON VENV SETUP",
+            }
+        )
+        for bad_style in ("roblox_history_3d", "roblox_viral_story_3d", "fern_noir_3d"):
+            bp = plan_threejs_scene_blueprint(sc_tut, a1_tut, style_id=bad_style, use_ai_director=False)
+            self.assertIn(bp["style_id"], TUTORIAL_NON_ROBLOX_STYLES)
+            self.assertEqual(bp["set_variant"], "tutorial_pipeline_3d")
+            self.assertFalse(bp.get("show_presenter", True))
+            self.assertTrue(bp.get("no_roblox_characters"))
+            self.assertEqual(bp.get("characters"), [])
+            self.assertEqual(len(bp.get("tutorial_steps", [])), 3)
+
+    def test_webgl_tutorial_pipeline_and_hard_block_roblox_custom_js(self) -> None:
+        rt = probe_threejs_runtime()
+        self.assertTrue(rt["ready"])
+
+        # 1. Real Chrome WebGL render of the pure-3D tutorial_pipeline_3d scene (zero Roblox characters)
+        a1_tut, a2_tut = self._sample_project(niche="Tutorials & How-To", topic="Docker Tutorial Step by Step")
+        sc_tut = a2_tut.scenes[0].model_copy(
+            update={
+                "chapter_label": "Build & Run Container",
+                "voiceover_text": "Step 1 writes the Dockerfile, step 2 builds the image, and step 3 starts the container.",
+                "visual_prompt_veo_omni": "Three-stage 3D architecture pipeline with flowing packets",
+                "on_screen_callout": "DOCKER PIPELINE",
+            }
+        )
+        bp_tut = plan_threejs_scene_blueprint(sc_tut, a1_tut, style_id="roblox_history_3d", use_ai_director=False)
+        self.assertEqual(bp_tut["style_id"], "topperslab_edu_3d")
+        self.assertEqual(bp_tut["set_variant"], "tutorial_pipeline_3d")
+        self.assertTrue(bp_tut["no_roblox_characters"])
+
+        out_mp4 = self.root / "tutorial_pipeline.mp4"
+        prev_png = self.root / "tutorial_pipeline_preview.png"
+        render_threejs_scene_clip(bp_tut, out_mp4, preview_png=prev_png, width=640, height=360, fps=12, duration_sec=2.0)
+        self.assertTrue(out_mp4.exists())
+        self.assertGreater(out_mp4.stat().st_size, 10000)
+        self.assertTrue(prev_png.exists())
+        arr = np.asarray(Image.open(prev_png))
+        self.assertGreater(float(arr.std()), 20.0, "Expected rich non-blank 3D tutorial pipeline render")
+
+        # 2. Direct Playwright WebGL verification: custom_scene_js calling helpers.createRobloxCharacter()
+        #    AND raw spec with style_id='roblox_history_3d' + no_roblox_characters=True MUST spawn 0 Roblox rigs!
+        probe_mjs = self.root / "probe_block_roblox.mjs"
+        probe_mjs.write_text(
+            """
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const studioDir = process.argv[2];
+const chromeExe = process.argv[3];
+const require = createRequire(path.join(studioDir, 'package.json'));
+const { chromium } = require('playwright-core');
+
+const MIME = { '.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript' };
+const server = http.createServer((req, res) => {
+  const clean = (req.url || '/').split('?')[0];
+  const rel = clean === '/' ? 'scene_stage.html' : clean.replace(/^\\/+/, '');
+  const fp = path.resolve(studioDir, rel);
+  fs.readFile(fp, (err, data) => {
+    if (err) { res.writeHead(404); res.end('NF'); return; }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream' });
+    res.end(data);
+  });
+});
+
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const port = server.address().port;
+const browser = await chromium.launch({
+  executablePath: chromeExe,
+  headless: true,
+  args: ['--no-sandbox', '--enable-webgl', '--ignore-gpu-blocklist', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+});
+const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+await page.goto(`http://127.0.0.1:${port}/scene_stage.html`, { waitUntil: 'networkidle' });
+
+const resCustom = await page.evaluate(async () => {
+  return await window.__initScene({
+    style_id: 'topperslab_edu_3d',
+    no_roblox_characters: true,
+    show_presenter: false,
+    width: 640,
+    height: 360,
+    duration_sec: 2.0,
+    custom_scene_js: `
+      scene.background = new THREE.Color('#091324');
+      const rig = helpers.createRobloxCharacter({ role_label: 'EXPLAINER' });
+      scene.add(rig.root);
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: '#00d4aa' }));
+      scene.add(box);
+      return (t) => { box.rotation.y = t; helpers.animateRobloxCharacter(rig, t, 'point_explain', 0); };
+    `,
+  });
+});
+
+const resCoerced = await page.evaluate(async () => {
+  return await window.__initScene({
+    style_id: 'roblox_history_3d',
+    set_variant: 'embassy_rooftop_evac',
+    no_roblox_characters: true,
+    show_presenter: true,
+    width: 640,
+    height: 360,
+    duration_sec: 2.0,
+  });
+});
+
+console.log(JSON.stringify({ resCustom, resCoerced }));
+await browser.close();
+server.close();
+""",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [rt["node_exe"], str(probe_mjs), str(THREEJS_STUDIO_DIR), rt["chrome_exe"]],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"WebGL probe failed: {proc.stderr}\n{proc.stdout}")
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(data["resCustom"]["ok"])
+        self.assertTrue(data["resCustom"]["usedCustom"])
+        self.assertTrue(data["resCustom"]["robloxCharactersBlocked"])
+        self.assertEqual(data["resCustom"]["rigCount"], 0, "Blocked custom_scene_js MUST spawn 0 Roblox rigs")
+        self.assertGreaterEqual(data["resCustom"]["robloxCharacterBlockedCalls"], 1)
+
+        self.assertTrue(data["resCoerced"]["ok"])
+        self.assertTrue(data["resCoerced"]["robloxCharactersBlocked"])
+        self.assertEqual(data["resCoerced"]["rigCount"], 0, "no_roblox_characters=True MUST spawn 0 Roblox rigs even if roblox style_id was passed")
+
+    def test_agent3_auto_routes_tutorial_video_to_threejs_without_roblox(self) -> None:
+        import wave
+        from backend.agent3_media_composer import run_agent3_media_pipeline
+
+        a1_tut, a2_full = self._sample_project(niche="Tutorials & How-To", topic="How to Use Git Step by Step")
+        a2_one = a2_full.model_copy(
+            update={
+                "total_scenes": 1,
+                "total_estimated_duration_sec": 3.0,
+                "scenes": [
+                    a2_full.scenes[0].model_copy(
+                        update={
+                            "duration_sec": 3.0,
+                            "chapter_label": "Git Init & Commit",
+                            "voiceover_text": "Start by running git init to create a fresh local repository.",
+                            "visual_prompt_veo_omni": "Clean 3D git workflow diagram",
+                            "custom_asset_path": "",
+                            "asset_mode": "ai_video",
+                        }
+                    )
+                ],
+            }
+        )
+
+        # Create real 2-second test MP4 clip via Three.js so Agent 3 can assemble end-to-end quickly
+        def _write_wav(path: Path, dur: float = 2.0) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(b"\x00\x00" * int(24000 * dur))
+
+        captured_threejs_calls: list[dict] = []
+
+        def _fake_threejs_batch(**kwargs):
+            captured_threejs_calls.append(kwargs)
+            cdir = Path(kwargs["custom_dir"])
+            cdir.mkdir(parents=True, exist_ok=True)
+            out_clip = cdir / "scene_001_threejs.mp4"
+            # Generate a tiny valid H.264 MP4 via ffmpeg
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            subprocess.run(
+                [
+                    ffmpeg_exe, "-y", "-f", "lavfi", "-i", "color=c=#091324:s=640x360:d=2.0:r=24",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_clip),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            return {
+                "style_id": kwargs["style_id"],
+                "scenes_rendered": [1],
+                "scenes_failed": [],
+                "video_paths": {1: str(out_clip)},
+                "preview_paths": {},
+                "backdrops_generated": [],
+                "total_credits_used": 0,
+            }
+
+        def _fake_tts(text, ssml_voice_cues, out_wav, **kwargs):
+            _write_wav(Path(out_wav), 2.0)
+            return Path(out_wav), 2.0, "mock_tts"
+
+        def _fake_thumb(out_path, **kwargs):
+            Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (1280, 720), (9, 19, 36)).save(out_path, format="PNG")
+            return Path(out_path), "mock_thumb"
+
+        def _fake_bgm(out_wav, **kwargs):
+            _write_wav(Path(out_wav), 2.5)
+            Path(out_wav).with_suffix(".engine.txt").write_text("mock_bgm", encoding="utf-8")
+            return Path(out_wav)
+
+        cfg = OmniStudioConfig(projects_dir=self.root / "projects", gemini_api_key="")
+        self.db.create_project(
+            topic=a1_tut.topic,
+            niche=a1_tut.niche,
+            language_tone=a1_tut.language_tone,
+            target_minutes=1.0,
+            project_id="proj_tut_auto",
+        )
+
+        with (
+            patch("backend.threejs_video_engine.probe_threejs_runtime", return_value={"ready": True, "missing": []}),
+            patch("backend.threejs_video_engine.run_threejs_batch_pipeline", side_effect=_fake_threejs_batch),
+            patch("backend.agent3_media_composer.synthesize_scene_voiceover", side_effect=_fake_tts),
+            patch("backend.agent3_media_composer.generate_high_ctr_thumbnail", side_effect=_fake_thumb),
+            patch("backend.agent3_media_composer.generate_niche_bgm_stem", side_effect=_fake_bgm),
+            patch("backend.agent3_media_composer._generate_character_anchor_portrait") as mock_anchor,
+        ):
+            out = run_agent3_media_pipeline(
+                project_id="proj_tut_auto",
+                agent1=a1_tut,
+                agent2=a2_one,
+                render_quality="zero_cost_studio",
+                zero_cost_auto_stock_missing=True,
+                enable_foley_sfx=False,
+                use_ai_thumbnail=False,
+                config=cfg,
+                db=self.db,
+            )
+
+        self.assertEqual(len(captured_threejs_calls), 1, "Tutorial video MUST automatically invoke Three.js batch pipeline")
+        self.assertIn(captured_threejs_calls[0]["style_id"], TUTORIAL_NON_ROBLOX_STYLES)
+        self.assertFalse(captured_threejs_calls[0]["use_nanobanana_backdrops"])
+        mock_anchor.assert_not_called()
+        self.assertTrue(Path(out.video_16x9_path).exists())
+        self.assertEqual(out.scene_artifacts[0].asset_source, "threejs_3d_engine")
 
 
 if __name__ == "__main__":

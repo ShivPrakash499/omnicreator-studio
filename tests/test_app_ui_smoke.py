@@ -510,6 +510,53 @@ class AppUISmokeTests(unittest.TestCase):
             cmp_btns[0].click().run()
             self.assertEqual(len(at.exception), 0, f"All-channel comparison raised: {at.exception}")
 
+    def test_step3_tutorial_defaults_to_threejs_without_roblox_styles(self) -> None:
+        mock_ch = [{"channel_id": "UC_TUT_UI", "channel_title": "TopperLab 3D", "source": "mock"}]
+        a1_d, a2_d, a3_d = self._build_sample_outputs()
+        a1_d["topic"] = "Python Tutorial for Beginners"
+        a1_d["niche"] = "Tutorials & How-To"
+        a2_d["topic"] = a1_d["topic"]
+        a2_d["niche"] = a1_d["niche"]
+        self.tmp_db.create_project(
+            topic=a1_d["topic"],
+            niche=a1_d["niche"],
+            language_tone=a1_d["language_tone"],
+            target_minutes=5.0,
+            project_id="proj_tut_ui",
+        )
+        self.tmp_db.update_project_stage("proj_tut_ui", current_step=3, agent1_data=a1_d, agent2_data=a2_d, agent3_data=a3_d)
+
+        with (
+            patch("storage.db.get_db", return_value=self.tmp_db),
+            patch("backend.agent4_youtube_publisher.list_connected_youtube_channels", return_value=mock_ch),
+            patch("backend.agent4_youtube_publisher.list_user_youtube_playlists", return_value=[]),
+            patch("backend.agent4_youtube_publisher.get_valid_youtube_credentials", return_value=(None, "mock offline")),
+        ):
+            app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+            at = AppTest.from_file(app_path, default_timeout=45)
+            at.run()
+            at.text_input(key="omni_pin_input").set_value("9999")
+            [b for b in at.button if "Unlock Studio" in (b.label or "")][0].click().run()
+
+            at.session_state["omni_project_id"] = "proj_tut_ui"
+            at.session_state["omni_topic"] = a1_d["topic"]
+            at.session_state["omni_niche"] = a1_d["niche"]
+            at.session_state["agent1_output"] = a1_d
+            at.session_state["agent2_output"] = a2_d
+            at.session_state["agent3_output"] = a3_d
+            at.session_state["omni_step"] = 3
+            at.run()
+            self.assertEqual(len(at.exception), 0, f"Step 3 tutorial UI raised: {at.exception}")
+
+            style_sb = at.selectbox(key="s3_3js_style_proj_tut_ui")
+            self.assertEqual(style_sb.value, "topperslab_edu_3d")
+            self.assertEqual(len(style_sb.options), 2)
+            self.assertTrue(all("No Roblox Characters" in opt for opt in style_sb.options), f"Unexpected style options: {style_sb.options}")
+            self.assertFalse(any("Roblox 3D" in opt or "Fern 3D" in opt for opt in style_sb.options))
+
+            one_click_btns = [b for b in at.button if b.key == "s3_3js_btn_assemble_proj_tut_ui"]
+            self.assertTrue(one_click_btns, "Expected one-click Three.js tutorial assemble button on Step 3")
+
 
 if __name__ == "__main__":
     unittest.main()

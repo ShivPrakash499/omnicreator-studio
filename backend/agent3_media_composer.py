@@ -55,6 +55,7 @@ from backend.config import (
     get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
+    is_tutorial_video,
     resolve_current_model,
     sanitize_slug,
 )
@@ -1170,14 +1171,15 @@ def _generate_ai_scene_visual(
         else None
     )
 
-    # 1. Custom User Asset Override (Google Flow / User Upload -> $0 AI cost!)
+    # 1. Custom User / Three.js 3D Asset Override (Three.js / Google Flow / User Upload -> $0 AI cost!)
     if scene.custom_asset_path and Path(scene.custom_asset_path).exists():
         custom_p = Path(scene.custom_asset_path)
         if custom_p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm"):
             if foley_out_wav is not None:
                 extract_native_video_foley(custom_p, foley_out_wav, target_duration_sec=dur)
             _normalize_video_clip_exact(custom_p, output_mp4, w=w, h=h, fps=fps, exact_frames=n_frames)
-            return output_mp4, "custom_uploaded_video"
+            src_tag = "threejs_3d_engine" if custom_p.name.endswith("_threejs.mp4") else "custom_uploaded_video"
+            return output_mp4, src_tag
         else:
             _animate_still_image_cinematic(
                 custom_p,
@@ -1875,13 +1877,14 @@ def run_agent3_media_pipeline(
 
     scenes = agent2.scenes
     total_scenes = len(scenes)
+    tutorial_video_mode = is_tutorial_video(agent1.niche, agent1.topic)
 
     database.clear_project_jobs(project_id, job_type="media_stage")
     # Seed stage trackers so UI shows clean, readable progress immediately
     stage_defs = [
         ("voiceover", "1. Voiceover Narration"),
         ("thumbnail", "2. Video Thumbnail"),
-        ("visuals_16x9", "3. AI Cinema Scenes"),
+        ("visuals_16x9", "3. Three.js 3D Tutorial Scenes" if tutorial_video_mode else "3. AI Cinema Scenes"),
         ("bgm_mix", "4. Background Music & Sound Effects"),
         ("assemble_16x9", "5. Full HD Video & Subtitles"),
         ("assemble_9x16", "6. Vertical Shorts Cutdown"),
@@ -1976,8 +1979,85 @@ def run_agent3_media_pipeline(
     if using_sewn_master and sewn_total_dur < 2.0:
         using_sewn_master = False
 
+    # Mandatory Three.js 3D Engine routing for Tutorial / How-To / Educational Explainer videos
+    # (Strictly character-free 3D visuals — ZERO Roblox explainer characters!)
+    tutorial_threejs_ready = False
+    if tutorial_video_mode and not using_sewn_master and render_quality != "fast_studio_preview":
+        from backend.threejs_video_engine import (
+            auto_recommend_threejs_style,
+            probe_threejs_runtime,
+            run_threejs_batch_pipeline,
+        )
+
+        rt_3js = probe_threejs_runtime()
+        tutorial_threejs_ready = bool(rt_3js.get("ready"))
+        if tutorial_threejs_ready:
+            # Ensure every tutorial scene uses a real 3D video clip (replace missing or static image assets with Three.js 3D)
+            missing_for_threejs = []
+            for sc_t in scenes:
+                cap = (sc_t.custom_asset_path or "").strip()
+                cap_p = Path(cap) if cap else None
+                has_video_clip = bool(
+                    cap_p
+                    and cap_p.exists()
+                    and cap_p.stat().st_size > 16384
+                    and cap_p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm")
+                )
+                if not has_video_clip:
+                    if cap:
+                        sc_t.custom_asset_path = ""
+                        sc_t.asset_mode = "ai_video"
+                    missing_for_threejs.append(sc_t)
+            if missing_for_threejs:
+                tut_style = auto_recommend_threejs_style(agent1.niche, topic=agent1.topic)
+                custom_assets_dir = proj_dir / "custom_assets"
+                custom_assets_dir.mkdir(parents=True, exist_ok=True)
+                database.upsert_job(
+                    job_id=f"{project_id}_visuals_16x9",
+                    project_id=project_id,
+                    job_type="media_stage",
+                    scene_index=3,
+                    label=stage_defs[2][1],
+                    status="running",
+                    progress_pct=8,
+                    message=f"Rendering {len(missing_for_threejs)} tutorial scene(s) via Three.js 3D engine (no Roblox characters)...",
+                )
+                tj_res = run_threejs_batch_pipeline(
+                    project_id=project_id,
+                    task_key=f"{project_id}_auto_threejs_tutorial",
+                    agent1=agent1,
+                    agent2=agent2,
+                    custom_dir=custom_assets_dir,
+                    style_id=tut_style,
+                    width=1280,
+                    height=720,
+                    fps=int(cfg.fps),
+                    skip_attached_scenes=True,
+                    use_ai_director=bool(cfg.has_valid_gemini_key),
+                    generate_custom_js=False,
+                    use_nanobanana_backdrops=False,
+                    show_callout=False,
+                    show_role_badges=False,
+                    scene_durations={int(sc_d.scene_index): float(voice_results[sc_d.scene_index][1]) for sc_d in scenes},
+                    flow_mcp_url=flow_mcp_url,
+                    nano_banana_tier=nano_banana_tier,
+                    config=cfg,
+                    db=database,
+                )
+                vpaths = tj_res.get("video_paths") or {}
+                for sc_t in scenes:
+                    if int(sc_t.scene_index) in vpaths:
+                        sc_t.asset_mode = "custom_upload"
+                        sc_t.custom_asset_path = str(vpaths[int(sc_t.scene_index)])
+        else:
+            logger.warning(
+                "Tutorial video detected for '%s', but Three.js runtime is incomplete (%s); continuing with standard pipeline.",
+                agent1.topic,
+                ", ".join(rt_3js.get("missing") or []),
+            )
+
     # Optional $0 Stock Fill for any still-missing scenes before Thumbnail & Visual Stages
-    if is_zero_cost_mode and zero_cost_auto_stock_missing and not using_sewn_master:
+    if is_zero_cost_mode and zero_cost_auto_stock_missing and not using_sewn_master and not tutorial_threejs_ready:
         missing_for_stock = [
             sc for sc in scenes
             if not (
@@ -2177,7 +2257,12 @@ def run_agent3_media_pipeline(
         not (s.custom_asset_path and Path(s.custom_asset_path).exists())
         for s in scenes
     )
-    if render_quality not in ("fast_studio_preview", "zero_cost_studio") and needs_ai_visuals and cfg.has_valid_gemini_key:
+    if (
+        not tutorial_video_mode
+        and render_quality not in ("fast_studio_preview", "zero_cost_studio")
+        and needs_ai_visuals
+        and cfg.has_valid_gemini_key
+    ):
         database.upsert_job(
             job_id=f"{project_id}_visuals_16x9",
             project_id=project_id,
