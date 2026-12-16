@@ -557,6 +557,98 @@ class AppUISmokeTests(unittest.TestCase):
             one_click_btns = [b for b in at.button if b.key == "s3_3js_btn_assemble_proj_tut_ui"]
             self.assertTrue(one_click_btns, "Expected one-click Three.js tutorial assemble button on Step 3")
 
+    def test_short_only_mode_steps_1_to_4_ui_smoke(self) -> None:
+        from backend.agent1_seo_storyboard import run_agent1_seo_and_storyboard
+        from backend.agent2_scene_scripter import run_agent2_scene_scripting
+        from backend.config import OmniStudioConfig
+
+        mock_ch = [{"channel_id": "UC_SHORT_UI", "channel_title": "Shorts Demo Channel", "source": "mock"}]
+        cfg_off = OmniStudioConfig(projects_dir=self.root / "projects", gemini_api_key="", youtube_api_key="")
+        with (
+            patch.object(OmniStudioConfig, "has_valid_gemini_key", False),
+            patch("backend.agent1_seo_storyboard.fetch_youtube_autocomplete_keywords", return_value=[]),
+        ):
+            a1_sh = run_agent1_seo_and_storyboard(
+                topic="How Black Holes Evaporate",
+                niche="Science & Space",
+                language_tone="English (Global Dynamic)",
+                target_duration_minutes=0.75,
+                video_format="short_only",
+                config=cfg_off,
+            )
+            a2_sh = run_agent2_scene_scripting(a1_sh, config=cfg_off)
+        proj_dir = self.root / "proj_short_ui"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        thumb_16 = proj_dir / "thumb_16x9.png"
+        thumb_9 = proj_dir / "thumb_9x16.png"
+        Image.new("RGB", (640, 360), (20, 30, 60)).save(thumb_16, format="PNG")
+        Image.new("RGB", (360, 640), (20, 30, 60)).save(thumb_9, format="PNG")
+        dummy_short_mp4 = proj_dir / "OMNI_SHORTS_9x16.mp4"
+        dummy_short_mp4.write_bytes(b"\x00" * 32768)
+        a3_sh = Agent3Output(
+            project_dir=str(proj_dir),
+            video_format="short_only",
+            video_16x9_path="",
+            video_9x16_shorts_path=str(dummy_short_mp4),
+            thumbnail_16x9_path=str(thumb_16),
+            thumbnail_9x16_path=str(thumb_9),
+            ass_subtitles_16x9_path="",
+            ass_subtitles_9x16_path=str(proj_dir / "subs_9x16.ass"),
+            bgm_stem_path=str(proj_dir / "bgm.wav"),
+            final_duration_sec=45.0,
+            shorts_duration_sec=45.0,
+            short_hook_script=a1_sh.hook_script_0_45s,
+            scene_count_rendered=len(a2_sh.scenes),
+            exact_chapters_text="00:00 Hook",
+        )
+
+        with (
+            patch("storage.db.get_db", return_value=self.tmp_db),
+            patch("backend.agent4_youtube_publisher.list_connected_youtube_channels", return_value=mock_ch),
+            patch("backend.agent4_youtube_publisher.list_user_youtube_playlists", return_value=[]),
+            patch("backend.agent4_youtube_publisher.get_valid_youtube_credentials", return_value=(None, "mock offline")),
+            patch("backend.agent1_seo_storyboard.run_agent1_seo_and_storyboard", return_value=a1_sh),
+        ):
+            app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+            at = AppTest.from_file(app_path, default_timeout=45)
+            at.run()
+            at.text_input(key="omni_pin_input").set_value("9999")
+            [b for b in at.button if "Unlock Studio" in (b.label or "")][0].click().run()
+
+            # Step 1: Select Short Video Only format and create a Short plan on any topic
+            at.session_state["omni_step"] = 1
+            at.run()
+            self.assertEqual(len(at.exception), 0, f"Step 1 init raised: {at.exception}")
+
+            at.radio(key="input_video_format_field").set_value("short_only").run()
+            self.assertEqual(len(at.exception), 0, f"Switching to short_only raised: {at.exception}")
+            slider_keys = {s.key for s in at.slider if s.key}
+            self.assertIn("input_short_sec_field", slider_keys, "Expected Short Length (sec) slider in short_only mode")
+
+            at.text_input(key="input_topic_field").set_value("How Black Holes Evaporate")
+            plan_btns = [b for b in at.button if "Create Short Video Plan" in (b.label or "")]
+            self.assertTrue(plan_btns, "Expected 'Create Short Video Plan' button in short_only mode")
+            plan_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Step 1 Short plan creation raised: {at.exception}")
+
+            created_pid = at.session_state["omni_project_id"]
+            self.assertEqual(self.tmp_db.get_project(created_pid)["video_format"], "short_only")
+
+            # Step 2, Step 3, Step 4 in Short Video Only mode
+            at.session_state["agent2_output"] = a2_sh.model_dump()
+            at.session_state["agent3_output"] = a3_sh.model_dump()
+            for stp in (2, 3, 4):
+                at.session_state["omni_step"] = stp
+                at.run()
+                self.assertEqual(len(at.exception), 0, f"Step {stp} short_only raised: {at.exception}")
+                if stp == 3:
+                    res_sb = at.selectbox(key=f"s3_3js_res_{created_pid}")
+                    self.assertIn("9:16", res_sb.value, f"Expected 9:16 default resolution in Step 3, got {res_sb.value}")
+                if stp == 4:
+                    btn_keys_s4 = {b.key for b in at.button if b.key}
+                    self.assertNotIn(f"btn_pub_long_{created_pid}", btn_keys_s4, "Long 16:9 publish button MUST be hidden in short_only mode")
+                    self.assertIn(f"btn_pub_short_{created_pid}", btn_keys_s4, "Standalone Short publish button MUST be present on Step 4")
+
 
 if __name__ == "__main__":
     unittest.main()

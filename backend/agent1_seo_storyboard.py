@@ -206,94 +206,164 @@ def _build_dynamic_baseline_storyboard(
     competitors: List[CompetitorVideoInsight],
     autocomplete_kws: List[str],
     series_context: Optional[Dict[str, Any]] = None,
+    video_format: str = "long_and_short",
 ) -> Agent1Output:
     """
     Constructs a 100% generic, niche-adapted baseline `Agent1Output` for ANY topic & niche,
-    used both as structural scaffolding for Gemini refinement and as a resilient offline fallback.
+    supporting both Long-Form (`long_and_short`) and Standalone Vertical Shorts (`short_only`).
     """
     prof = get_niche_profile(niche)
-    total_sec = max(60.0, float(target_duration_minutes) * 60.0)
+    is_short_only = str(video_format or "").strip() == "short_only"
+    eff_format = "short_only" if is_short_only else "long_and_short"
+    total_sec = (
+        max(15.0, min(180.0, float(target_duration_minutes) * 60.0))
+        if is_short_only
+        else max(60.0, float(target_duration_minutes) * 60.0)
+    )
     is_hinglish = "hinglish" in language_tone.lower()
     is_hindi = "hindi" in language_tone.lower() and not is_hinglish
 
-    # Proportional beat durations guaranteeing 0:00-0:45 Visual Hook + Micro-Retention Loops every 60-90s
-    hook_dur = min(45.0, round(total_sec * 0.13, 1))
-    rem = total_sec - hook_dur
-    beat_specs = [
-        (
-            1,
-            "Visual_Hook_0_45s",
-            f"The Surprising Hook Behind {topic}",
-            hook_dur,
-            f"Open mid-action on the most counter-intuitive real-world consequence of {topic}. Establish immediate high stakes and promise a clear visual breakdown without any slow intro.",
-            "Cold-open visual paradox + pattern-interrupt question in first 8 seconds",
-            f"Sweeping low-angle 35mm anamorphic tracking shot throwing the viewer directly into {topic} in vivid real-world motion, volumetric rim light cutting through atmospheric mist; {prof['visual_style']}",
-        ),
-        (
-            2,
-            "Core_Act",
-            f"How {topic} Actually Works Under the Hood",
-            round(rem * 0.22, 1),
-            f"Break down the foundational mechanism and origin story of {topic} using concrete visual metaphors and zero jargon.",
-            "8-second visual angle reset + tactile macro reveal",
-            f"Intimate 100mm macro dolly push-in revealing the intricate physical heart and inner mechanics of {topic} bathed in dramatic directional studio light and fine floating dust motes",
-        ),
-        (
-            3,
-            "Micro_Retention_Loop",
-            f"The Hidden Turning Point Nobody Talks About",
-            round(rem * 0.20, 1),
-            f"Introduce an unexpected twist or key inflection point in {topic}, supported by dramatic visual contrast and real-world scale.",
-            "60-90s retention loop: pose an unresolved puzzle with a dramatic lighting & perspective shift",
-            f"Moody chiaroscuro Steadicam arc shifting from shadow into radiant amber/cyan light to dramatize the hidden turning point behind {topic}, rich shallow depth of field",
-        ),
-        (
-            4,
-            "Core_Act",
-            f"Real-World Impact & Case Studies of {topic}",
-            round(rem * 0.22, 1),
-            f"Walk through 2 vivid real-world scenarios showing how {topic} reshapes everyday decisions, industry economics, or future outcomes.",
-            "High-energy aerial-to-street scale shift showcasing tangible real-world impact",
-            f"Soaring aerial twilight drone descent transitioning into bustling lived-in real-world scenes showing {topic} transforming everyday life in {niche} cinematography",
-        ),
-        (
-            5,
-            "Climax_Aha",
-            f"The Biggest Misconception & 'Aha!' Reveal",
-            round(rem * 0.22, 1),
-            f"Expose the #1 myth or costly mistake people make about {topic}, resolving the opening hook with a memorable framework.",
-            "Climax pattern interrupt: dramatic slow-motion 120fps visual metaphor unlocking the 'Aha!' insight",
-            f"Breathtaking slow-motion 120fps theatrical shot with dramatic backlit silhouette and luminous volumetric beam resolving the central mystery of {topic}",
-        ),
-        (
-            6,
-            "Outro_CTA",
-            f"What Happens Next & Your Take",
-            round(rem * 0.14, 1),
-            f"Deliver a crisp 1-sentence future takeaway on {topic} and launch a thought-provoking question driving comments and subscriptions.",
-            "Comment debate prompt + expansive cinematic horizon finale",
-            f"Majestic reverse crane pull-back at golden hour overlooking a vast glowing horizon symbolizing the future of {topic}, timeless IMAX dynamic range",
-        ),
-    ]
+    if is_short_only:
+        b1 = max(4.0, round(total_sec * 0.20, 1))
+        b2 = max(5.0, round(total_sec * 0.34, 1))
+        b3 = max(5.0, round(total_sec * 0.30, 1))
+        b4 = max(4.0, round(total_sec - (b1 + b2 + b3), 1))
+        beat_specs = [
+            (
+                1,
+                "Visual_Hook_0_45s",
+                f"Scroll-Stopping Hook: {topic}",
+                b1,
+                f"Hit viewers in the first 2 seconds with the boldest visual paradox or surprising fact about {topic} — zero slow intro.",
+                "Instant 2-second vertical scroll-stopper + visual pattern interrupt",
+                f"Dynamic 9:16 vertical portrait low-angle push-in centered tightly on {topic} in vivid motion, bold rim lighting; {prof['visual_style']}",
+            ),
+            (
+                2,
+                "Core_Act",
+                f"How {topic} Really Works",
+                b2,
+                f"Deliver the core mechanism, key steps, or rapid visual breakdown of {topic} with fast 5-6 second visual resets.",
+                "Rapid 5-second visual reset with dramatic vertical foreground-to-background depth",
+                f"Crisp 9:16 vertical close-up macro reveal of the central mechanism behind {topic} bathed in vibrant studio contrast",
+            ),
+            (
+                3,
+                "Climax_Aha",
+                f"The Mind-Blowing Reveal",
+                b3,
+                f"Deliver the sharpest 'Aha!' twist, payoff, or key mistake people make about {topic} with maximum visual punch.",
+                "Climax visual punch-in revealing the unexpected twist",
+                f"High-impact 9:16 vertical slow-motion reveal with glowing rim light resolving the twist behind {topic}",
+            ),
+            (
+                4,
+                "Outro_CTA",
+                f"Final Takeaway & Loop CTA",
+                b4,
+                f"Drop one memorable closing punchline about {topic} that loops seamlessly back into the hook and invites comments & subscribes.",
+                "Seamless loop ending + crisp comment trigger",
+                f"Sweeping 9:16 vertical pull-back revealing the grand payoff of {topic} with dramatic lighting",
+            ),
+        ]
+    else:
+        # Proportional beat durations guaranteeing 0:00-0:45 Visual Hook + Micro-Retention Loops every 60-90s
+        hook_dur = min(45.0, round(total_sec * 0.13, 1))
+        rem = total_sec - hook_dur
+        beat_specs = [
+            (
+                1,
+                "Visual_Hook_0_45s",
+                f"The Surprising Hook Behind {topic}",
+                hook_dur,
+                f"Open mid-action on the most counter-intuitive real-world consequence of {topic}. Establish immediate high stakes and promise a clear visual breakdown without any slow intro.",
+                "Cold-open visual paradox + pattern-interrupt question in first 8 seconds",
+                f"Sweeping low-angle 35mm anamorphic tracking shot throwing the viewer directly into {topic} in vivid real-world motion, volumetric rim light cutting through atmospheric mist; {prof['visual_style']}",
+            ),
+            (
+                2,
+                "Core_Act",
+                f"How {topic} Actually Works Under the Hood",
+                round(rem * 0.22, 1),
+                f"Break down the foundational mechanism and origin story of {topic} using concrete visual metaphors and zero jargon.",
+                "8-second visual angle reset + tactile macro reveal",
+                f"Intimate 100mm macro dolly push-in revealing the intricate physical heart and inner mechanics of {topic} bathed in dramatic directional studio light and fine floating dust motes",
+            ),
+            (
+                3,
+                "Micro_Retention_Loop",
+                f"The Hidden Turning Point Nobody Talks About",
+                round(rem * 0.20, 1),
+                f"Introduce an unexpected twist or key inflection point in {topic}, supported by dramatic visual contrast and real-world scale.",
+                "60-90s retention loop: pose an unresolved puzzle with a dramatic lighting & perspective shift",
+                f"Moody chiaroscuro Steadicam arc shifting from shadow into radiant amber/cyan light to dramatize the hidden turning point behind {topic}, rich shallow depth of field",
+            ),
+            (
+                4,
+                "Core_Act",
+                f"Real-World Impact & Case Studies of {topic}",
+                round(rem * 0.22, 1),
+                f"Walk through 2 vivid real-world scenarios showing how {topic} reshapes everyday decisions, industry economics, or future outcomes.",
+                "High-energy aerial-to-street scale shift showcasing tangible real-world impact",
+                f"Soaring aerial twilight drone descent transitioning into bustling lived-in real-world scenes showing {topic} transforming everyday life in {niche} cinematography",
+            ),
+            (
+                5,
+                "Climax_Aha",
+                f"The Biggest Misconception & 'Aha!' Reveal",
+                round(rem * 0.22, 1),
+                f"Expose the #1 myth or costly mistake people make about {topic}, resolving the opening hook with a memorable framework.",
+                "Climax pattern interrupt: dramatic slow-motion 120fps visual metaphor unlocking the 'Aha!' insight",
+                f"Breathtaking slow-motion 120fps theatrical shot with dramatic backlit silhouette and luminous volumetric beam resolving the central mystery of {topic}",
+            ),
+            (
+                6,
+                "Outro_CTA",
+                f"What Happens Next & Your Take",
+                round(rem * 0.14, 1),
+                f"Deliver a crisp 1-sentence future takeaway on {topic} and launch a thought-provoking question driving comments and subscriptions.",
+                "Comment debate prompt + expansive cinematic horizon finale",
+                f"Majestic reverse crane pull-back at golden hour overlooking a vast glowing horizon symbolizing the future of {topic}, timeless IMAX dynamic range",
+            ),
+        ]
 
     beats: List[StoryboardBeat] = []
     cursor = 0.0
+    min_beat_dur = 4.0 if is_short_only else 12.0
     for bid, phase, btitle, bdur, nsumm, rdev, vdir in beat_specs:
+        d_clamped = max(min_beat_dur, bdur)
         beats.append(
             StoryboardBeat(
                 beat_id=bid,
                 phase=phase,  # type: ignore[arg-type]
                 beat_title=btitle,
                 start_sec=round(cursor, 1),
-                duration_sec=max(12.0, bdur),
+                duration_sec=d_clamped,
                 narrative_summary=nsumm,
                 retention_device=rdev,
                 visual_direction=vdir,
             )
         )
-        cursor += max(12.0, bdur)
+        cursor += d_clamped
 
-    if is_hinglish:
+    if is_short_only:
+        sec_int = int(round(total_sec))
+        if is_hinglish:
+            hook_script = f"Ruko! {topic} ka yeh secret 99% log miss kar dete hain — sirf {sec_int} seconds mein poora sach dekho!"
+            climax_aha = f"Asli game-changer yahi hai: {topic} mein sabse bada twist wahan chhupa hai jahan koi dhyan nahi deta!"
+            outro_cta = f"Kya aapko pehle yeh pata tha? Comment mein batao aur daily Shorts ke liye subscribe zaroor karo!"
+            short_hook = hook_script
+        elif is_hindi:
+            hook_script = f"रुकिए! {topic} का यह सच 99% लोग नहीं जानते — सिर्फ़ {sec_int} सेकंड में पूरा रहस्य समझिए!"
+            climax_aha = f"सबसे बड़ा मोड़ यहीं है: {topic} की असली ताक़त इसके भीतर छिपे उस नियम में है जिसे सब नज़रअंदाज़ कर देते हैं!"
+            outro_cta = f"क्या आप यह पहले से जानते थे? कमेंट में बताइए और ऐसे ही शॉर्ट्स के लिए सब्सक्राइब करें!"
+            short_hook = hook_script
+        else:
+            hook_script = f"Stop scrolling — 99% of people miss the real truth behind {topic}. Watch how it works in {sec_int} seconds!"
+            climax_aha = f"Here is the twist nobody expects: the hidden mechanism driving {topic} flips everything upside down!"
+            outro_cta = f"Did you know this? Drop your take in the comments and subscribe for more bite-sized breakdowns!"
+            short_hook = hook_script
+    elif is_hinglish:
         hook_script = (
             f"Ek second ruko! Kya aapne kabhi socha hai ki {topic} asliyat mein kaise puri game badal raha hai? "
             f"Zyadatar log sirf surface-level headlines dekhte hain — lekin agle {int(round(target_duration_minutes))} minutes mein "
@@ -349,11 +419,18 @@ def _build_dynamic_baseline_storyboard(
         )
 
     niche_short = niche.split("&")[0].strip()
-    titles = [
-        f"The Hidden Truth About {topic} Explained!"[:95],
-        f"How {topic} Actually Works ({niche_short} Deep Dive)"[:95],
-        f"{topic}: The 1 Mistake 95% People Make!"[:95],
-    ]
+    if is_short_only:
+        titles = [
+            f"{topic} in {int(round(total_sec))} Seconds! #Shorts"[:95],
+            f"The Hidden Truth About {topic}! #Shorts"[:95],
+            f"99% Miss This About {topic}! #Shorts"[:95],
+        ]
+    else:
+        titles = [
+            f"The Hidden Truth About {topic} Explained!"[:95],
+            f"How {topic} Actually Works ({niche_short} Deep Dive)"[:95],
+            f"{topic}: The 1 Mistake 95% People Make!"[:95],
+        ]
 
     # Build 22+ rich generic search tags combining topic, niche, and live YouTube autocomplete
     seed_tags = [
@@ -380,6 +457,13 @@ def _build_dynamic_baseline_storyboard(
         "hinglish explainer" if is_hinglish else "hindi explainer" if is_hindi else "explained simply",
         "omni studio",
     ]
+    if is_short_only:
+        seed_tags = [
+            f"{topic} shorts",
+            "youtube shorts",
+            "shorts",
+            f"{niche_short.lower()} shorts",
+        ] + seed_tags
     merged_tags: List[str] = []
     for t in autocomplete_kws + seed_tags:
         tok = t.strip()
@@ -392,19 +476,27 @@ def _build_dynamic_baseline_storyboard(
     hashtags = [
         f"#{''.join(ch for ch in topic.title() if ch.isalnum())[:24]}",
         f"#{''.join(ch for ch in niche_short.title() if ch.isalnum())[:20]}",
-        "#DeepDive",
-        "#Explained",
-        "#YouTubeDocumentary",
+        "#Shorts" if is_short_only else "#DeepDive",
+        "#YouTubeShorts" if is_short_only else "#Explained",
+        "#Explained" if is_short_only else "#YouTubeDocumentary",
     ]
 
-    seo_description = (
-        f"Discover the complete visual breakdown of {topic} ({niche}). "
-        f"From the surprising real-world hook to data-backed insights and the #1 misconception most people miss — "
-        f"everything explained clearly in {language_tone.split('(')[0].strip()}.\n\n"
-        f"⏱️ CHAPTER TIMESTAMPS:\n{timestamps_block}\n\n"
-        f"💬 JOIN THE DISCUSSION:\nWhat surprised you most about {topic}? Comment below!\n\n"
-        + " ".join(hashtags)
-    )
+    if is_short_only:
+        seo_description = (
+            f"{topic} explained fast in {int(round(total_sec))} seconds! "
+            f"Watch till the end for the biggest insight in {niche}.\n\n"
+            f"💬 What do you think about {topic}? Comment below & subscribe!\n\n"
+            + " ".join(hashtags)
+        )
+    else:
+        seo_description = (
+            f"Discover the complete visual breakdown of {topic} ({niche}). "
+            f"From the surprising real-world hook to data-backed insights and the #1 misconception most people miss — "
+            f"everything explained clearly in {language_tone.split('(')[0].strip()}.\n\n"
+            f"⏱️ CHAPTER TIMESTAMPS:\n{timestamps_block}\n\n"
+            f"💬 JOIN THE DISCUSSION:\nWhat surprised you most about {topic}? Comment below!\n\n"
+            + " ".join(hashtags)
+        )
 
     top_comp_vibe = (
         f"Inspired by top-performing video '{competitors[0].title}' ({competitors[0].view_count:,} views): {prof['music_vibe']}"
@@ -467,6 +559,7 @@ def _build_dynamic_baseline_storyboard(
         topic=topic,
         niche=niche,
         language_tone=language_tone,
+        video_format=eff_format,  # type: ignore[arg-type]
         target_duration_minutes=target_duration_minutes,
         competitor_insights=competitors,
         common_audience_questions=[
@@ -512,13 +605,16 @@ def run_agent1_seo_and_storyboard(
     language_tone: str,
     *,
     target_duration_minutes: float = 6.0,
+    video_format: str = "long_and_short",
     series_context: Optional[Dict[str, Any]] = None,
     config: Optional[OmniStudioConfig] = None,
 ) -> Agent1Output:
     """
-    Executes Agent 1 (Search, SEO & Storyboard Agent) for ANY Topic, Niche, and Language/Tone.
+    Executes Agent 1 (Search, SEO & Storyboard Agent) for ANY Topic, Niche, Format (`long_and_short` or `short_only`), and Language/Tone.
     """
     cfg = config or OmniStudioConfig()
+    eff_format = "short_only" if str(video_format or "").strip() == "short_only" else "long_and_short"
+    is_short_only = eff_format == "short_only"
     competitors = scan_youtube_top_videos(topic, niche, api_key=cfg.youtube_api_key, max_results=6)
     autocomplete_kws = fetch_youtube_autocomplete_keywords(topic, niche, language_tone=language_tone)
     baseline = _build_dynamic_baseline_storyboard(
@@ -529,6 +625,7 @@ def run_agent1_seo_and_storyboard(
         competitors,
         autocomplete_kws,
         series_context=series_context,
+        video_format=eff_format,
     )
 
     if not cfg.has_valid_gemini_key:
@@ -583,13 +680,24 @@ def run_agent1_seo_and_storyboard(
                 f"- COLD OPEN RULE: Invert the timeline in Beat 1 (0:00–0:45)! Open mid-climax or high-tension crisis featuring {series_context.get('lead_character_name') or 'the lead'} before flashing back.\n"
                 f"- CLIFFHANGER RULE: End `outro_cta_script` and fill `next_episode_cliffhanger` with a suspenseful unresolved twist previewing Episode #{int(series_context.get('episode_number') or 1) + 1:02d}.\n"
             )
+        target_total_sec = int(round(max(15.0, float(target_duration_minutes) * 60.0)))
+        format_directive = (
+            f"VIDEO FORMAT: STANDALONE VERTICAL YOUTUBE SHORT ONLY (9:16 Portrait · {target_total_sec} seconds total)\n"
+            f"- This project is a COMPLETE standalone Short — NOT a teaser for a long video!\n"
+            f"- Build 4 tight `storyboard_beats` totaling ~{target_total_sec} seconds: Beat 1 `Visual_Hook_0_45s` (first 5-10s scroll-stopper), Beat 2 `Core_Act` (fast core explanation/action), Beat 3 `Climax_Aha` (big payoff/reveal), Beat 4 `Outro_CTA` (looping takeaway + comment/subscribe CTA — DO NOT tell viewers to click a separate full video link!).\n"
+            f"- Frame EVERY `visual_direction` for vertical 9:16 portrait composition (centered tall subject, dramatic vertical depth).\n"
+            f"- Include `#Shorts` cleanly in `title_options`, `seo_description`, and `tags`.\n"
+            if is_short_only
+            else f"VIDEO FORMAT: Full-Length Horizontal Video (16:9 · {target_duration_minutes:.1f} minutes / {target_total_sec} seconds) + Auto 9:16 Hook Short\n"
+        )
         prompt = (
             f"You are Agent 1 (Search, SEO & High-Retention Storyboard Director) inside OMNI STUDIO.\n"
             f"Target Topic: {topic}\n"
             f"Niche: {niche}\n"
             f"Language & Tone: {language_tone}\n"
             f"{strict_lang_directive}"
-            f"Target Video Duration: {target_duration_minutes:.1f} minutes ({int(target_duration_minutes * 60)} seconds)\n"
+            f"{format_directive}"
+            f"Target Video Duration: {target_duration_minutes:.2f} minutes ({target_total_sec} seconds)\n"
             f"Niche Visual Aesthetic: {prof['visual_style']}\n"
             f"Top YouTube Videos Discovered via API: {json.dumps(comp_summary, ensure_ascii=False)}\n"
             f"YouTube Autocomplete Keywords: {autocomplete_kws[:15]}\n"
@@ -598,12 +706,12 @@ def run_agent1_seo_and_storyboard(
             f"1. Research current facts, high-retention hooks, and common viewer questions for '{topic}' using Google Search.\n"
             f"2. Write 3 genuinely irresistible, SEO-rich high-CTR YouTube titles (< 70 chars each) strictly in {language_tone} and set `selected_title`.\n"
             f"3. Provide at least 22 targeted search tags in `tags` matching {language_tone} ONLY (and write `seo_description` strictly in {language_tone}).\n"
-            f"4. Build 6 to 8 `storyboard_beats` totaling ~{int(target_duration_minutes * 60)}s:\n"
-            f"   - Beat 1 MUST be `Visual_Hook_0_45s` (0:00-0:45 max, immediate mystery/application, zero intro monologue).\n"
-            f"   - Include `Micro_Retention_Loop` beats every 60-90 seconds.\n"
-            f"   - Include a `Climax_Aha` beat exposing the #1 misconception/mistake.\n"
+            f"4. Build {'4 rapid `storyboard_beats`' if is_short_only else '6 to 8 `storyboard_beats`'} totaling ~{target_total_sec}s:\n"
+            f"   - Beat 1 MUST be `Visual_Hook_0_45s` ({'first 5-10s instant scroll-stopper' if is_short_only else '0:00-0:45 max, immediate mystery/application'}, zero intro monologue).\n"
+            + ("" if is_short_only else "   - Include `Micro_Retention_Loop` beats every 60-90 seconds.\n")
+            + f"   - Include a `Climax_Aha` beat exposing the #1 misconception/mistake or big payoff.\n"
             f"   - End with an `Outro_CTA` beat driving comments & subscriptions.\n"
-            f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable real-world locations, physical subjects in motion, lighting atmosphere, and camera framing (e.g., rain-soaked twilight streets, glowing macro hardware, sweeping aerial landscapes). NEVER ask for flat charts, PowerPoint slides, summary cards, wireframe grids, or text panels.\n"
+            f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable real-world locations, physical subjects in motion, lighting atmosphere, and {'9:16 vertical portrait' if is_short_only else '16:9 widescreen'} framing. NEVER ask for flat charts, PowerPoint slides, summary cards, wireframe grids, or text panels.\n"
             f"5. Write `hook_script_0_45s`, `climax_misconception_aha`, and `outro_cta_script` strictly and authentically in {language_tone}.\n"
             f"6. Craft `bgm_style_reference` specifically matched to the exact culture, era, and emotional soul of '{topic}' for Google Lyria-002 instrumental scoring (e.g. expressive bansuri flute, warm tanpura drone, sitar/sarangi, subtle temple pakhawaj & sweeping Indian orchestral strings for Indian devotional/mythological stories; deep cello & brass for history; analog synth for AI; strictly instrumental, zero vocals/singing).\n"
             f"7. Craft `thumbnail_hook_headline` (2-4 punchy words in {thumb_lang_rule}), `thumbnail_badge_label` (1-2 crisp words in {thumb_lang_rule}), and "
@@ -613,10 +721,7 @@ def run_agent1_seo_and_storyboard(
             f"     (a) `character_bible`: A hyper-specific, immutable 45-70 word visual lock naming the main character (and secondary character if any) with EXACT age, facial bone structure, skin tone, eye shape, distinct forehead mark/tilak (if cultural/devotional), exact hair length & style, clean-shaven or exact beard style, exact costume colors/fabric/armor/jewelry, and signature props — so NO scene ever morphs their face or outfit! POLICY-SAFE PG-13 RULE: NEVER include graphic open wounds, bleeding, blood, gore, flesh injuries, or grotesque medical details (e.g., describe a mythic forehead scar as 'weathered dark ash mark and faint crimson vermilion tilak scar on center-forehead' instead of 'raw bleeding wound').\n"
             f"     (b) `character_anchor_prompt`: A crisp 45-65 word photorealistic 35mm cinema studio reference portrait prompt of the PRIMARY protagonist from waist-up in sharp three-quarter view against a neutral softly lit backdrop, capturing their exact face, tilak/markings, hairstyle, and iconic attire clearly (strictly PG-13, zero wounds/blood, zero text, zero watermarks).\n"
             f"   - If '{topic}' is purely abstract/technical with NO recurring character protagonist (e.g., Cryptocurrency, Quantum Computing), leave both `character_bible` and `character_anchor_prompt` as empty strings \"\".\n"
-            f"9. CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`):\n"
-            f"   - Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in {language_tone}.\n"
-            f"   - Open in the FIRST 2 seconds with an irresistible curiosity question, hidden fear, warning, or shocking mystery specific to '{topic}' that stops viewers from scrolling.\n"
-            f"   - NEVER spoil the full answer — leave an intense cliffhanger and end with an urgent 1-sentence CTA telling viewers to click the full video link in the description right now!\n"
+            f"9. {'SHORT HOOK (`short_hook_script`): Write a razor-sharp 15–25 word opening punchline for this standalone Short (do NOT mention clicking a separate long video).' if is_short_only else 'CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`): Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in ' + language_tone + ' that stops viewers from scrolling and directs them to the full video link in the description right now!'}\n"
             f"Return STRICT JSON matching the Agent1Output schema."
         )
 
@@ -645,6 +750,7 @@ def run_agent1_seo_and_storyboard(
             parsed["topic"] = topic
             parsed["niche"] = niche
             parsed["language_tone"] = language_tone
+            parsed["video_format"] = eff_format
             parsed["target_duration_minutes"] = target_duration_minutes
             if series_context and series_context.get("series_id"):
                 parsed["series_id"] = str(series_context["series_id"])

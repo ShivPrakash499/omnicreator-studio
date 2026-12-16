@@ -647,12 +647,13 @@ def generate_scene_keyframe_image(
     clean_bible = (character_bible or "").strip()
     char_note = f" Locked character appearance: {clean_bible}." if clean_bible else ""
 
+    ar_label = "9:16 vertical portrait" if aspect_ratio == "9:16" else "16:9 widescreen"
     kf_prompt = (
-        f"{safe_prompt} Photorealistic widescreen theatrical still, completely clean textless photography, "
+        f"{safe_prompt} Photorealistic {ar_label} theatrical still, completely clean textless photography, "
         f"zero video cameras, zero tripods, zero film crew, zero modern equipment, natural realistic anatomy."
     )
     kf_ref_prompt = (
-        "CHARACTER IDENTITY LOCK: Generate a photorealistic 16:9 theatrical movie still featuring the "
+        f"CHARACTER IDENTITY LOCK: Generate a photorealistic {aspect_ratio} theatrical movie still featuring the "
         "EXACT SAME person shown in the attached reference portrait — preserve the identical face, eyes, "
         "jawline, age, hair, facial hair, forehead markings/tilak, and traditional attire/colors, placed "
         f"naturally inside the scene below (do NOT copy the plain studio backdrop).{char_note}\n\n{kf_prompt}"
@@ -901,12 +902,13 @@ def run_agent3_keyframe_preview_batch(
             and _scene_mentions_character(sc, char_kws, has_explicit_flags=has_explicit_flags)
         )
         try:
+            kf_ar = "9:16" if getattr(agent1, "video_format", "long_and_short") == "short_only" else "16:9"
             _, tag = generate_scene_keyframe_image(
                 sc,
                 kf_path,
                 topic=agent1.topic,
                 niche=agent1.niche,
-                aspect_ratio="16:9",
+                aspect_ratio=kf_ar,
                 cinema_preset=cinema_preset,
                 character_anchor_bytes=character_anchor_bytes,
                 character_bible=effective_bible,
@@ -1003,12 +1005,13 @@ def regenerate_single_scene_frame(
     stale_mp4 = clips_16_dir / f"scene_{scene_index:03d}_vis.mp4"
     stale_mp4.unlink(missing_ok=True)
 
+    single_ar = "9:16" if getattr(agent1, "video_format", "long_and_short") == "short_only" else "16:9"
     return generate_scene_keyframe_image(
         target_scene,
         kf_path,
         topic=agent1.topic,
         niche=agent1.niche,
-        aspect_ratio="16:9",
+        aspect_ratio=single_ar,
         cinema_preset=cinema_preset,
         character_anchor_bytes=anchor_bytes,
         character_bible=effective_bible,
@@ -1878,17 +1881,30 @@ def run_agent3_media_pipeline(
     scenes = agent2.scenes
     total_scenes = len(scenes)
     tutorial_video_mode = is_tutorial_video(agent1.niche, agent1.topic)
+    is_short_only = getattr(agent1, "video_format", "long_and_short") == "short_only"
+    eff_video_format = "short_only" if is_short_only else "long_and_short"
+    target_ar = "9:16" if is_short_only else "16:9"
+    target_w, target_h = (1080, 1920) if is_short_only else (1920, 1080)
 
     database.clear_project_jobs(project_id, job_type="media_stage")
     # Seed stage trackers so UI shows clean, readable progress immediately
-    stage_defs = [
-        ("voiceover", "1. Voiceover Narration"),
-        ("thumbnail", "2. Video Thumbnail"),
-        ("visuals_16x9", "3. Three.js 3D Tutorial Scenes" if tutorial_video_mode else "3. AI Cinema Scenes"),
-        ("bgm_mix", "4. Background Music & Sound Effects"),
-        ("assemble_16x9", "5. Full HD Video & Subtitles"),
-        ("assemble_9x16", "6. Vertical Shorts Cutdown"),
-    ]
+    if is_short_only:
+        stage_defs = [
+            ("voiceover", "1. Voiceover Narration"),
+            ("thumbnail", "2. Shorts Cover Thumbnail"),
+            ("visuals_16x9", "3. Three.js 3D Vertical Scenes (9:16)" if tutorial_video_mode else "3. Vertical Cinema Scenes (9:16)"),
+            ("bgm_mix", "4. Background Music & Sound Effects"),
+            ("assemble_9x16", "5. Final Vertical Short (9:16) & Captions"),
+        ]
+    else:
+        stage_defs = [
+            ("voiceover", "1. Voiceover Narration"),
+            ("thumbnail", "2. Video Thumbnail"),
+            ("visuals_16x9", "3. Three.js 3D Tutorial Scenes" if tutorial_video_mode else "3. AI Cinema Scenes"),
+            ("bgm_mix", "4. Background Music & Sound Effects"),
+            ("assemble_16x9", "5. Full HD Video & Subtitles"),
+            ("assemble_9x16", "6. Vertical Shorts Cutdown"),
+        ]
     for idx, (skey, slabel) in enumerate(stage_defs, start=1):
         database.upsert_job(
             job_id=f"{project_id}_{skey}",
@@ -2029,8 +2045,8 @@ def run_agent3_media_pipeline(
                     agent2=agent2,
                     custom_dir=custom_assets_dir,
                     style_id=tut_style,
-                    width=1280,
-                    height=720,
+                    width=1080 if is_short_only else 1280,
+                    height=1920 if is_short_only else 720,
                     fps=int(cfg.fps),
                     skip_attached_scenes=True,
                     use_ai_director=bool(cfg.has_valid_gemini_key),
@@ -2090,7 +2106,7 @@ def run_agent3_media_pipeline(
                     custom_assets_dir,
                     topic=agent1.topic,
                     niche=agent1.niche,
-                    aspect_ratio="16:9",
+                    aspect_ratio=target_ar,
                     prefer_video=True,
                     pexels_api_key=pexels_api_key,
                     pixabay_api_key=pixabay_api_key,
@@ -2202,6 +2218,26 @@ def run_agent3_media_pipeline(
         thumb_9x16_path_str = str(t9_dest)
     elif (renders_dir / "thumbnail_9x16_short.png").exists() and (renders_dir / "thumbnail_9x16_short.png").stat().st_size > 2048:
         thumb_9x16_path_str = str(renders_dir / "thumbnail_9x16_short.png")
+    elif is_short_only and thumb_path.exists() and thumb_path.stat().st_size > 2048:
+        # Derive a crisp native 1080x1920 vertical Shorts cover from the generated thumbnail
+        t9_dest = renders_dir / "thumbnail_9x16_short.png"
+        try:
+            with Image.open(thumb_path) as im_src:
+                im_rgb = im_src.convert("RGB")
+                sw, sh = im_rgb.size
+                target_ratio = 9.0 / 16.0
+                if (sw / max(1, sh)) > target_ratio:
+                    new_w = max(1, int(round(sh * target_ratio)))
+                    x0 = max(0, (sw - new_w) // 2)
+                    im_crop = im_rgb.crop((x0, 0, x0 + new_w, sh))
+                else:
+                    new_h = max(1, int(round(sw / target_ratio)))
+                    y0 = max(0, (sh - new_h) // 2)
+                    im_crop = im_rgb.crop((0, y0, sw, y0 + new_h))
+                im_crop.resize((1080, 1920), Image.Resampling.LANCZOS).save(t9_dest, format="PNG")
+            thumb_9x16_path_str = str(t9_dest)
+        except Exception:
+            thumb_9x16_path_str = ""
 
     database.upsert_job(
         job_id=f"{project_id}_thumbnail",
@@ -2320,8 +2356,8 @@ def run_agent3_media_pipeline(
             _normalize_video_clip_exact(
                 sewn_p,
                 out_mp4,
-                w=1920,
-                h=1080,
+                w=target_w,
+                h=target_h,
                 fps=cfg.fps,
                 exact_frames=n_frames,
                 start_offset_sec=seg_start,
@@ -2338,8 +2374,8 @@ def run_agent3_media_pipeline(
                 _normalize_video_clip_exact(
                     out_mp4,
                     resync_tmp,
-                    w=1920,
-                    h=1080,
+                    w=target_w,
+                    h=target_h,
                     fps=cfg.fps,
                     exact_frames=n_frames,
                     trim_source_sec=forward_cap,
@@ -2372,7 +2408,7 @@ def run_agent3_media_pipeline(
                 niche=agent1.niche,
                 duration_sec=dur,
                 exact_frames=n_frames,
-                aspect_ratio="16:9",
+                aspect_ratio=target_ar,
                 render_quality=scene_quality,
                 force_ai_cinema=force_ai_cinema,
                 cinema_preset=cinema_preset,
@@ -2549,19 +2585,9 @@ def run_agent3_media_pipeline(
     )
 
     # ------------------------------------------------------------------
-    # STAGE 5: Stitch 16:9 (1080p) + Continuous 44.1kHz Stereo Audio + Burn `.ass` Subtitles
+    # STAGE 5 / 6: Assemble Final Video(s) + Continuous 44.1kHz Stereo Audio + Active `.ass` Subtitles
     # ------------------------------------------------------------------
     gc.collect()
-    database.upsert_job(
-        job_id=f"{project_id}_assemble_16x9",
-        project_id=project_id,
-        job_type="media_stage",
-        scene_index=5,
-        label=stage_defs[4][1],
-        status="running",
-        progress_pct=30,
-        message="Combining scenes, audio & captions into Full HD video...",
-    )
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     vid_16_list: List[Path] = []
     aud_16_list: List[Path] = []
@@ -2569,206 +2595,272 @@ def run_agent3_media_pipeline(
         vid_16_list.append(visual_results[sc.scene_index][0])
         aud_16_list.append(master_audio_paths[sc.scene_index])
 
-    # Seamless single continuous PCM master track (exact sample-locked to video frames!)
-    full_master_16_wav = renders_dir / "master_audio_16x9.wav"
-    concat_wav_segments(aud_16_list, full_master_16_wav)
+    final_16x9_mp4_str = ""
+    ass_16_path_str = ""
 
-    # Frame-exact concat manifest decoded directly into ONE clean CFR H.264 stream (ZERO -c:v copy overlap!)
-    concat_16_lines: List[str] = []
-    for sc, vp in zip(scenes, vid_16_list):
-        exact_d = scene_frame_counts[sc.scene_index] / float(cfg.fps)
-        concat_16_lines.append(f"file '{vp.resolve().as_posix()}'")
-        concat_16_lines.append(f"duration {exact_d:.6f}")
-    concat_16_txt = renders_dir / "concat_16x9.txt"
-    concat_16_txt.write_text("\n".join(concat_16_lines) + "\n", encoding="utf-8")
+    if is_short_only:
+        # STANDALONE SHORT-ONLY PIPELINE: Stitch ALL native 1080x1920 vertical scenes directly into OMNI_SHORTS_9x16.mp4!
+        database.upsert_job(
+            job_id=f"{project_id}_assemble_9x16",
+            project_id=project_id,
+            job_type="media_stage",
+            scene_index=5,
+            label=stage_defs[4][1],
+            status="running",
+            progress_pct=35,
+            message="Combining vertical 9:16 scenes, audio & captions into standalone Short...",
+        )
+        full_master_9_wav = renders_dir / "master_audio_9x16.wav"
+        concat_wav_segments(aud_16_list, full_master_9_wav)
 
-    ass_16_path = renders_dir / "subtitles_16x9.ass"
-    write_active_highlight_ass_file(all_words_16x9, ass_16_path, aspect_ratio="16:9")
+        concat_9_lines = []
+        for sc, vp in zip(scenes, vid_16_list):
+            exact_d = scene_frame_counts[sc.scene_index] / float(cfg.fps)
+            concat_9_lines.append(f"file '{vp.resolve().as_posix()}'")
+            concat_9_lines.append(f"duration {exact_d:.6f}")
+        concat_9_txt = renders_dir / "concat_9x16.txt"
+        concat_9_txt.write_text("\n".join(concat_9_lines) + "\n", encoding="utf-8")
 
-    final_16x9_mp4 = renders_dir / "OMNI_FINAL_16x9_1080p.mp4"
-    _mux_continuous_audio_and_burn_ass(
-        concat_16_txt,
-        full_master_16_wav,
-        ass_16_path,
-        final_16x9_mp4,
-        fps=cfg.fps,
-        is_concat_list=True,
-    )
-    database.upsert_job(
-        job_id=f"{project_id}_assemble_16x9",
-        project_id=project_id,
-        job_type="media_stage",
-        scene_index=5,
-        label=stage_defs[4][1],
-        status="completed",
-        progress_pct=100,
-        message=f"Full HD ready ({format_timestamp(total_actual_duration)})",
-        output_path=str(final_16x9_mp4),
-    )
+        ass_9_path = renders_dir / "subtitles_9x16.ass"
+        write_active_highlight_ass_file(all_words_16x9, ass_9_path, aspect_ratio="9:16")
 
-    # ------------------------------------------------------------------
-    # STAGE 6: 9:16 Viral Hook Short (Strict 10s–20s Curiosity/Fear Teaser -> Full Video Funnel!)
-    # ------------------------------------------------------------------
-    database.upsert_job(
-        job_id=f"{project_id}_assemble_9x16",
-        project_id=project_id,
-        job_type="media_stage",
-        scene_index=6,
-        label=stage_defs[5][1],
-        status="running",
-        progress_pct=30,
-        message="Crafting 10–20s viral curiosity hook Short...",
-    )
-    short_hook_text = _resolve_short_hook_script(agent1, agent2, cfg, allow_llm=not is_zero_cost_mode)
-    raw_short_vo_wav = audio_dir / "shorts_hook_voice_raw.wav"
-    short_vo_wav, raw_short_vo_dur, _ = synthesize_scene_voiceover(
-        short_hook_text,
-        short_hook_text,
-        raw_short_vo_wav,
-        language_tone=agent1.language_tone,
-        target_duration_sec=15.0,
-        config=cfg,
-        prefer_fast_local_tts=prefer_fast_local_tts,
-        tts_engine_preference=tts_engine_preference,
-        flow_mcp_url=flow_mcp_url,
-    )
-    # Strictly enforce 10.0s <= Short Duration <= 20.0s!
-    fitted_short_vo_wav = audio_dir / "shorts_hook_voice_fit.wav"
-    short_vo_wav, fitted_vo_dur = _fit_wav_to_max_duration(short_vo_wav, fitted_short_vo_wav, max_sec=19.2)
-    min_short_frames = int(round(10.5 * cfg.fps))
-    max_short_frames = int(round(19.8 * cfg.fps))
-    short_total_frames = max(
-        min_short_frames,
-        min(max_short_frames, int(math.ceil((fitted_vo_dur + 0.45) * cfg.fps))),
-    )
-    short_cursor = short_total_frames / float(cfg.fps)
-
-    # If user uploaded 1–3 native 9:16 vertical Flow Short clip(s), use them directly (zero 16:9 side-cropping!);
-    # otherwise auto-select 3 highest-impact rapid-cut scenes from the 16:9 project.
-    valid_custom_shorts = [
-        Path(sp) for sp in (custom_short_video_paths or [])
-        if sp and Path(sp).exists() and Path(sp).stat().st_size > 16384
-    ]
-    vid_9_list: List[Path] = []
-    concat_9_lines: List[str] = []
-    if valid_custom_shorts:
-        num_cuts = len(valid_custom_shorts)
-        base_cut_frames = short_total_frames // num_cuts
-        cut_frame_allocs = [base_cut_frames] * num_cuts
-        cut_frame_allocs[-1] += short_total_frames - sum(cut_frame_allocs)
-        for cut_idx, (src_9_p, cut_frames) in enumerate(zip(valid_custom_shorts, cut_frame_allocs), start=1):
-            seg_9 = clips_9_dir / f"short_vid_{cut_idx:02d}_custom9x16.mp4"
-            cut_dur_sec = cut_frames / float(cfg.fps)
-            _normalize_video_clip_exact(
-                src_9_p,
-                seg_9,
-                w=1080,
-                h=1920,
-                fps=cfg.fps,
-                exact_frames=cut_frames,
-                trim_source_sec=cut_dur_sec,
-            )
-            vid_9_list.append(seg_9)
-            concat_9_lines.append(f"file '{seg_9.resolve().as_posix()}'")
-            concat_9_lines.append(f"duration {cut_dur_sec:.6f}")
+        final_9x16_mp4 = renders_dir / "OMNI_SHORTS_9x16.mp4"
+        _mux_continuous_audio_and_burn_ass(
+            concat_9_txt,
+            full_master_9_wav,
+            ass_9_path,
+            final_9x16_mp4,
+            fps=cfg.fps,
+            is_concat_list=True,
+        )
+        short_cursor = total_actual_duration
+        short_hook_text = (scenes[0].voiceover_text if scenes else agent1.hook_script_0_45s).strip()
+        database.upsert_job(
+            job_id=f"{project_id}_assemble_9x16",
+            project_id=project_id,
+            job_type="media_stage",
+            scene_index=5,
+            label=stage_defs[4][1],
+            status="completed",
+            progress_pct=100,
+            message=f"Standalone Vertical Short ready ({format_timestamp(total_actual_duration)})",
+            output_path=str(final_9x16_mp4),
+        )
     else:
-        short_candidates: List[SceneClipSpec] = []
-        seen_sids: set = set()
-        for sc_c in (
-            [s for s in scenes if s.beat_phase == "Visual_Hook_0_45s"][:2]
-            + [s for s in scenes if s.beat_phase == "Climax_Aha"][:2]
-            + scenes[:3]
-        ):
-            if sc_c.scene_index not in seen_sids:
-                seen_sids.add(sc_c.scene_index)
-                short_candidates.append(sc_c)
-            if len(short_candidates) >= 3:
-                break
-        if not short_candidates:
-            short_candidates = scenes[:1]
+        database.upsert_job(
+            job_id=f"{project_id}_assemble_16x9",
+            project_id=project_id,
+            job_type="media_stage",
+            scene_index=5,
+            label=stage_defs[4][1],
+            status="running",
+            progress_pct=30,
+            message="Combining scenes, audio & captions into Full HD video...",
+        )
 
-        # Split total frames cleanly across the 3 rapid-fire visual cuts (exact frame sum == short_total_frames!)
-        num_cuts = len(short_candidates)
-        base_cut_frames = short_total_frames // num_cuts
-        cut_frame_allocs = [base_cut_frames] * num_cuts
-        cut_frame_allocs[-1] += short_total_frames - sum(cut_frame_allocs)
+        # Seamless single continuous PCM master track (exact sample-locked to video frames!)
+        full_master_16_wav = renders_dir / "master_audio_16x9.wav"
+        concat_wav_segments(aud_16_list, full_master_16_wav)
 
-        for cut_idx, (sc, cut_frames) in enumerate(zip(short_candidates, cut_frame_allocs), start=1):
-            vis_16 = visual_results[sc.scene_index][0]
-            seg_9 = clips_9_dir / f"short_vid_{cut_idx:02d}_s{sc.scene_index:03d}.mp4"
-            cut_dur_sec = cut_frames / float(cfg.fps)
-            _normalize_video_clip_exact(
-                vis_16,
-                seg_9,
-                w=1080,
-                h=1920,
-                fps=cfg.fps,
-                exact_frames=cut_frames,
-                trim_source_sec=cut_dur_sec,
-            )
-            vid_9_list.append(seg_9)
-            concat_9_lines.append(f"file '{seg_9.resolve().as_posix()}'")
-            concat_9_lines.append(f"duration {cut_dur_sec:.6f}")
+        # Frame-exact concat manifest decoded directly into ONE clean CFR H.264 stream (ZERO -c:v copy overlap!)
+        concat_16_lines: List[str] = []
+        for sc, vp in zip(scenes, vid_16_list):
+            exact_d = scene_frame_counts[sc.scene_index] / float(cfg.fps)
+            concat_16_lines.append(f"file '{vp.resolve().as_posix()}'")
+            concat_16_lines.append(f"duration {exact_d:.6f}")
+        concat_16_txt = renders_dir / "concat_16x9.txt"
+        concat_16_txt.write_text("\n".join(concat_16_lines) + "\n", encoding="utf-8")
 
-    # Mix punchy hook narration + topic-matched film score to exact sample lock
-    full_master_9_wav = renders_dir / "master_audio_9x16.wav"
-    exact_short_samples = int(round(short_total_frames * (24000.0 / float(cfg.fps))))
-    mix_scene_master_audio(
-        short_vo_wav,
-        bgm_stem_path,
-        full_master_9_wav,
-        bgm_offset_sec=0.0,
-        target_duration_sec=short_cursor,
-        exact_samples=exact_short_samples,
-        duck_db=effective_duck_db,
-        foley_wav_path=None,
-        add_cut_sfx=False,
-    )
+        ass_16_path = renders_dir / "subtitles_16x9.ass"
+        write_active_highlight_ass_file(all_words_16x9, ass_16_path, aspect_ratio="16:9")
 
-    short_words = extract_scene_word_timestamps(
-        short_vo_wav,
-        short_hook_text,
-        scene_start_offset_sec=0.0,
-        scene_duration_sec=min(short_cursor, fitted_vo_dur + 0.15),
-        scene_id=1,
-        config=cfg,
-        use_cloud_transcribe=False,
-    )
+        final_16x9_mp4 = renders_dir / "OMNI_FINAL_16x9_1080p.mp4"
+        _mux_continuous_audio_and_burn_ass(
+            concat_16_txt,
+            full_master_16_wav,
+            ass_16_path,
+            final_16x9_mp4,
+            fps=cfg.fps,
+            is_concat_list=True,
+        )
+        final_16x9_mp4_str = str(final_16x9_mp4)
+        ass_16_path_str = str(ass_16_path)
+        database.upsert_job(
+            job_id=f"{project_id}_assemble_16x9",
+            project_id=project_id,
+            job_type="media_stage",
+            scene_index=5,
+            label=stage_defs[4][1],
+            status="completed",
+            progress_pct=100,
+            message=f"Full HD ready ({format_timestamp(total_actual_duration)})",
+            output_path=str(final_16x9_mp4),
+        )
 
-    concat_9_txt = renders_dir / "concat_9x16.txt"
-    concat_9_txt.write_text("\n".join(concat_9_lines) + "\n", encoding="utf-8")
+        # ------------------------------------------------------------------
+        # STAGE 6: 9:16 Viral Hook Short (Strict 10s–20s Curiosity/Fear Teaser -> Full Video Funnel!)
+        # ------------------------------------------------------------------
+        database.upsert_job(
+            job_id=f"{project_id}_assemble_9x16",
+            project_id=project_id,
+            job_type="media_stage",
+            scene_index=6,
+            label=stage_defs[5][1],
+            status="running",
+            progress_pct=30,
+            message="Crafting 10–20s viral curiosity hook Short...",
+        )
+        short_hook_text = _resolve_short_hook_script(agent1, agent2, cfg, allow_llm=not is_zero_cost_mode)
+        raw_short_vo_wav = audio_dir / "shorts_hook_voice_raw.wav"
+        short_vo_wav, raw_short_vo_dur, _ = synthesize_scene_voiceover(
+            short_hook_text,
+            short_hook_text,
+            raw_short_vo_wav,
+            language_tone=agent1.language_tone,
+            target_duration_sec=15.0,
+            config=cfg,
+            prefer_fast_local_tts=prefer_fast_local_tts,
+            tts_engine_preference=tts_engine_preference,
+            flow_mcp_url=flow_mcp_url,
+        )
+        # Strictly enforce 10.0s <= Short Duration <= 20.0s!
+        fitted_short_vo_wav = audio_dir / "shorts_hook_voice_fit.wav"
+        short_vo_wav, fitted_vo_dur = _fit_wav_to_max_duration(short_vo_wav, fitted_short_vo_wav, max_sec=19.2)
+        min_short_frames = int(round(10.5 * cfg.fps))
+        max_short_frames = int(round(19.8 * cfg.fps))
+        short_total_frames = max(
+            min_short_frames,
+            min(max_short_frames, int(math.ceil((fitted_vo_dur + 0.45) * cfg.fps))),
+        )
+        short_cursor = short_total_frames / float(cfg.fps)
 
-    ass_9_path = renders_dir / "subtitles_9x16.ass"
-    write_active_highlight_ass_file(short_words, ass_9_path, aspect_ratio="9:16")
+        # If user uploaded 1–3 native 9:16 vertical Flow Short clip(s), use them directly (zero 16:9 side-cropping!);
+        # otherwise auto-select 3 highest-impact rapid-cut scenes from the 16:9 project.
+        valid_custom_shorts = [
+            Path(sp) for sp in (custom_short_video_paths or [])
+            if sp and Path(sp).exists() and Path(sp).stat().st_size > 16384
+        ]
+        vid_9_list: List[Path] = []
+        concat_9_lines = []
+        if valid_custom_shorts:
+            num_cuts = len(valid_custom_shorts)
+            base_cut_frames = short_total_frames // num_cuts
+            cut_frame_allocs = [base_cut_frames] * num_cuts
+            cut_frame_allocs[-1] += short_total_frames - sum(cut_frame_allocs)
+            for cut_idx, (src_9_p, cut_frames) in enumerate(zip(valid_custom_shorts, cut_frame_allocs), start=1):
+                seg_9 = clips_9_dir / f"short_vid_{cut_idx:02d}_custom9x16.mp4"
+                cut_dur_sec = cut_frames / float(cfg.fps)
+                _normalize_video_clip_exact(
+                    src_9_p,
+                    seg_9,
+                    w=1080,
+                    h=1920,
+                    fps=cfg.fps,
+                    exact_frames=cut_frames,
+                    trim_source_sec=cut_dur_sec,
+                )
+                vid_9_list.append(seg_9)
+                concat_9_lines.append(f"file '{seg_9.resolve().as_posix()}'")
+                concat_9_lines.append(f"duration {cut_dur_sec:.6f}")
+        else:
+            short_candidates: List[SceneClipSpec] = []
+            seen_sids: set = set()
+            for sc_c in (
+                [s for s in scenes if s.beat_phase == "Visual_Hook_0_45s"][:2]
+                + [s for s in scenes if s.beat_phase == "Climax_Aha"][:2]
+                + scenes[:3]
+            ):
+                if sc_c.scene_index not in seen_sids:
+                    seen_sids.add(sc_c.scene_index)
+                    short_candidates.append(sc_c)
+                if len(short_candidates) >= 3:
+                    break
+            if not short_candidates:
+                short_candidates = scenes[:1]
 
-    final_9x16_mp4 = renders_dir / "OMNI_SHORTS_9x16.mp4"
-    _mux_continuous_audio_and_burn_ass(
-        concat_9_txt,
-        full_master_9_wav,
-        ass_9_path,
-        final_9x16_mp4,
-        fps=cfg.fps,
-        is_concat_list=True,
-    )
-    database.upsert_job(
-        job_id=f"{project_id}_assemble_9x16",
-        project_id=project_id,
-        job_type="media_stage",
-        scene_index=6,
-        label=stage_defs[5][1],
-        status="completed",
-        progress_pct=100,
-        message=f"Hook Short ready ({short_cursor:.1f}s)",
-        output_path=str(final_9x16_mp4),
-    )
+            # Split total frames cleanly across the 3 rapid-fire visual cuts (exact frame sum == short_total_frames!)
+            num_cuts = len(short_candidates)
+            base_cut_frames = short_total_frames // num_cuts
+            cut_frame_allocs = [base_cut_frames] * num_cuts
+            cut_frame_allocs[-1] += short_total_frames - sum(cut_frame_allocs)
+
+            for cut_idx, (sc, cut_frames) in enumerate(zip(short_candidates, cut_frame_allocs), start=1):
+                vis_16 = visual_results[sc.scene_index][0]
+                seg_9 = clips_9_dir / f"short_vid_{cut_idx:02d}_s{sc.scene_index:03d}.mp4"
+                cut_dur_sec = cut_frames / float(cfg.fps)
+                _normalize_video_clip_exact(
+                    vis_16,
+                    seg_9,
+                    w=1080,
+                    h=1920,
+                    fps=cfg.fps,
+                    exact_frames=cut_frames,
+                    trim_source_sec=cut_dur_sec,
+                )
+                vid_9_list.append(seg_9)
+                concat_9_lines.append(f"file '{seg_9.resolve().as_posix()}'")
+                concat_9_lines.append(f"duration {cut_dur_sec:.6f}")
+
+        # Mix punchy hook narration + topic-matched film score to exact sample lock
+        full_master_9_wav = renders_dir / "master_audio_9x16.wav"
+        exact_short_samples = int(round(short_total_frames * (24000.0 / float(cfg.fps))))
+        mix_scene_master_audio(
+            short_vo_wav,
+            bgm_stem_path,
+            full_master_9_wav,
+            bgm_offset_sec=0.0,
+            target_duration_sec=short_cursor,
+            exact_samples=exact_short_samples,
+            duck_db=effective_duck_db,
+            foley_wav_path=None,
+            add_cut_sfx=False,
+        )
+
+        short_words = extract_scene_word_timestamps(
+            short_vo_wav,
+            short_hook_text,
+            scene_start_offset_sec=0.0,
+            scene_duration_sec=min(short_cursor, fitted_vo_dur + 0.15),
+            scene_id=1,
+            config=cfg,
+            use_cloud_transcribe=False,
+        )
+
+        concat_9_txt = renders_dir / "concat_9x16.txt"
+        concat_9_txt.write_text("\n".join(concat_9_lines) + "\n", encoding="utf-8")
+
+        ass_9_path = renders_dir / "subtitles_9x16.ass"
+        write_active_highlight_ass_file(short_words, ass_9_path, aspect_ratio="9:16")
+
+        final_9x16_mp4 = renders_dir / "OMNI_SHORTS_9x16.mp4"
+        _mux_continuous_audio_and_burn_ass(
+            concat_9_txt,
+            full_master_9_wav,
+            ass_9_path,
+            final_9x16_mp4,
+            fps=cfg.fps,
+            is_concat_list=True,
+        )
+        database.upsert_job(
+            job_id=f"{project_id}_assemble_9x16",
+            project_id=project_id,
+            job_type="media_stage",
+            scene_index=6,
+            label=stage_defs[5][1],
+            status="completed",
+            progress_pct=100,
+            message=f"Hook Short ready ({short_cursor:.1f}s)",
+            output_path=str(final_9x16_mp4),
+        )
 
     out = Agent3Output(
         project_dir=str(proj_dir),
-        video_16x9_path=str(final_16x9_mp4),
+        video_format=eff_video_format,  # type: ignore[arg-type]
+        video_16x9_path=final_16x9_mp4_str,
         video_9x16_shorts_path=str(final_9x16_mp4),
         thumbnail_16x9_path=str(thumb_path),
         thumbnail_9x16_path=thumb_9x16_path_str,
-        ass_subtitles_16x9_path=str(ass_16_path),
+        ass_subtitles_16x9_path=ass_16_path_str,
         ass_subtitles_9x16_path=str(ass_9_path),
         bgm_stem_path=str(bgm_stem_path),
         final_duration_sec=total_actual_duration,

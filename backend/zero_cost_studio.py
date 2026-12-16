@@ -851,6 +851,7 @@ def run_zero_cost_stock_batch(
 
     used_ids: set = set()
     total = len(targets)
+    stock_ar = "9:16" if getattr(agent1, "video_format", "long_and_short") == "short_only" else "16:9"
     for idx, sc in enumerate(targets, start=1):
         pct = int(((idx - 1) / float(total)) * 92) + 4
         _report(pct, f"Fetching $0 visual {idx}/{total} (Scene {sc.scene_index:02d})...")
@@ -860,7 +861,7 @@ def run_zero_cost_stock_batch(
                 custom_dir,
                 topic=agent1.topic,
                 niche=agent1.niche,
-                aspect_ratio="16:9",
+                aspect_ratio=stock_ar,
                 prefer_video=prefer_video,
                 pexels_api_key=pexels_api_key,
                 pixabay_api_key=pixabay_api_key,

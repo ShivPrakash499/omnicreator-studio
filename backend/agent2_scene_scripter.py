@@ -66,8 +66,19 @@ def _expand_deterministic_scenes(
     """
     prof = get_niche_profile(agent1.niche)
     preset = get_cinema_preset(cinema_preset)
-    total_target_sec = max(60.0, float(agent1.target_duration_minutes) * 60.0)
-    num_scenes = max(8, min(55, int(desired_scene_count)))
+    is_short_only = getattr(agent1, "video_format", "long_and_short") == "short_only"
+    eff_format = "short_only" if is_short_only else "long_and_short"
+    target_ar = "9:16" if is_short_only else "16:9"
+    total_target_sec = (
+        max(15.0, min(180.0, float(agent1.target_duration_minutes) * 60.0))
+        if is_short_only
+        else max(60.0, float(agent1.target_duration_minutes) * 60.0)
+    )
+    num_scenes = (
+        max(4, min(20, int(desired_scene_count)))
+        if is_short_only
+        else max(8, min(55, int(desired_scene_count)))
+    )
 
     beats = agent1.storyboard_beats
     total_beat_dur = sum(b.duration_sec for b in beats) or total_target_sec
@@ -93,7 +104,11 @@ def _expand_deterministic_scenes(
     for b, q in zip(beats, beat_quotas):
         for sub_i in range(q):
             sub_ratio = f"Part {sub_i + 1}/{q}" if q > 1 else "Core Shot"
-            dur = round(max(7.5, min(12.0, b.duration_sec / float(q))), 1)
+            dur = (
+                round(max(4.0, min(8.0, b.duration_sec / float(q))), 1)
+                if is_short_only
+                else round(max(7.5, min(12.0, b.duration_sec / float(q))), 1)
+            )
 
             # Default ALL scenes to seamless AI Cinema (`ai_video`) so no flat Python charts interrupt the video!
             # Users can still manually toggle any individual scene to `motion_graphics` in Step 2 if desired.
@@ -153,6 +168,7 @@ def _expand_deterministic_scenes(
                 cinema_preset=cinema_preset,
                 camera_cue=cam,
                 sfx_cue=f"realistic environmental ambience and physical foley matching '{b.beat_title}'",
+                aspect_ratio=target_ar,
                 duration_sec=dur,
                 scene_index=scene_idx,
             )
@@ -185,6 +201,7 @@ def _expand_deterministic_scenes(
         topic=agent1.topic,
         niche=agent1.niche,
         language_tone=agent1.language_tone,
+        video_format=eff_format,  # type: ignore[arg-type]
         total_scenes=len(scenes),
         total_estimated_duration_sec=round(sum(s.duration_sec for s in scenes), 1),
         chapters_markdown=chapters_md,
@@ -202,13 +219,21 @@ def run_agent2_scene_scripting(
 ) -> Agent2Output:
     """
     Executes Agent 2 (Multi-Model Visual & Vocal Scripting Agent).
-    Produces 30–50 granular 8–12s Hollywood-grade cinematic scenes for 5–8 minute videos.
+    Produces 30–50 granular 8–12s Hollywood-grade scenes for Long videos, OR 4–18 rapid 4–7s vertical scenes for Short-Only videos.
     """
     cfg = config or OmniStudioConfig()
-    total_sec = max(60.0, float(agent1.target_duration_minutes) * 60.0)
-    # 8-Second Visual Reset Rule: ~10s avg cut length -> 30 scenes for 5 min, 36 for 6 min, 48 for 8 min
-    computed_scenes = int(round(total_sec / 10.0))
-    desired_count = target_scene_count or max(12, min(50, computed_scenes))
+    is_short_only = getattr(agent1, "video_format", "long_and_short") == "short_only"
+    eff_format = "short_only" if is_short_only else "long_and_short"
+    target_ar = "9:16" if is_short_only else "16:9"
+    if is_short_only:
+        total_sec = max(15.0, min(180.0, float(agent1.target_duration_minutes) * 60.0))
+        computed_scenes = int(round(total_sec / 6.0))
+        desired_count = target_scene_count or max(4, min(18, computed_scenes))
+    else:
+        total_sec = max(60.0, float(agent1.target_duration_minutes) * 60.0)
+        # 8-Second Visual Reset Rule: ~10s avg cut length -> 30 scenes for 5 min, 36 for 6 min, 48 for 8 min
+        computed_scenes = int(round(total_sec / 10.0))
+        desired_count = target_scene_count or max(12, min(50, computed_scenes))
 
     baseline = _expand_deterministic_scenes(agent1, desired_count, cinema_preset=cinema_preset)
     is_series_mode = bool(agent1.series_id or (series_context and series_context.get("series_id")))
@@ -303,8 +328,8 @@ def run_agent2_scene_scripting(
                 f"{char_bible_block}"
                 f"{prev_story_block}"
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
-                f"into breathtaking, filmable, high-retention cinema (8-12 seconds each):\n"
-                f"1. `voiceover_text`: Natural, punchy, non-repetitive narration ({vo_lang_rule}; ~18-26 spoken words per 10s scene so it aligns tightly with 8-12s cuts).\n"
+                f"into breathtaking, filmable, high-retention {'9:16 VERTICAL YOUTUBE SHORT cinema (fast 4-7 second cuts, centered vertical portrait framing, zero filler)' if is_short_only else 'cinema (8-12 seconds each)'}:\n"
+                f"1. `voiceover_text`: Natural, punchy, non-repetitive narration ({vo_lang_rule}; {'~12-17 spoken words per 5-6s vertical Short scene so it feels electric and complete inside the Short' if is_short_only else '~18-26 spoken words per 10s scene so it aligns tightly with 8-12s cuts'}).\n"
                 f"2. `ssml_voice_cues`: Same narration enhanced with {ssml_style_desc} and `<break time=\"0.4s\"/>` dramatic pauses before reveals.\n"
                 f"3. `visual_prompt_veo_omni` (CRITICAL — STRICT ZERO-DEFECT CINEMA FORMULA FOR GEMINI OMNI 1.2 FLASH & VEO 3.1):\n"
                 f"   Every single scene prompt MUST be 55-95 words of PURE ASCII ENGLISH (NEVER mix Hindi/Devanagari or foreign words inside `visual_prompt_veo_omni`!) containing ALL FIVE layers:\n"
@@ -358,6 +383,7 @@ def run_agent2_scene_scripting(
                 cinema_preset=cinema_preset,
                 camera_cue=sc.camera_and_lighting_cue,
                 sfx_cue=sc.sfx_cue,
+                aspect_ratio=target_ar,
                 duration_sec=sc.duration_sec,
                 scene_index=idx,
             )
@@ -375,6 +401,7 @@ def run_agent2_scene_scripting(
             topic=agent1.topic,
             niche=agent1.niche,
             language_tone=agent1.language_tone,
+            video_format=eff_format,  # type: ignore[arg-type]
             total_scenes=len(enriched_scenes),
             total_estimated_duration_sec=round(sum(s.duration_sec for s in enriched_scenes), 1),
             chapters_markdown=chapters_md,

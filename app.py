@@ -820,6 +820,8 @@ def _init_session_state() -> None:
         "omni_bgm_preset": DEFAULT_BGM_PRESET,
         "omni_custom_bgm_path": None,
         "omni_target_minutes": 6.0,
+        "omni_video_format": "long_and_short",
+        "omni_short_seconds": 45,
         "omni_channel_id": "",
         "omni_channel_title": "",
         "omni_playlist_id": "NONE",
@@ -885,6 +887,10 @@ def _reset_workspace() -> None:
         "input_niche_field",
         "input_lang_field",
         "input_dur_field",
+        "input_video_format_field",
+        "input_short_sec_field",
+        "omni_video_format",
+        "omni_short_seconds",
         "agent1_output",
         "agent2_output",
         "agent3_output",
@@ -904,16 +910,29 @@ def _load_project_into_session(project_id: str) -> None:
     if not proj:
         return
     _clear_step1_widget_keys()
-    for k in ("input_topic_field", "input_niche_field", "input_lang_field", "input_dur_field"):
+    for k in (
+        "input_topic_field",
+        "input_niche_field",
+        "input_lang_field",
+        "input_dur_field",
+        "input_video_format_field",
+        "input_short_sec_field",
+    ):
         st.session_state.pop(k, None)
     a1_saved = proj.get("agent1_data") if isinstance(proj.get("agent1_data"), dict) else {}
     eff_niche = (a1_saved.get("niche") or proj.get("niche") or SUPPORTED_NICHES[0])
     eff_lang = (a1_saved.get("language_tone") or proj.get("language_tone") or SUPPORTED_LANGUAGES[0])
+    eff_fmt = str(a1_saved.get("video_format") or proj.get("video_format") or "long_and_short").strip()
+    if eff_fmt not in ("long_and_short", "short_only"):
+        eff_fmt = "long_and_short"
+    eff_mins = float(a1_saved.get("target_duration_minutes") or proj.get("target_minutes") or (0.75 if eff_fmt == "short_only" else 6.0))
     st.session_state["omni_project_id"] = proj["id"]
     st.session_state["omni_topic"] = proj["topic"]
     st.session_state["omni_niche"] = eff_niche if eff_niche in SUPPORTED_NICHES else SUPPORTED_NICHES[0]
     st.session_state["omni_language"] = eff_lang if eff_lang in SUPPORTED_LANGUAGES else SUPPORTED_LANGUAGES[0]
-    st.session_state["omni_target_minutes"] = float(a1_saved.get("target_duration_minutes") or proj.get("target_minutes") or 6.0)
+    st.session_state["omni_video_format"] = eff_fmt
+    st.session_state["omni_target_minutes"] = eff_mins
+    st.session_state["omni_short_seconds"] = max(15, min(120, int(round(eff_mins * 60.0)))) if eff_fmt == "short_only" else 45
     if proj.get("target_channel_id"):
         st.session_state["omni_channel_id"] = proj.get("target_channel_id") or ""
         st.session_state["omni_channel_title"] = proj.get("target_channel_title") or ""
@@ -1200,7 +1219,8 @@ with st.sidebar:
         st.caption("Open a saved project:")
         for rp in recent_projects:
             status_lbl = _friendly_project_status(rp.get("status", ""))
-            lbl = f"🎬 {rp['topic'][:26]} · {status_lbl}"
+            fmt_ico = "📱" if rp.get("video_format") == "short_only" else "🎬"
+            lbl = f"{fmt_ico} {rp['topic'][:26]} · {status_lbl}"
             if st.button(lbl, key=f"load_proj_{rp['id']}", use_container_width=True):
                 with st.status(f"Opening '{rp['topic'][:30]}'...", expanded=False):
                     _load_project_into_session(rp["id"])
@@ -1269,13 +1289,14 @@ STUDIO_TEMPLATES: List[Dict[str, Any]] = [
     {
         "id": "shorts",
         "title": "Viral Faceless Shorts",
-        "badge": "FAST HOOK",
-        "length_lbl": "1.5 min · 9:16 Ready",
-        "desc": "Punchy curiosity-driven stories & mysteries with dynamic word-level active captions.",
+        "badge": "SHORT ONLY · 9:16",
+        "length_lbl": "45s · 9:16 Vertical",
+        "desc": "Standalone punchy 9:16 vertical Short on any mystery or story with fast cuts and active captions.",
         "image": "tpl_shorts.jpg",
         "niche": "Stories & Mysteries",
         "language": "Hinglish (Spirited Indian Mentor)",
-        "minutes": 1.5,
+        "video_format": "short_only",
+        "minutes": 0.75,
         "cinema": "🎬 Hollywood IMAX Documentary (Default)",
         "sample_topic": "3 Unexplained Mysteries That Science Still Cannot Solve",
     },
@@ -3559,6 +3580,15 @@ def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
                         st.session_state["omni_topic"] = new_idea or sl.get("title_idea", "")
                         if prof.get("default_niche"):
                             st.session_state["omni_niche"] = prof["default_niche"]
+                        if sl.get("content_type") == "short":
+                            st.session_state["omni_video_format"] = "short_only"
+                            st.session_state["omni_short_seconds"] = 45
+                            st.session_state["omni_target_minutes"] = 0.75
+                        else:
+                            st.session_state["omni_video_format"] = "long_and_short"
+                            st.session_state["omni_target_minutes"] = 6.0
+                        for _wk in ("input_topic_field", "input_niche_field", "input_video_format_field", "input_short_sec_field", "input_dur_field"):
+                            st.session_state.pop(_wk, None)
                         st.session_state["omni_step"] = 1
                         st.rerun()
 
@@ -3843,8 +3873,16 @@ elif step == 1:
                             if tpl["language"] in SUPPORTED_LANGUAGES:
                                 st.session_state["omni_language"] = tpl["language"]
                                 st.session_state["input_lang_field"] = tpl["language"]
+                            tpl_fmt = str(tpl.get("video_format") or "long_and_short")
+                            st.session_state["omni_video_format"] = tpl_fmt
+                            st.session_state["input_video_format_field"] = tpl_fmt
                             st.session_state["omni_target_minutes"] = float(tpl["minutes"])
-                            st.session_state["input_dur_field"] = float(tpl["minutes"])
+                            if tpl_fmt == "short_only":
+                                tpl_sec = max(15, min(120, int(round(float(tpl["minutes"]) * 60.0))))
+                                st.session_state["omni_short_seconds"] = tpl_sec
+                                st.session_state["input_short_sec_field"] = tpl_sec
+                            else:
+                                st.session_state["input_dur_field"] = float(tpl["minutes"])
                             if tpl["cinema"] in CINEMA_STYLE_PRESETS:
                                 st.session_state["omni_cinema_preset"] = tpl["cinema"]
                             if not (st.session_state.get("omni_topic") or "").strip():
@@ -3860,10 +3898,30 @@ elif step == 1:
         )
 
         with st.container(border=True):
+            fmt_options = ["long_and_short", "short_only"]
+            cur_fmt_s1 = st.session_state.get("omni_video_format", "long_and_short")
+            if cur_fmt_s1 not in fmt_options:
+                cur_fmt_s1 = "long_and_short"
+            video_format_val = st.radio(
+                "🎬 Video Format:",
+                options=fmt_options,
+                index=fmt_options.index(cur_fmt_s1),
+                horizontal=True,
+                format_func=lambda f: (
+                    "📺 Long Video (16:9 + Auto Short Cutdown)"
+                    if f == "long_and_short"
+                    else "📱 Short Video Only (9:16 Vertical · Standalone Short)"
+                ),
+                help="Choose 'Short Video Only' to script, render, caption & publish a native 9:16 vertical Short on ANY topic without generating a horizontal 16:9 video.",
+                key="input_video_format_field",
+            )
+            st.session_state["omni_video_format"] = video_format_val
+            is_short_mode_s1 = video_format_val == "short_only"
+
             topic_val = st.text_input(
                 "🎯 Video Topic:",
                 value=st.session_state["omni_topic"],
-                placeholder="e.g., Khatu Shyam Baba ka Rahasya, How Electric Cars Work, Top 10 AI Tools...",
+                placeholder="e.g., Khatu Shyam Baba ka Rahasya, How Electric Cars Work, Python Tutorial for Beginners...",
                 key="input_topic_field",
             )
             c1, c2, c3 = st.columns([1.2, 1.3, 0.9])
@@ -3886,15 +3944,31 @@ elif step == 1:
                     key="input_lang_field",
                 )
             with c3:
-                dur_val = st.slider(
-                    "⏱️ Target Length (min):",
-                    min_value=1.0,
-                    max_value=8.0,
-                    value=float(st.session_state["omni_target_minutes"]),
-                    step=0.5,
-                    help="Longer videos automatically include more visual scenes for smooth pacing.",
-                    key="input_dur_field",
-                )
+                if is_short_mode_s1:
+                    cur_s_sec = int(st.session_state.get("omni_short_seconds", 45))
+                    cur_s_sec = max(15, min(120, int(round(cur_s_sec / 15.0) * 15)))
+                    short_sec_val = st.slider(
+                        "⏱️ Short Length (sec):",
+                        min_value=15,
+                        max_value=120,
+                        value=cur_s_sec,
+                        step=15,
+                        help="Native 9:16 YouTube Short runtime (30–60s recommended for maximum completion & loop rate).",
+                        key="input_short_sec_field",
+                    )
+                    st.session_state["omni_short_seconds"] = int(short_sec_val)
+                    dur_val = round(float(short_sec_val) / 60.0, 2)
+                else:
+                    cur_l_min = max(1.0, min(8.0, float(st.session_state.get("omni_target_minutes", 6.0))))
+                    dur_val = st.slider(
+                        "⏱️ Target Length (min):",
+                        min_value=1.0,
+                        max_value=8.0,
+                        value=cur_l_min,
+                        step=0.5,
+                        help="Longer videos automatically include more visual scenes for smooth pacing.",
+                        key="input_dur_field",
+                    )
 
             bgm_presets_s1 = list(BGM_SCORE_PRESETS.keys())
             cur_bgm_s1 = st.session_state.get("omni_bgm_preset", DEFAULT_BGM_PRESET)
@@ -3908,7 +3982,7 @@ elif step == 1:
             st.session_state["omni_bgm_preset"] = bgm_val_s1
 
             run_a1 = st.button(
-                "✨ Create Video Plan, Titles & Storyboard",
+                "📱 Create Short Video Plan, Titles & Storyboard" if is_short_mode_s1 else "✨ Create Video Plan, Titles & Storyboard",
                 type="primary",
                 use_container_width=True,
             )
@@ -3922,15 +3996,18 @@ elif step == 1:
                 st.session_state["omni_topic"] = topic_val.strip()
                 st.session_state["omni_niche"] = niche_val
                 st.session_state["omni_language"] = lang_val
+                st.session_state["omni_video_format"] = video_format_val
                 st.session_state["omni_target_minutes"] = float(dur_val)
 
-                with st.status(f"✨ Creating video plan for '{topic_val.strip()}'...", expanded=True) as plan_status:
+                fmt_plan_lbl = "Short video plan (9:16)" if is_short_mode_s1 else "video plan"
+                with st.status(f"✨ Creating {fmt_plan_lbl} for '{topic_val.strip()}'...", expanded=True) as plan_status:
                     st.write("🔍 Researching trending titles, audience questions & keywords...")
                     a1_obj = run_agent1_seo_and_storyboard(
                         topic=topic_val.strip(),
                         niche=niche_val,
                         language_tone=lang_val,
                         target_duration_minutes=float(dur_val),
+                        video_format=video_format_val,
                         config=cfg,
                     )
                     st.write("📝 Saving titles, hooks & chapter storyboard to your workspace...")
@@ -3946,6 +4023,7 @@ elif step == 1:
                             niche_val,
                             lang_val,
                             float(dur_val),
+                            video_format=video_format_val,
                             target_channel_id=st.session_state.get("omni_channel_id", ""),
                             target_channel_title=st.session_state.get("omni_channel_title", ""),
                             target_playlist_id=st.session_state.get("omni_playlist_id", "NONE"),
@@ -3959,6 +4037,7 @@ elif step == 1:
                         niche=niche_val,
                         language_tone=lang_val,
                         target_minutes=float(dur_val),
+                        video_format=video_format_val,
                         agent1_data=a1_obj.model_dump(),
                         target_channel_id=st.session_state.get("omni_channel_id", ""),
                         target_channel_title=st.session_state.get("omni_channel_title", ""),
@@ -3971,7 +4050,7 @@ elif step == 1:
                     st.session_state["agent3_output"] = None
                     st.session_state["agent4_output"] = None
                     st.session_state["a1_just_generated_msg"] = (
-                        f"✅ Your titles, description & storyboard are ready in **{lang_val}** — customize anything below."
+                        f"✅ Your **{'Standalone Short (9:16)' if is_short_mode_s1 else 'Long + Short'}** titles, description & storyboard are ready in **{lang_val}** — customize anything below."
                     )
                     plan_status.update(label="✅ Video plan & storyboard ready!", state="complete", expanded=False)
                 st.rerun()
@@ -3985,10 +4064,18 @@ elif step == 1:
         a1 = Agent1Output.model_validate(a1_data)
         a1_rev = int(st.session_state.get("a1_form_rev", 0))
         cur_selected_lang_s1 = st.session_state.get("input_lang_field", st.session_state.get("omni_language", a1.language_tone))
+        cur_selected_fmt_s1 = st.session_state.get("input_video_format_field", st.session_state.get("omni_video_format", a1.video_format))
         if st.session_state.get("omni_creation_mode") != "series" and cur_selected_lang_s1 and cur_selected_lang_s1 != a1.language_tone:
             st.warning(
                 f"⚠️ Language is now set to **{cur_selected_lang_s1}**, while the saved plan below was generated in **{a1.language_tone}**. "
                 f"Click **✨ Create Video Plan, Titles & Storyboard** above to regenerate the titles, description, tags & storyboard in **{cur_selected_lang_s1}**."
+            )
+        if st.session_state.get("omni_creation_mode") != "series" and cur_selected_fmt_s1 and cur_selected_fmt_s1 != a1.video_format:
+            fmt_new_lbl = "Short Video Only (9:16)" if cur_selected_fmt_s1 == "short_only" else "Long Video (16:9 + Short)"
+            fmt_old_lbl = "Short Video Only (9:16)" if a1.video_format == "short_only" else "Long Video (16:9 + Short)"
+            st.warning(
+                f"⚠️ Video Format is now set to **{fmt_new_lbl}**, while the saved plan below was created for **{fmt_old_lbl}**. "
+                f"Click the **Create Plan** button above to regenerate a native **{fmt_new_lbl}** storyboard!"
             )
 
         with st.expander("📊 Audience Insights & Trending Inspiration", expanded=False):
@@ -4096,10 +4183,10 @@ elif step == 1:
                     with bc2:
                         bd = st.number_input(
                             "Length (sec):",
-                            min_value=10.0,
+                            min_value=3.0,
                             max_value=120.0,
-                            value=float(b.duration_sec),
-                            step=5.0,
+                            value=max(3.0, float(b.duration_sec)),
+                            step=1.0 if a1.video_format == "short_only" else 5.0,
                             key=f"beat_dur_{b.beat_id}_{a1_rev}",
                         )
                     bs = st.text_area("Story Beat Summary:", value=b.narrative_summary, height=64, key=f"beat_sum_{b.beat_id}_{a1_rev}")
@@ -4214,10 +4301,12 @@ elif step == 2:
         custom_dir.mkdir(parents=True, exist_ok=True)
 
         avg_cut = round(a2.total_estimated_duration_sec / max(1, len(a2.scenes)), 1)
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Total Scenes", len(a2.scenes))
-        m2.metric("Avg Scene Length", f"{avg_cut}s")
-        m3.metric("Estimated Runtime", format_timestamp(a2.total_estimated_duration_sec))
+        is_short_only_s2 = getattr(a2, "video_format", "long_and_short") == "short_only"
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Format", "📱 Short Only (9:16)" if is_short_only_s2 else "📺 Long + Short")
+        m2.metric("Total Scenes", len(a2.scenes))
+        m3.metric("Avg Scene Length", f"{avg_cut}s")
+        m4.metric("Estimated Runtime", format_timestamp(a2.total_estimated_duration_sec))
 
         cinema_presets_s2 = list(CINEMA_STYLE_PRESETS.keys())
         cur_p_s2 = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
@@ -4870,9 +4959,9 @@ elif step == 2:
                 with s_col2:
                     new_dur = st.number_input(
                         "Length (sec):",
-                        min_value=6.0,
+                        min_value=3.0,
                         max_value=14.0,
-                        value=float(sc["duration_sec"]),
+                        value=max(3.0, float(sc["duration_sec"])),
                         step=0.5,
                         key=f"sc_dur_{s_num}_{a2_rev}",
                     )
@@ -5145,6 +5234,12 @@ elif step == 3:
         active_daily_limit = float(worker.get_daily_cost_limit_usd())
         active_ch_title_s3 = st.session_state.get("omni_channel_title", "")
         is_tutorial_s3 = is_tutorial_video(a1.niche, a1.topic, active_ch_title_s3)
+        is_short_only_s3 = getattr(a1, "video_format", "long_and_short") == "short_only"
+        if is_short_only_s3:
+            st.info(
+                "📱 **Short Video Only Mode (9:16 Vertical · `1080×1920`)** — Renders ONLY a native standalone vertical YouTube Short "
+                "across all scenes with burned 9:16 captions (skips horizontal 16:9 rendering for faster output)."
+            )
         if is_tutorial_s3:
             studio_tabs = st.tabs([
                 "🧊 Three.js 3D Tutorial Studio ($0 · Default)",
@@ -5269,7 +5364,7 @@ elif step == 3:
 
                 px_k_s3, pb_k_s3 = get_free_stock_api_keys(db=db, config=cfg)
                 zc_render_btn = st.button(
-                    "🍌 Render Nano Banana Animated Video (16:9 + 9:16)",
+                    "📱 Render Vertical Short Video (9:16 · $0)" if is_short_only_s3 else "🍌 Render Nano Banana Animated Video (16:9 + 9:16)",
                     type="primary",
                     use_container_width=True,
                     disabled=any_busy,
@@ -5415,7 +5510,7 @@ elif step == 3:
                     picked_res_lbl = st.selectbox(
                         "📐 3D Render Resolution:",
                         options=res_lbls_3js,
-                        index=0,
+                        index=2 if is_short_only_s3 else 0,
                         key=f"s3_3js_res_{pid}",
                     )
                     tj_w, tj_h = dict(res_choices_3js)[picked_res_lbl]
@@ -5636,12 +5731,19 @@ elif step == 3:
                             else:
                                 st.video(str(item_p))
 
-                if rendered_3js_clips or is_tutorial_s3:
-                    assemble_3js_lbl = (
-                        "🎬 Assemble Final 3D Video (16:9 + 9:16 + Voiceover + Subtitles + Nano Banana Thumb · $0)"
-                        if rendered_3js_clips
-                        else "🎬 One-Click Render & Assemble Full 3D Tutorial Video (Three.js 3D + Voiceover + Subtitles · $0)"
-                    )
+                if rendered_3js_clips or is_tutorial_s3 or is_short_only_s3:
+                    if is_short_only_s3:
+                        assemble_3js_lbl = (
+                            "📱 Assemble Final Vertical 3D Short (9:16 + Voiceover + Captions · $0)"
+                            if rendered_3js_clips
+                            else "📱 One-Click Render & Assemble Vertical 3D Short (9:16 · Three.js 3D + Voiceover + Captions · $0)"
+                        )
+                    else:
+                        assemble_3js_lbl = (
+                            "🎬 Assemble Final 3D Video (16:9 + 9:16 + Voiceover + Subtitles + Nano Banana Thumb · $0)"
+                            if rendered_3js_clips
+                            else "🎬 One-Click Render & Assemble Full 3D Tutorial Video (Three.js 3D + Voiceover + Subtitles · $0)"
+                        )
                     if st.button(
                         assemble_3js_lbl,
                         type="primary",
@@ -6287,11 +6389,18 @@ elif step == 3:
 
             btn_r1, btn_r2 = st.columns([2.0, 1.0])
             with btn_r1:
-                step2_lbl = (
-                    "🎬 Step 2: Animate Approved Frames & Build Video + Shorts"
-                    if (needs_ai_gate and approved_kf_indices)
-                    else ("🎬 Generate Fresh Video & Shorts" if cached_vis_count > 0 else "🎬 Generate Full HD Video & Shorts")
-                )
+                if is_short_only_s3:
+                    step2_lbl = (
+                        "📱 Step 2: Animate Approved Frames & Build Vertical Short (9:16)"
+                        if (needs_ai_gate and approved_kf_indices)
+                        else ("📱 Generate Fresh Vertical Short (9:16)" if cached_vis_count > 0 else "📱 Generate Standalone Vertical Short (9:16)")
+                    )
+                else:
+                    step2_lbl = (
+                        "🎬 Step 2: Animate Approved Frames & Build Video + Shorts"
+                        if (needs_ai_gate and approved_kf_indices)
+                        else ("🎬 Generate Fresh Video & Shorts" if cached_vis_count > 0 else "🎬 Generate Full HD Video & Shorts")
+                    )
                 start_render = st.button(
                     step2_lbl,
                     type="secondary" if cached_vis_count > 0 else "primary",
@@ -6452,51 +6561,16 @@ elif step == 3:
         a3_data = st.session_state.get("agent3_output")
         if a3_data and not is_rendering:
             a3 = Agent3Output.model_validate(a3_data)
-            st.success(
-                f"✅ **Your Video is Ready!** Full HD (`{format_timestamp(a3.final_duration_sec)}`) · "
-                f"Shorts (`{format_timestamp(a3.shorts_duration_sec)}`) · {a3.scene_count_rendered} scenes"
-            )
-
-            p_c1, p_c2 = st.columns([1.15, 1.0])
-            with p_c1:
-                st.markdown("#### 📺 Full HD Video (16:9)")
-                if Path(a3.video_16x9_path).exists():
-                    st.video(a3.video_16x9_path)
-                    st.download_button(
-                        "⬇️ Download Full HD Video (.mp4)",
-                        data=lambda p=a3.video_16x9_path: Path(p).read_bytes(),
-                        file_name=Path(a3.video_16x9_path).name,
-                        mime="video/mp4",
-                        use_container_width=True,
-                        key=f"dl_16x9_{pid}",
-                    )
-            with p_c2:
-                st.markdown("#### 🖼️ Video Thumbnail")
-                if Path(a3.thumbnail_16x9_path).exists():
-                    st.image(a3.thumbnail_16x9_path, use_container_width=True)
-                    st.download_button(
-                        "⬇️ Download Thumbnail (.png)",
-                        data=lambda p=a3.thumbnail_16x9_path: Path(p).read_bytes(),
-                        file_name="thumbnail_16x9.png",
-                        mime="image/png",
-                        use_container_width=True,
-                        key=f"dl_thumb_{pid}",
-                    )
-                _render_thumbnail_regenerator_box(
-                    pid=pid,
-                    a1=a1,
-                    thumb_dest=Path(a3.thumbnail_16x9_path),
-                    cfg=cfg,
-                    key_prefix="s3_fin_",
-                    include_avatar_default=include_avatar_thumb,
-                    avatar_mode_default=avatar_thumb_mode,
-                    creator_side_default=creator_side,
+            is_short_only_res = is_short_only_s3 or getattr(a3, "video_format", "long_and_short") == "short_only"
+            if is_short_only_res:
+                st.success(
+                    f"✅ **Your Vertical Short is Ready!** `9:16` (`{format_timestamp(a3.shorts_duration_sec)}`) · "
+                    f"{a3.scene_count_rendered} scenes"
                 )
-
-            with st.expander("📱 Vertical Short (9:16) & Video Chapters", expanded=False):
-                sh_c1, sh_c2 = st.columns([1.0, 1.2])
-                with sh_c1:
-                    if Path(a3.video_9x16_shorts_path).exists():
+                p_c1, p_c2 = st.columns([1.05, 1.0])
+                with p_c1:
+                    st.markdown("#### 📱 Vertical Short Video (9:16)")
+                    if a3.video_9x16_shorts_path and Path(a3.video_9x16_shorts_path).exists():
                         st.video(a3.video_9x16_shorts_path)
                         st.download_button(
                             "⬇️ Download Vertical Short (.mp4)",
@@ -6506,16 +6580,98 @@ elif step == 3:
                             use_container_width=True,
                             key=f"dl_9x16_{pid}",
                         )
-                with sh_c2:
-                    st.markdown("**Video Chapters:**")
-                    st.code(a3.exact_chapters_text, language="text")
-                    if a3.thumbnail_9x16_path and Path(a3.thumbnail_9x16_path).exists():
-                        st.markdown("**📱 9:16 Shorts Thumbnail:**")
-                        st.image(a3.thumbnail_9x16_path, width=200)
-                    char_anchor_img = Path(a3.project_dir) / "renders" / "character_anchor.png"
-                    if char_anchor_img.exists():
-                        st.markdown("**🎭 Locked Character Reference Face:**")
-                        st.image(str(char_anchor_img), width=220)
+                with p_c2:
+                    st.markdown("#### 🖼️ Shorts Cover Thumbnail")
+                    cover_show_p = (
+                        a3.thumbnail_9x16_path
+                        if (a3.thumbnail_9x16_path and Path(a3.thumbnail_9x16_path).exists())
+                        else a3.thumbnail_16x9_path
+                    )
+                    if cover_show_p and Path(cover_show_p).exists():
+                        st.image(cover_show_p, width=260)
+                        st.download_button(
+                            "⬇️ Download Shorts Cover (.png)",
+                            data=lambda p=cover_show_p: Path(p).read_bytes(),
+                            file_name=Path(cover_show_p).name,
+                            mime="image/png",
+                            use_container_width=True,
+                            key=f"dl_thumb_{pid}",
+                        )
+                    _render_thumbnail_regenerator_box(
+                        pid=pid,
+                        a1=a1,
+                        thumb_dest=Path(a3.thumbnail_16x9_path),
+                        cfg=cfg,
+                        key_prefix="s3_fin_",
+                        include_avatar_default=include_avatar_thumb,
+                        avatar_mode_default=avatar_thumb_mode,
+                        creator_side_default=creator_side,
+                    )
+            else:
+                st.success(
+                    f"✅ **Your Video is Ready!** Full HD (`{format_timestamp(a3.final_duration_sec)}`) · "
+                    f"Shorts (`{format_timestamp(a3.shorts_duration_sec)}`) · {a3.scene_count_rendered} scenes"
+                )
+
+                p_c1, p_c2 = st.columns([1.15, 1.0])
+                with p_c1:
+                    st.markdown("#### 📺 Full HD Video (16:9)")
+                    if a3.video_16x9_path and Path(a3.video_16x9_path).exists():
+                        st.video(a3.video_16x9_path)
+                        st.download_button(
+                            "⬇️ Download Full HD Video (.mp4)",
+                            data=lambda p=a3.video_16x9_path: Path(p).read_bytes(),
+                            file_name=Path(a3.video_16x9_path).name,
+                            mime="video/mp4",
+                            use_container_width=True,
+                            key=f"dl_16x9_{pid}",
+                        )
+                with p_c2:
+                    st.markdown("#### 🖼️ Video Thumbnail")
+                    if a3.thumbnail_16x9_path and Path(a3.thumbnail_16x9_path).exists():
+                        st.image(a3.thumbnail_16x9_path, use_container_width=True)
+                        st.download_button(
+                            "⬇️ Download Thumbnail (.png)",
+                            data=lambda p=a3.thumbnail_16x9_path: Path(p).read_bytes(),
+                            file_name="thumbnail_16x9.png",
+                            mime="image/png",
+                            use_container_width=True,
+                            key=f"dl_thumb_{pid}",
+                        )
+                    _render_thumbnail_regenerator_box(
+                        pid=pid,
+                        a1=a1,
+                        thumb_dest=Path(a3.thumbnail_16x9_path),
+                        cfg=cfg,
+                        key_prefix="s3_fin_",
+                        include_avatar_default=include_avatar_thumb,
+                        avatar_mode_default=avatar_thumb_mode,
+                        creator_side_default=creator_side,
+                    )
+
+                with st.expander("📱 Vertical Short (9:16) & Video Chapters", expanded=False):
+                    sh_c1, sh_c2 = st.columns([1.0, 1.2])
+                    with sh_c1:
+                        if a3.video_9x16_shorts_path and Path(a3.video_9x16_shorts_path).exists():
+                            st.video(a3.video_9x16_shorts_path)
+                            st.download_button(
+                                "⬇️ Download Vertical Short (.mp4)",
+                                data=lambda p=a3.video_9x16_shorts_path: Path(p).read_bytes(),
+                                file_name=Path(a3.video_9x16_shorts_path).name,
+                                mime="video/mp4",
+                                use_container_width=True,
+                                key=f"dl_9x16_{pid}",
+                            )
+                    with sh_c2:
+                        st.markdown("**Video Chapters:**")
+                        st.code(a3.exact_chapters_text, language="text")
+                        if a3.thumbnail_9x16_path and Path(a3.thumbnail_9x16_path).exists():
+                            st.markdown("**📱 9:16 Shorts Thumbnail:**")
+                            st.image(a3.thumbnail_9x16_path, width=200)
+                        char_anchor_img = Path(a3.project_dir) / "renders" / "character_anchor.png"
+                        if char_anchor_img.exists():
+                            st.markdown("**🎭 Locked Character Reference Face:**")
+                            st.image(str(char_anchor_img), width=220)
 
             st.markdown("")
             if st.button("Continue to Publish ➡️", type="primary", use_container_width=True):
@@ -6661,230 +6817,242 @@ elif step == 4:
         is_uploading_short = worker.is_running(short_pub_task_key)
         any_uploading = is_uploading_long or is_uploading_short
         target_ch_display = st.session_state.get("omni_channel_title") or "YouTube"
+        is_short_only_s4 = (
+            getattr(a1, "video_format", "long_and_short") == "short_only"
+            or getattr(a3, "video_format", "long_and_short") == "short_only"
+        )
 
         # ======================================================================
-        # PUBLISH STEP 1 OF 2 — FULL-LENGTH VIDEO (16:9)
+        # PUBLISH STEP 1 OF 2 — FULL-LENGTH VIDEO (16:9) [Skipped in Short-Only Mode]
         # ======================================================================
-        with st.container(border=True):
-            if resolved_long_url:
-                st.markdown("#### ✅ Step 1 of 2: Full-Length Video (16:9) — Published")
-                st.success(
-                    f"📺 **Full-Length Video Live:** [{resolved_long_url}]({resolved_long_url})  ·  "
-                    f"[Open in Studio]({resolved_long_studio})"
-                )
-                thumb_p_s4 = Path(a3.thumbnail_16x9_path)
-                if resolved_long_vid and thumb_p_s4.exists() and creds is not None:
-                    if st.button(
-                        "🖼️ Attach / Update 16:9 Thumbnail on Published Full Video",
-                        use_container_width=True,
-                        disabled=any_uploading,
-                        key=f"btn_attach_thumb_{pid}_{resolved_long_vid}",
-                    ):
-                        with st.spinner("Optimizing 16:9 thumbnail (<2 MB JPEG) & attaching to YouTube..."):
-                            ok_th, msg_th = attach_thumbnail_to_published_video(
-                                resolved_long_vid,
-                                thumb_p_s4,
-                                is_short=False,
-                                channel_id=active_ch_id_s4 or None,
-                                config=cfg,
-                                db=db,
-                            )
-                        if ok_th:
-                            st.success(f"✅ {msg_th}!")
-                        else:
-                            st.warning(f"⚠️ Could not attach thumbnail: {msg_th}")
-            else:
-                st.markdown("#### 📺 Step 1 of 2: Publish Full-Length Video (16:9) First")
-                st.caption("Upload your main video first so its YouTube URL is automatically inserted into your Hook Short's description in Step 2 below.")
-
-            if _safe_file_size(a3.thumbnail_16x9_path) > 1024:
-                st.image(a3.thumbnail_16x9_path, width=320, caption="Current 16:9 Video Thumbnail")
-            _render_thumbnail_regenerator_box(
-                pid=pid,
-                a1=a1,
-                thumb_dest=Path(a3.thumbnail_16x9_path),
-                cfg=cfg,
-                key_prefix="s4_pub_",
-            )
-
-            # Quick Link & Attach Thumbnail helper for ANY already-uploaded Long Video on this channel!
-            thumb_p_existing = Path(a3.thumbnail_16x9_path)
-            if creds is not None and thumb_p_existing.exists():
-                with st.expander(
-                    "🔗 Already Uploaded the Full-Length Video? Link It & Attach 16:9 Thumbnail Here",
-                    expanded=(not resolved_long_url and bool(resolved_short_url)),
-                ):
-                    picked_existing_vid = ""
-                    if recent_long_videos:
-                        lv_opts: Dict[str, str] = {"(Select a Long Video from this channel...)": ""}
-                        for lv in recent_long_videos:
-                            mm = lv["duration_sec"] // 60
-                            ss = lv["duration_sec"] % 60
-                            lv_opts[f"📺 {lv['title'][:58]} ({mm}:{ss:02d} · {lv['video_id']})"] = lv["video_id"]
-                        picked_lbl = st.selectbox(
-                            "Pick Your Published Full-Length Video:",
-                            options=list(lv_opts.keys()),
-                            key=f"pick_existing_long_{active_ch_id_s4}_{pid}",
-                        )
-                        picked_existing_vid = lv_opts[picked_lbl]
-                    pasted_long_raw = st.text_input(
-                        "Or Paste Full-Length Video YouTube URL / Video ID:",
-                        value="",
-                        placeholder="Leave blank if selected above, or paste https://www.youtube.com/watch?v=...",
-                        key=f"paste_existing_long_{pid}",
+        if not is_short_only_s4:
+            with st.container(border=True):
+                if resolved_long_url:
+                    st.markdown("#### ✅ Step 1 of 2: Full-Length Video (16:9) — Published")
+                    st.success(
+                        f"📺 **Full-Length Video Live:** [{resolved_long_url}]({resolved_long_url})  ·  "
+                        f"[Open in Studio]({resolved_long_studio})"
                     )
-                    target_existing_vid = extract_youtube_video_id(pasted_long_raw) or picked_existing_vid
-                    if st.button(
-                        "🖼️ Link Full Video & Attach 16:9 Thumbnail",
-                        type="primary" if (not resolved_long_url and target_existing_vid) else "secondary",
-                        use_container_width=True,
-                        disabled=(any_uploading or not target_existing_vid),
-                        key=f"btn_link_attach_long_{pid}",
-                    ):
-                        if is_youtube_short_video(target_existing_vid):
-                            st.error("❌ That URL belongs to a YouTube Short, not a Full-Length Video! Please pick or paste the Long Video URL.")
-                        else:
-                            with st.spinner("Linking Full-Length Video & attaching 16:9 thumbnail (<2 MB JPEG)..."):
-                                ok_ex, msg_ex = attach_thumbnail_to_published_video(
-                                    target_existing_vid,
-                                    thumb_p_existing,
+                    thumb_p_s4 = Path(a3.thumbnail_16x9_path)
+                    if resolved_long_vid and thumb_p_s4.exists() and creds is not None:
+                        if st.button(
+                            "🖼️ Attach / Update 16:9 Thumbnail on Published Full Video",
+                            use_container_width=True,
+                            disabled=any_uploading,
+                            key=f"btn_attach_thumb_{pid}_{resolved_long_vid}",
+                        ):
+                            with st.spinner("Optimizing 16:9 thumbnail (<2 MB JPEG) & attaching to YouTube..."):
+                                ok_th, msg_th = attach_thumbnail_to_published_video(
+                                    resolved_long_vid,
+                                    thumb_p_s4,
                                     is_short=False,
                                     channel_id=active_ch_id_s4 or None,
                                     config=cfg,
                                     db=db,
                                 )
-                            watch_ex = f"https://www.youtube.com/watch?v={target_existing_vid}"
-                            studio_ex = f"https://studio.youtube.com/video/{target_existing_vid}/edit"
-                            db.upsert_publish_record(
-                                record_id=f"pub_link_{target_existing_vid}",
-                                project_id=pid,
-                                title=a1.selected_title,
-                                privacy_status="public",
-                                video_id=target_existing_vid,
-                                studio_url=studio_ex,
-                                watch_url=watch_ex,
-                                upload_progress_pct=100,
-                                status="Published (Full Video)",
-                            )
-                            db.update_project_stage(pid, youtube_video_id=target_existing_vid, youtube_url=watch_ex)
-                            if ok_ex:
-                                st.success(f"✅ Linked Long Video ({watch_ex}) & {msg_ex}!")
-                                st.rerun()
+                            if ok_th:
+                                st.success(f"✅ {msg_th}!")
                             else:
-                                st.warning(f"⚠️ Linked Long Video ({watch_ex}), but thumbnail note: {msg_ex}")
+                                st.warning(f"⚠️ Could not attach thumbnail: {msg_th}")
+                else:
+                    st.markdown("#### 📺 Step 1 of 2: Publish Full-Length Video (16:9) First")
+                    st.caption("Upload your main video first so its YouTube URL is automatically inserted into your Hook Short's description in Step 2 below.")
 
-            long_title = st.text_input(
-                "Full Video Title:",
-                value=a1.selected_title,
-                max_chars=100,
-                key=f"pub_long_title_{pid}",
-            )
-            base_long_desc = a1.seo_description
-            if a3.exact_chapters_text and "00:00" not in base_long_desc:
-                base_long_desc = f"{base_long_desc}\n\n⏱️ CHAPTERS:\n{a3.exact_chapters_text}"
-            long_desc = st.text_area(
-                "Full Video Description (includes Chapters):",
-                value=base_long_desc,
-                height=145,
-                key=f"pub_long_desc_{pid}",
-            )
-
-            pc1, pc2, pc3 = st.columns(3)
-            with pc1:
-                long_privacy = st.selectbox("🔒 Visibility:", options=["private", "unlisted", "public"], index=0, key=f"pub_long_priv_{pid}")
-            with pc2:
-                long_use_sched = st.checkbox("📅 Schedule Publish Time", value=False, key=f"pub_long_sched_{pid}")
-                long_sched_date = st.date_input("Publish Date (IST):", value=datetime.date.today() + datetime.timedelta(days=1), disabled=not long_use_sched, key=f"pub_long_sdate_{pid}")
-                long_sched_time = st.time_input("Publish Time (IST):", value=datetime.time(18, 30), disabled=not long_use_sched, key=f"pub_long_stime_{pid}")
-            with pc3:
-                sel_long_pl_lbl = st.selectbox(
-                    "📂 Add to Playlist:",
-                    options=pl_keys_s4,
-                    index=pl_s4_idx,
-                    key=f"pub_long_pl_{active_ch_id_s4}_{pid}",
+                if _safe_file_size(a3.thumbnail_16x9_path) > 1024:
+                    st.image(a3.thumbnail_16x9_path, width=320, caption="Current 16:9 Video Thumbnail")
+                _render_thumbnail_regenerator_box(
+                    pid=pid,
+                    a1=a1,
+                    thumb_dest=Path(a3.thumbnail_16x9_path),
+                    cfg=cfg,
+                    key_prefix="s4_pub_",
                 )
-                sel_long_pl_id = pl_map[sel_long_pl_lbl]
-                st.session_state["omni_playlist_id"] = sel_long_pl_id
-                st.session_state["omni_playlist_title"] = sel_long_pl_lbl
 
-            submit_long_pub = st.button(
-                f"🚀 Step 1: {'Re-Upload' if resolved_long_url else 'Publish'} Full-Length Video to {target_ch_display}",
-                type="secondary" if resolved_long_url else "primary",
-                use_container_width=True,
-                disabled=(any_uploading or creds is None),
-                key=f"btn_pub_long_{pid}",
-            )
+                # Quick Link & Attach Thumbnail helper for ANY already-uploaded Long Video on this channel!
+                thumb_p_existing = Path(a3.thumbnail_16x9_path)
+                if creds is not None and thumb_p_existing.exists():
+                    with st.expander(
+                        "🔗 Already Uploaded the Full-Length Video? Link It & Attach 16:9 Thumbnail Here",
+                        expanded=(not resolved_long_url and bool(resolved_short_url)),
+                    ):
+                        picked_existing_vid = ""
+                        if recent_long_videos:
+                            lv_opts: Dict[str, str] = {"(Select a Long Video from this channel...)": ""}
+                            for lv in recent_long_videos:
+                                mm = lv["duration_sec"] // 60
+                                ss = lv["duration_sec"] % 60
+                                lv_opts[f"📺 {lv['title'][:58]} ({mm}:{ss:02d} · {lv['video_id']})"] = lv["video_id"]
+                            picked_lbl = st.selectbox(
+                                "Pick Your Published Full-Length Video:",
+                                options=list(lv_opts.keys()),
+                                key=f"pick_existing_long_{active_ch_id_s4}_{pid}",
+                            )
+                            picked_existing_vid = lv_opts[picked_lbl]
+                        pasted_long_raw = st.text_input(
+                            "Or Paste Full-Length Video YouTube URL / Video ID:",
+                            value="",
+                            placeholder="Leave blank if selected above, or paste https://www.youtube.com/watch?v=...",
+                            key=f"paste_existing_long_{pid}",
+                        )
+                        target_existing_vid = extract_youtube_video_id(pasted_long_raw) or picked_existing_vid
+                        if st.button(
+                            "🖼️ Link Full Video & Attach 16:9 Thumbnail",
+                            type="primary" if (not resolved_long_url and target_existing_vid) else "secondary",
+                            use_container_width=True,
+                            disabled=(any_uploading or not target_existing_vid),
+                            key=f"btn_link_attach_long_{pid}",
+                        ):
+                            if is_youtube_short_video(target_existing_vid):
+                                st.error("❌ That URL belongs to a YouTube Short, not a Full-Length Video! Please pick or paste the Long Video URL.")
+                            else:
+                                with st.spinner("Linking Full-Length Video & attaching 16:9 thumbnail (<2 MB JPEG)..."):
+                                    ok_ex, msg_ex = attach_thumbnail_to_published_video(
+                                        target_existing_vid,
+                                        thumb_p_existing,
+                                        is_short=False,
+                                        channel_id=active_ch_id_s4 or None,
+                                        config=cfg,
+                                        db=db,
+                                    )
+                                watch_ex = f"https://www.youtube.com/watch?v={target_existing_vid}"
+                                studio_ex = f"https://studio.youtube.com/video/{target_existing_vid}/edit"
+                                db.upsert_publish_record(
+                                    record_id=f"pub_link_{target_existing_vid}",
+                                    project_id=pid,
+                                    title=a1.selected_title,
+                                    privacy_status="public",
+                                    video_id=target_existing_vid,
+                                    studio_url=studio_ex,
+                                    watch_url=watch_ex,
+                                    upload_progress_pct=100,
+                                    status="Published (Full Video)",
+                                )
+                                db.update_project_stage(pid, youtube_video_id=target_existing_vid, youtube_url=watch_ex)
+                                if ok_ex:
+                                    st.success(f"✅ Linked Long Video ({watch_ex}) & {msg_ex}!")
+                                    st.rerun()
+                                else:
+                                    st.warning(f"⚠️ Linked Long Video ({watch_ex}), but thumbnail note: {msg_ex}")
 
-            if submit_long_pub:
-                st.session_state["publish_balloons_shown"] = False
-                sched_iso_long: Optional[str] = None
-                if long_use_sched:
-                    ist_tz = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
-                    dt_ist = datetime.datetime.combine(long_sched_date, long_sched_time, tzinfo=ist_tz)
-                    sched_iso_long = dt_ist.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                worker.submit_task(
-                    task_key=long_pub_task_key,
-                    project_id=pid,
-                    job_type="youtube_upload_long",
-                    label=f"Uploading Full Video to {target_ch_display}",
-                    fn=run_agent4_youtube_publish,
-                    kwargs={
-                        "project_id": pid,
-                        "video_path": Path(a3.video_16x9_path),
-                        "thumbnail_path": Path(a3.thumbnail_16x9_path),
-                        "title": long_title,
-                        "description": long_desc,
-                        "exact_chapters_text": a3.exact_chapters_text,
-                        "tags": a1.tags,
-                        "privacy_status": long_privacy,
-                        "scheduled_publish_at_iso": sched_iso_long,
-                        "playlist_id": None if sel_long_pl_id == "NONE" else sel_long_pl_id,
-                        "channel_id": active_ch_id_s4 or None,
-                        "is_short": False,
-                        "config": cfg,
-                        "db": db,
-                    },
+                long_title = st.text_input(
+                    "Full Video Title:",
+                    value=a1.selected_title,
+                    max_chars=100,
+                    key=f"pub_long_title_{pid}",
                 )
-                st.rerun()
+                base_long_desc = a1.seo_description
+                if a3.exact_chapters_text and "00:00" not in base_long_desc:
+                    base_long_desc = f"{base_long_desc}\n\n⏱️ CHAPTERS:\n{a3.exact_chapters_text}"
+                long_desc = st.text_area(
+                    "Full Video Description (includes Chapters):",
+                    value=base_long_desc,
+                    height=145,
+                    key=f"pub_long_desc_{pid}",
+                )
 
-            long_jobs = db.get_project_jobs(pid, job_type="youtube_upload_long")
-            if long_jobs or is_uploading_long:
-                latest_lu = long_jobs[-1] if long_jobs else {"progress_pct": 5, "message": "Preparing Full Video upload..."}
-                lu_dot = '<span class="omni-live-dot"></span>' if is_uploading_long else '<span class="omni-done-dot"></span>'
-                lu_hdr = "Uploading Full-Length Video..." if is_uploading_long else "Step 1 Upload Status"
-                st.markdown(
-                    f"""
-                    <div class="omni-process-deck">
-                        <div class="omni-process-hdr">
-                            <span class="omni-process-title">{lu_dot} {lu_hdr}</span>
-                            <span class="omni-badge omni-badge-run">{latest_lu['progress_pct']}%</span>
+                pc1, pc2, pc3 = st.columns(3)
+                with pc1:
+                    long_privacy = st.selectbox("🔒 Visibility:", options=["private", "unlisted", "public"], index=0, key=f"pub_long_priv_{pid}")
+                with pc2:
+                    long_use_sched = st.checkbox("📅 Schedule Publish Time", value=False, key=f"pub_long_sched_{pid}")
+                    long_sched_date = st.date_input("Publish Date (IST):", value=datetime.date.today() + datetime.timedelta(days=1), disabled=not long_use_sched, key=f"pub_long_sdate_{pid}")
+                    long_sched_time = st.time_input("Publish Time (IST):", value=datetime.time(18, 30), disabled=not long_use_sched, key=f"pub_long_stime_{pid}")
+                with pc3:
+                    sel_long_pl_lbl = st.selectbox(
+                        "📂 Add to Playlist:",
+                        options=pl_keys_s4,
+                        index=pl_s4_idx,
+                        key=f"pub_long_pl_{active_ch_id_s4}_{pid}",
+                    )
+                    sel_long_pl_id = pl_map[sel_long_pl_lbl]
+                    st.session_state["omni_playlist_id"] = sel_long_pl_id
+                    st.session_state["omni_playlist_title"] = sel_long_pl_lbl
+
+                submit_long_pub = st.button(
+                    f"🚀 Step 1: {'Re-Upload' if resolved_long_url else 'Publish'} Full-Length Video to {target_ch_display}",
+                    type="secondary" if resolved_long_url else "primary",
+                    use_container_width=True,
+                    disabled=(any_uploading or creds is None),
+                    key=f"btn_pub_long_{pid}",
+                )
+
+                if submit_long_pub:
+                    st.session_state["publish_balloons_shown"] = False
+                    sched_iso_long: Optional[str] = None
+                    if long_use_sched:
+                        ist_tz = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+                        dt_ist = datetime.datetime.combine(long_sched_date, long_sched_time, tzinfo=ist_tz)
+                        sched_iso_long = dt_ist.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    worker.submit_task(
+                        task_key=long_pub_task_key,
+                        project_id=pid,
+                        job_type="youtube_upload_long",
+                        label=f"Uploading Full Video to {target_ch_display}",
+                        fn=run_agent4_youtube_publish,
+                        kwargs={
+                            "project_id": pid,
+                            "video_path": Path(a3.video_16x9_path),
+                            "thumbnail_path": Path(a3.thumbnail_16x9_path),
+                            "title": long_title,
+                            "description": long_desc,
+                            "exact_chapters_text": a3.exact_chapters_text,
+                            "tags": a1.tags,
+                            "privacy_status": long_privacy,
+                            "scheduled_publish_at_iso": sched_iso_long,
+                            "playlist_id": None if sel_long_pl_id == "NONE" else sel_long_pl_id,
+                            "channel_id": active_ch_id_s4 or None,
+                            "is_short": False,
+                            "config": cfg,
+                            "db": db,
+                        },
+                    )
+                    st.rerun()
+
+                long_jobs = db.get_project_jobs(pid, job_type="youtube_upload_long")
+                if long_jobs or is_uploading_long:
+                    latest_lu = long_jobs[-1] if long_jobs else {"progress_pct": 5, "message": "Preparing Full Video upload..."}
+                    lu_dot = '<span class="omni-live-dot"></span>' if is_uploading_long else '<span class="omni-done-dot"></span>'
+                    lu_hdr = "Uploading Full-Length Video..." if is_uploading_long else "Step 1 Upload Status"
+                    st.markdown(
+                        f"""
+                        <div class="omni-process-deck">
+                            <div class="omni-process-hdr">
+                                <span class="omni-process-title">{lu_dot} {lu_hdr}</span>
+                                <span class="omni-badge omni-badge-run">{latest_lu['progress_pct']}%</span>
+                            </div>
+                            <div class="omni-stage-row omni-stage-row-active">
+                                <span class="omni-stage-name">Full HD Video (16:9)</span>
+                                <span class="omni-stage-detail">{latest_lu['message']}</span>
+                            </div>
                         </div>
-                        <div class="omni-stage-row omni-stage-row-active">
-                            <span class="omni-stage-name">Full HD Video (16:9)</span>
-                            <span class="omni-stage-detail">{latest_lu['message']}</span>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                st.progress(latest_lu["progress_pct"] / 100.0)
-                lu_err = worker.get_task_error(long_pub_task_key)
-                if lu_err:
-                    st.error(f"Step 1 upload paused: {lu_err}")
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                    st.progress(latest_lu["progress_pct"] / 100.0)
+                    lu_err = worker.get_task_error(long_pub_task_key)
+                    if lu_err:
+                        st.error(f"Step 1 upload paused: {lu_err}")
 
         # ======================================================================
-        # PUBLISH STEP 2 OF 2 — VIRAL SHORTS (9:16) LINKING TO FULL VIDEO
+        # PUBLISH STEP 2 OF 2 (OR STANDALONE SHORT) — YOUTUBE SHORTS (9:16)
         # ======================================================================
         with st.container(border=True):
-            # Discover all available 9:16 Shorts: Default Hook Short + OpenShorts + Custom Upload
+            # Discover all available 9:16 Shorts: Rendered Short + OpenShorts + Custom Upload
             short_candidates: List[Dict[str, Any]] = []
             default_short_p = Path(a3.video_9x16_shorts_path) if a3.video_9x16_shorts_path else None
             if _safe_file_size(default_short_p) > 16384:
+                base_sh_title = a1.selected_title.strip()
+                if "#shorts" not in base_sh_title.lower():
+                    base_sh_title = f"{base_sh_title[:84]} #Shorts"
                 short_candidates.append(
                     {
-                        "label": f"🎯 Default Hook Short ({a3.shorts_duration_sec:.1f}s)",
+                        "label": (
+                            f"📱 Standalone Vertical Short ({a3.shorts_duration_sec:.1f}s)"
+                            if is_short_only_s4
+                            else f"🎯 Default Hook Short ({a3.shorts_duration_sec:.1f}s)"
+                        ),
                         "path": default_short_p,
-                        "default_title": f"{a1.selected_title[:84]} #Shorts",
+                        "default_title": base_sh_title[:100],
                         "dur_label": f"{a3.shorts_duration_sec:.1f}s",
                     }
                 )
@@ -6943,7 +7111,11 @@ elif step == 4:
                 else Path(a3.thumbnail_16x9_path)
             )
             if resolved_short_url:
-                st.markdown(f"#### ✅ Step 2 of 2: Viral Shorts (9:16) — Last Short Published")
+                st.markdown(
+                    "#### ✅ Standalone YouTube Short (9:16) — Published"
+                    if is_short_only_s4
+                    else "#### ✅ Step 2 of 2: Viral Shorts (9:16) — Last Short Published"
+                )
                 st.success(
                     f"📱 **Published Short Live:** [{resolved_short_url}]({resolved_short_url})  ·  "
                     f"[Open in Studio]({resolved_short_studio}) · Pick another Short below to publish more!"
@@ -6969,7 +7141,22 @@ elif step == 4:
                         else:
                             st.warning(f"⚠️ Could not attach Short thumbnail: {msg_sth}")
             else:
-                st.markdown(f"#### 📱 Step 2 of 2: Publish Viral / Hook Short (9:16) Linking to Full Video")
+                st.markdown(
+                    "#### 📱 Publish Standalone YouTube Short (9:16)"
+                    if is_short_only_s4
+                    else "#### 📱 Step 2 of 2: Publish Viral / Hook Short (9:16) Linking to Full Video"
+                )
+
+            if is_short_only_s4:
+                if _safe_file_size(resolved_short_thumb_p) > 1024:
+                    st.image(str(resolved_short_thumb_p), width=220, caption="Current Shorts Cover Thumbnail")
+                _render_thumbnail_regenerator_box(
+                    pid=pid,
+                    a1=a1,
+                    thumb_dest=Path(a3.thumbnail_16x9_path),
+                    cfg=cfg,
+                    key_prefix="s4_pub_",
+                )
 
             picked_short_lbl = st.selectbox(
                 "🎬 Choose Which 9:16 Short to Publish:",
@@ -7023,20 +7210,26 @@ elif step == 4:
                 )
             elif short_desc_widget_key not in st.session_state:
                 st.session_state[short_url_widget_key] = resolved_long_url
-                st.session_state[short_desc_widget_key] = build_short_funnel_description(
-                    topic=a1.topic,
-                    language_tone=a1.language_tone,
-                    short_hook_script=effective_hook_txt,
-                    long_video_url=resolved_long_url,
-                    tags=a1.tags,
-                )
+                if is_short_only_s4 and not resolved_long_url:
+                    base_short_only_desc = (a1.seo_description or "").strip()
+                    if "#shorts" not in base_short_only_desc.lower():
+                        base_short_only_desc = f"{base_short_only_desc}\n\n#Shorts".strip()
+                    st.session_state[short_desc_widget_key] = base_short_only_desc
+                else:
+                    st.session_state[short_desc_widget_key] = build_short_funnel_description(
+                        topic=a1.topic,
+                        language_tone=a1.language_tone,
+                        short_hook_script=effective_hook_txt,
+                        long_video_url=resolved_long_url,
+                        tags=a1.tags,
+                    )
 
-            if not resolved_long_url:
+            if not resolved_long_url and not is_short_only_s4:
                 st.info("⬆️ Publish your Full-Length Video in **Step 1** above first so its YouTube URL auto-fills below (or paste any existing YouTube video URL manually).")
 
             short_linked_url = st.text_input(
-                "🔗 Full-Length Video YouTube URL (Auto-Embedded in Short Description):",
-                placeholder="https://www.youtube.com/watch?v=... (auto-filled after Step 1)",
+                "🔗 Optional Related Video URL (Leave blank for standalone Short):" if is_short_only_s4 else "🔗 Full-Length Video YouTube URL (Auto-Embedded in Short Description):",
+                placeholder="Optional: paste any related YouTube video URL..." if is_short_only_s4 else "https://www.youtube.com/watch?v=... (auto-filled after Step 1)",
                 key=short_url_widget_key,
             )
             # If user manually typed/pasted a URL, auto-sync it into the Short description!
@@ -7055,7 +7248,7 @@ elif step == 4:
                 key=short_title_widget_key,
             )
             short_desc = st.text_area(
-                "Short Description (Full Video URL Embedded at Top):",
+                "Short Description:" if is_short_only_s4 else "Short Description (Full Video URL Embedded at Top):",
                 height=135,
                 key=short_desc_widget_key,
             )
@@ -7077,8 +7270,12 @@ elif step == 4:
                 sel_short_pl_id = pl_map[sel_short_pl_lbl]
 
             submit_short_pub = st.button(
-                f"🚀 Step 2: Publish Selected Short ({short_dur_str}) with Full Video Link",
-                type="primary" if resolved_long_url else "secondary",
+                (
+                    f"🚀 Publish YouTube Short ({short_dur_str}) to {target_ch_display}"
+                    if is_short_only_s4
+                    else f"🚀 Step 2: Publish Selected Short ({short_dur_str}) with Full Video Link"
+                ),
+                type="primary" if (is_short_only_s4 or resolved_long_url) else "secondary",
                 use_container_width=True,
                 disabled=(any_uploading or creds is None or chosen_short_path is None or not chosen_short_path.exists()),
                 key=f"btn_pub_short_{pid}",

@@ -77,6 +77,7 @@ class OmniDatabase:
                     niche TEXT NOT NULL,
                     language_tone TEXT NOT NULL,
                     target_minutes REAL DEFAULT 6.0,
+                    video_format TEXT DEFAULT 'long_and_short',
                     target_channel_id TEXT DEFAULT '',
                     target_channel_title TEXT DEFAULT '',
                     target_playlist_id TEXT DEFAULT '',
@@ -216,6 +217,7 @@ class OmniDatabase:
                 ("target_playlist_title", "TEXT DEFAULT ''"),
                 ("series_id", "TEXT DEFAULT ''"),
                 ("episode_number", "INTEGER DEFAULT 0"),
+                ("video_format", "TEXT DEFAULT 'long_and_short'"),
             ]
             for col_name, col_def in migrations:
                 if col_name in existing_cols:
@@ -369,18 +371,20 @@ class OmniDatabase:
         target_playlist_title: str = "",
         series_id: str = "",
         episode_number: int = 0,
+        video_format: str = "long_and_short",
     ) -> str:
         pid = project_id or f"omni_{uuid.uuid4().hex[:10]}"
         now = _utc_now()
+        fmt = "short_only" if str(video_format or "").strip() == "short_only" else "long_and_short"
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO projects (
-                    id, topic, niche, language_tone, target_minutes,
+                    id, topic, niche, language_tone, target_minutes, video_format,
                     target_channel_id, target_channel_title, target_playlist_id, target_playlist_title,
                     series_id, episode_number,
                     current_step, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'step1_active', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'step1_active', ?, ?)
                 """,
                 (
                     pid,
@@ -388,6 +392,7 @@ class OmniDatabase:
                     niche.strip(),
                     language_tone.strip(),
                     float(target_minutes),
+                    fmt,
                     (target_channel_id or "").strip(),
                     (target_channel_title or "").strip(),
                     (target_playlist_id or "").strip(),
@@ -431,18 +436,19 @@ class OmniDatabase:
             conn.execute(
                 """
                 INSERT INTO projects (
-                    id, topic, niche, language_tone, target_minutes,
+                    id, topic, niche, language_tone, target_minutes, video_format,
                     target_channel_id, target_channel_title, target_playlist_id, target_playlist_title,
                     series_id, episode_number,
                     current_step, status,
                     agent1_json, agent2_json, agent3_json, agent4_json,
                     youtube_video_id, youtube_url, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     topic=excluded.topic,
                     niche=excluded.niche,
                     language_tone=excluded.language_tone,
                     target_minutes=excluded.target_minutes,
+                    video_format=excluded.video_format,
                     target_channel_id=excluded.target_channel_id,
                     target_channel_title=excluded.target_channel_title,
                     target_playlist_id=excluded.target_playlist_id,
@@ -465,6 +471,7 @@ class OmniDatabase:
                     str(rec.get("niche") or "Education"),
                     str(rec.get("language_tone") or "Hinglish (Spirited Indian Mentor)"),
                     float(rec.get("target_minutes") or 6.0),
+                    "short_only" if str(rec.get("video_format") or "").strip() == "short_only" else "long_and_short",
                     str(rec.get("target_channel_id") or ""),
                     str(rec.get("target_channel_title") or ""),
                     str(rec.get("target_playlist_id") or ""),
@@ -505,7 +512,7 @@ class OmniDatabase:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, topic, niche, language_tone, target_minutes, series_id, episode_number,
+                SELECT id, topic, niche, language_tone, target_minutes, video_format, series_id, episode_number,
                        current_step, status, youtube_url, created_at, updated_at
                 FROM projects
                 ORDER BY updated_at DESC
@@ -524,6 +531,7 @@ class OmniDatabase:
         niche: Optional[str] = None,
         language_tone: Optional[str] = None,
         target_minutes: Optional[float] = None,
+        video_format: Optional[str] = None,
         agent1_data: Optional[Dict[str, Any]] = None,
         agent2_data: Optional[Dict[str, Any]] = None,
         agent3_data: Optional[Dict[str, Any]] = None,
@@ -554,6 +562,10 @@ class OmniDatabase:
             if target_minutes is not None
             else (agent1_data.get("target_duration_minutes") if isinstance(agent1_data, dict) else None)
         )
+        eff_fmt = (
+            video_format
+            or (str(agent1_data.get("video_format") or "").strip() if isinstance(agent1_data, dict) else "")
+        )
         if eff_niche:
             fields.append("niche = ?")
             values.append(eff_niche)
@@ -563,6 +575,9 @@ class OmniDatabase:
         if eff_mins is not None:
             fields.append("target_minutes = ?")
             values.append(float(eff_mins))
+        if eff_fmt in ("long_and_short", "short_only"):
+            fields.append("video_format = ?")
+            values.append(eff_fmt)
 
         if agent1_data is not None:
             fields.append("agent1_json = ?")

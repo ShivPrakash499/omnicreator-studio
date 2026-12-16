@@ -65,7 +65,7 @@ class StoryboardBeat(BaseModel):
     phase: Literal["Visual_Hook_0_45s", "Core_Act", "Micro_Retention_Loop", "Climax_Aha", "Outro_CTA"]
     beat_title: str
     start_sec: float = Field(..., ge=0.0)
-    duration_sec: float = Field(..., ge=8.0, le=120.0)
+    duration_sec: float = Field(..., ge=3.0, le=120.0)
     narrative_summary: str
     retention_device: str = Field(
         default="Visual pattern shift + curiosity question",
@@ -80,7 +80,8 @@ class Agent1Output(BaseModel):
     topic: str
     niche: str
     language_tone: str
-    target_duration_minutes: float = Field(default=6.0, ge=1.0, le=12.0)
+    video_format: Literal["long_and_short", "short_only"] = "long_and_short"
+    target_duration_minutes: float = Field(default=6.0, ge=0.25, le=12.0)
     competitor_insights: List[CompetitorVideoInsight] = Field(default_factory=list)
     common_audience_questions: List[str] = Field(default_factory=list)
     extracted_visual_hooks: List[str] = Field(default_factory=list)
@@ -91,7 +92,7 @@ class Agent1Output(BaseModel):
     selected_title: str
     seo_description: str
     tags: List[str] = Field(..., min_length=20)
-    storyboard_beats: List[StoryboardBeat] = Field(..., min_length=5)
+    storyboard_beats: List[StoryboardBeat] = Field(..., min_length=3)
     hook_script_0_45s: str
     climax_misconception_aha: str
     outro_cta_script: str
@@ -136,7 +137,7 @@ class SceneClipSpec(BaseModel):
     beat_phase: str = "Core_Act"
     chapter_label: str = ""
     start_sec: float = 0.0
-    duration_sec: float = Field(default=10.0, ge=6.0, le=14.0)
+    duration_sec: float = Field(default=10.0, ge=3.0, le=14.0)
     asset_mode: Literal["ai_video", "motion_graphics", "custom_upload"] = "ai_video"
     motion_graphic_type: Optional[Literal["none", "manim_formula", "data_chart", "comparison_chart", "timeline_chart"]] = "none"
     motion_graphic_payload: Dict[str, Any] = Field(default_factory=dict)
@@ -155,7 +156,7 @@ class SceneClipSpec(BaseModel):
     @field_validator("duration_sec")
     @classmethod
     def clamp_scene_duration(cls, v: float) -> float:
-        return round(max(6.0, min(14.0, float(v))), 1)
+        return round(max(3.0, min(14.0, float(v))), 1)
 
 
 class Agent2Output(BaseModel):
@@ -164,10 +165,11 @@ class Agent2Output(BaseModel):
     topic: str
     niche: str
     language_tone: str
+    video_format: Literal["long_and_short", "short_only"] = "long_and_short"
     total_scenes: int
     total_estimated_duration_sec: float
     chapters_markdown: str = ""
-    scenes: List[SceneClipSpec] = Field(..., min_length=6)
+    scenes: List[SceneClipSpec] = Field(..., min_length=3)
 
 
 # ==============================================================================
@@ -187,11 +189,12 @@ class Agent3Output(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     project_dir: str
-    video_16x9_path: str
+    video_format: Literal["long_and_short", "short_only"] = "long_and_short"
+    video_16x9_path: str = ""
     video_9x16_shorts_path: str
     thumbnail_16x9_path: str
     thumbnail_9x16_path: str = ""
-    ass_subtitles_16x9_path: str
+    ass_subtitles_16x9_path: str = ""
     ass_subtitles_9x16_path: str
     bgm_stem_path: str
     final_duration_sec: float

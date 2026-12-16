@@ -1489,12 +1489,13 @@ def run_flow_zero_credit_images_pipeline(
         target_indices.append(s_idx)
 
     if target_indices:
+        flow_ar = "9:16" if getattr(agent1, "video_format", "long_and_short") == "short_only" else "16:9"
         sel_indices, img_payloads = build_flow_mcp_zero_credit_image_payloads(
             agent1=agent1,
             agent2=agent2,
             cinema_preset=cinema_preset,
             image_model=image_model,
-            aspect_ratio="16:9",
+            aspect_ratio=flow_ar,
             download_quality=download_quality,
             reference_previous=reference_previous,
             scene_indices=target_indices,
@@ -1529,7 +1530,7 @@ def run_flow_zero_credit_images_pipeline(
                 ai_res = mcp.agent_images(
                     project=flow_proj_slug,
                     scenes=chunk_prompts,
-                    aspect_ratio="16:9",
+                    aspect_ratio=flow_ar,
                     download_quality=download_quality,
                     references=char_refs if char_refs else None,
                     scene_references=chunk_scene_refs if char_refs else None,

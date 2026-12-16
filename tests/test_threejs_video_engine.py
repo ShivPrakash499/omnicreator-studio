@@ -749,6 +749,145 @@ server.close();
         self.assertTrue(Path(out.video_16x9_path).exists())
         self.assertEqual(out.scene_artifacts[0].asset_source, "threejs_3d_engine")
 
+    def test_short_only_end_to_end_pipeline_native_9x16_without_16x9(self) -> None:
+        import wave
+        from backend.agent1_seo_storyboard import run_agent1_seo_and_storyboard
+        from backend.agent2_scene_scripter import run_agent2_scene_scripting
+        from backend.agent3_media_composer import run_agent3_media_pipeline
+
+        cfg = OmniStudioConfig(projects_dir=self.root / "projects", gemini_api_key="", youtube_api_key="")
+
+        # 1. Agent 1 standalone Short-Only planning on ANY topic (offline deterministic test)
+        with (
+            patch.object(OmniStudioConfig, "has_valid_gemini_key", False),
+            patch("backend.agent1_seo_storyboard.fetch_youtube_autocomplete_keywords", return_value=[]),
+        ):
+            a1 = run_agent1_seo_and_storyboard(
+                topic="Python List Comprehension Tutorial",
+                niche="Tutorials & How-To",
+                language_tone="English (Global Dynamic)",
+                target_duration_minutes=0.75,
+                video_format="short_only",
+                config=cfg,
+            )
+            a2 = run_agent2_scene_scripting(a1, config=cfg)
+
+        self.assertEqual(a1.video_format, "short_only")
+        self.assertEqual(len(a1.storyboard_beats), 4)
+        self.assertTrue(any("#shorts" in t.lower() for t in a1.title_options))
+        self.assertIn("#Shorts", a1.seo_description)
+        self.assertNotIn("full video link", a1.outro_cta_script.lower())
+
+        # 2. Agent 2 rapid vertical scene scripting
+        self.assertEqual(a2.video_format, "short_only")
+        self.assertGreaterEqual(len(a2.scenes), 4)
+        self.assertLessEqual(len(a2.scenes), 12)
+        self.assertTrue(all(3.0 <= sc.duration_sec <= 8.5 for sc in a2.scenes))
+
+        # 3. DB persists video_format='short_only' cleanly
+        pid = self.db.create_project(
+            topic=a1.topic,
+            niche=a1.niche,
+            language_tone=a1.language_tone,
+            target_minutes=a1.target_duration_minutes,
+            video_format="short_only",
+            project_id="proj_short_only_e2e",
+        )
+        self.assertEqual(self.db.get_project(pid)["video_format"], "short_only")
+
+        # 4. Agent 3 native 9:16 vertical render (skips 16:9 completely, auto-routes tutorial to 1080x1920 Three.js!)
+        a2_two = a2.model_copy(
+            update={
+                "total_scenes": 3,
+                "scenes": [s.model_copy(update={"custom_asset_path": "", "asset_mode": "ai_video"}) for s in a2.scenes[:3]],
+            }
+        )
+
+        def _write_wav(path: Path, dur: float = 2.0) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(b"\x00\x00" * int(24000 * dur))
+
+        captured_tj: list[dict] = []
+
+        def _fake_tj_vertical(**kwargs):
+            captured_tj.append(kwargs)
+            cdir = Path(kwargs["custom_dir"])
+            cdir.mkdir(parents=True, exist_ok=True)
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            vpaths = {}
+            for sc_i in kwargs["agent2"].scenes:
+                out_c = cdir / f"scene_{sc_i.scene_index:03d}_threejs.mp4"
+                subprocess.run(
+                    [
+                        ffmpeg_exe, "-y", "-f", "lavfi", "-i", "color=c=#0b1830:s=540x960:d=2.0:r=24",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_c),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                vpaths[int(sc_i.scene_index)] = str(out_c)
+            return {
+                "style_id": kwargs["style_id"],
+                "scenes_rendered": list(vpaths.keys()),
+                "scenes_failed": [],
+                "video_paths": vpaths,
+                "preview_paths": {},
+                "backdrops_generated": [],
+                "total_credits_used": 0,
+            }
+
+        def _fake_tts(text, ssml_voice_cues, out_wav, **kwargs):
+            _write_wav(Path(out_wav), 2.0)
+            return Path(out_wav), 2.0, "mock_tts"
+
+        def _fake_thumb(out_path, **kwargs):
+            Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (1280, 720), (12, 24, 48)).save(out_path, format="PNG")
+            return Path(out_path), "mock_thumb"
+
+        def _fake_bgm(out_wav, **kwargs):
+            _write_wav(Path(out_wav), 7.5)
+            Path(out_wav).with_suffix(".engine.txt").write_text("mock_bgm", encoding="utf-8")
+            return Path(out_wav)
+
+        with (
+            patch("backend.threejs_video_engine.probe_threejs_runtime", return_value={"ready": True, "missing": []}),
+            patch("backend.threejs_video_engine.run_threejs_batch_pipeline", side_effect=_fake_tj_vertical),
+            patch("backend.agent3_media_composer.synthesize_scene_voiceover", side_effect=_fake_tts),
+            patch("backend.agent3_media_composer.generate_high_ctr_thumbnail", side_effect=_fake_thumb),
+            patch("backend.agent3_media_composer.generate_niche_bgm_stem", side_effect=_fake_bgm),
+        ):
+            out = run_agent3_media_pipeline(
+                project_id=pid,
+                agent1=a1,
+                agent2=a2_two,
+                render_quality="zero_cost_studio",
+                enable_foley_sfx=False,
+                use_ai_thumbnail=False,
+                config=cfg,
+                db=self.db,
+            )
+
+        self.assertEqual(len(captured_tj), 1)
+        self.assertEqual((captured_tj[0]["width"], captured_tj[0]["height"]), (1080, 1920))
+        self.assertIn(captured_tj[0]["style_id"], TUTORIAL_NON_ROBLOX_STYLES)
+        self.assertEqual(out.video_format, "short_only")
+        self.assertEqual(out.video_16x9_path, "", "Short-only pipeline MUST skip creating a 16:9 horizontal video")
+        self.assertTrue(Path(out.video_9x16_shorts_path).exists())
+        self.assertTrue(Path(out.thumbnail_9x16_path).exists())
+        with Image.open(out.thumbnail_9x16_path) as im_cov:
+            self.assertEqual(im_cov.size, (1080, 1920))
+
+        # Verify output MP4 is genuinely vertical 1080x1920 via ffmpeg stream inspection
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        probe = subprocess.run([ffmpeg_exe, "-i", out.video_9x16_shorts_path], capture_output=True, text=True)
+        self.assertIn("1080x1920", probe.stderr, f"Expected native 1080x1920 vertical Short, ffmpeg info:\n{probe.stderr[-500:]}")
+
 
 if __name__ == "__main__":
     unittest.main()
