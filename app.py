@@ -1445,7 +1445,7 @@ def _render_thumbnail_regenerator_box(
     with st.expander("🔄 Regenerate Thumbnail (Nano Banana Highest Tier)", expanded=False):
         st.caption(
             f"Auto-selects highest Nano Banana model for your subscription: "
-            f"`{' → '.join(get_nano_banana_model_chain('highest'))}` (or `Nano Banana Pro → 2.1` on local Flow)."
+            f"`{' → '.join(get_nano_banana_model_chain('highest'))}` (or `Nano Banana 3 → Pro → 2.1` on local Flow)."
         )
         r_c1, r_c2 = st.columns([1.4, 1.0])
         with r_c1:
@@ -1464,7 +1464,7 @@ def _render_thumbnail_regenerator_box(
                 "🍌 Nano Banana Version:",
                 options=["highest", "workhorse"],
                 index=0,
-                format_func=lambda t: "🏆 Highest Tier (Nano Banana Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (Nano Banana 2.1)",
+                format_func=lambda t: "🏆 Highest Tier (Nano Banana 3 → Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (Nano Banana 2.1)",
                 key=f"{key_prefix}th_nb_tier_{pid}",
             )
             inc_av = st.checkbox(
@@ -1581,7 +1581,7 @@ def _render_zero_cost_visual_builder(
                 format_func=lambda m: (
                     "⚡ Flow Agent Bulk Images (Fastest · 0 cr)"
                     if m == "agent_bulk_images"
-                    else "🎨 Composer Parallel (Highest Tier Pro → 2.1 · 0 cr)"
+                    else "🎨 Composer Parallel (Nano Banana 3 → Pro → 2.1 · 0 cr)"
                 ),
                 key=f"{key_prefix}zc_flow_mode_{pid}",
             )
@@ -1667,9 +1667,9 @@ def _render_zero_cost_visual_builder(
                 options=["highest", "workhorse"],
                 index=0,
                 format_func=lambda t: (
-                    "🏆 Highest Subscription Tier (Nano Banana Pro → 2.1 → Lite)"
+                    "🏆 Highest Tier (Nano Banana 3 → Pro → 2.1 → Lite)"
                     if t == "highest"
-                    else "⚡ Workhorse / Lowest Cost (Nano Banana 2.1 → Lite)"
+                    else "⚡ Fast Workhorse (Nano Banana 2.1 → 3 → Lite)"
                 ),
                 key=f"{key_prefix}cnb_tier_{pid}",
             )
@@ -1683,7 +1683,7 @@ def _render_zero_cost_visual_builder(
                 "🧍 Use My Avatar / Photo in Generated Scene Images",
                 value=False,
                 disabled=not bool(_av_refs_cnb),
-                help="Passes your studio photo as the recurring character likeness reference to Nano Banana Pro.",
+                help="Passes your studio photo as the recurring character likeness reference to Nano Banana 3 / Pro.",
                 key=f"{key_prefix}cnb_use_avatar_{pid}",
             )
             est_cnb_usd = round(max(0, len(a2.scenes) if cnb_regen else missing_cnt) * 0.04, 2)
@@ -2339,7 +2339,7 @@ def _render_series_engine_hub() -> None:
 
     with st.expander(f"🎭 On-the-Fly Cast Lock Studio · {bible.title} ({len(bible.characters)} Characters)", expanded=True):
         st.caption(
-            "Lock each character's look & generate their reference portrait **once on the fly** ($0 via Flow Nano Banana 2.1 or Vertex). "
+            "Lock each character's look & generate their reference portrait **once on the fly** ($0 via Flow Nano Banana 3 / 2.1 or Vertex). "
             "Every future Episode automatically reuses these locked faces & wardrobe!"
         )
         ed_world_rules = st.text_area(
@@ -2920,7 +2920,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 "🧍 Use My Avatar / Photo in Generated Profile Pic & Banner",
                 value=False,
                 disabled=not bool(studio_av_refs),
-                help="Feeds your studio photo into Nano Banana Pro (`gemini-3-pro-image`) so generated channel art preserves your real likeness.",
+                help="Feeds your studio photo into Nano Banana 3 (`gemini-nano-banana-3` → Pro) so generated channel art preserves your real likeness.",
                 key=f"ch_use_avatar_{sel_cid}",
             )
             if not studio_av_refs:
@@ -2954,7 +2954,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
     sync_c1, sync_c2, sync_c3 = st.columns([1.4, 1.0, 1.0])
     with sync_c1:
         st.markdown(f"**Branding & SEO for {sel_title}** (`{sel_cid}`)")
-        st.caption("Frontier Copy: `gemini-4-carbon → 4-argon` · Visuals: `Nano Banana Pro (gemini-3-pro-image → 2.1)`")
+        st.caption("Frontier Copy: `gemini-4-carbon → 4-argon` · Visuals: `Nano Banana 3 (gemini-nano-banana-3 → Pro → 2.1)`")
     with sync_c2:
         if st.button(
             "✨ Auto-Generate Full Brand Kit",
@@ -2968,7 +2968,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             cur_c = st.session_state.get(f"ch_ctry_in_{sel_cid}") or prof.get("country", "IN")
             mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-            with st.spinner("Generating Niche, Bio, SEO Keywords, Avatar & Banner using Gemini 4 Carbon + Nano Banana Pro..."):
+            with st.spinner("Generating Niche, Bio, SEO Keywords, Avatar & Banner using Gemini 4 Carbon + Nano Banana 3..."):
                 pack = generate_channel_branding_copy(
                     sel_title,
                     niche=cur_n,
@@ -3100,7 +3100,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                     custom_tweak=pic_tweak,
                     config=cfg,
                 )
-                with st.spinner("Generating 800×800 avatar with highest Nano Banana tier (`Pro → 2.1`)..."):
+                with st.spinner("Generating 800×800 avatar with highest Nano Banana tier (`3 → Pro → 2.1`)..."):
                     raw_p, eng_p = _call_ai_image_generation(
                         prompt=pack_pic["profile_pic_prompt"],
                         reference_paths=active_avatar_refs,
@@ -4651,7 +4651,12 @@ elif step == 2:
                     with mc1:
                         mcp_video_model = st.selectbox(
                             "Flow Model:",
-                            options=["Veo 3.1 - Lite", "Omni 1.2 Flash", "Nano Banana 2.1 (0 cr Images)"],
+                            options=[
+                                "Veo 3.1 - Lite",
+                                "Omni 1.2 Flash",
+                                "Nano Banana 3 (0 cr Images)",
+                                "Nano Banana 2.1 (0 cr Images)",
+                            ],
                             index=0,
                             format_func=lambda m: (
                                 "Veo 3.1 - Lite (Lowest · 5 cr/clip)"
@@ -4659,13 +4664,18 @@ elif step == 2:
                                 else (
                                     "Omni 1.2 Flash (360p: 8 cr · 720p: 24 cr)"
                                     if m == "Omni 1.2 Flash"
-                                    else "🍌 Nano Banana 2.1 (0 cr Images)"
+                                    else (
+                                        "🍌 Nano Banana 3 (0 cr Images · Latest)"
+                                        if m == "Nano Banana 3 (0 cr Images)"
+                                        else "🍌 Nano Banana 2.1 (0 cr Images)"
+                                    )
                                 )
                             ),
-                            help="Veo 3.1 - Lite uses 5 cr/clip. Nano Banana 2.1 generates full-scene 16:9 cinema stills for 0 credits!",
+                            help="Veo 3.1 - Lite uses 5 cr/clip. Nano Banana 3 & 2.1 generate full-scene 16:9 cinema stills for 0 credits!",
                             key=f"mcp_vid_model_{pid}",
                         )
-                    is_nb_zero_cr = (mcp_video_model == "Nano Banana 2.1 (0 cr Images)")
+                    is_nb_zero_cr = mcp_video_model in ("Nano Banana 3 (0 cr Images)", "Nano Banana 2.1 (0 cr Images)")
+                    selected_flow_nb_model = "Nano Banana 3" if mcp_video_model == "Nano Banana 3 (0 cr Images)" else "Nano Banana 2.1"
                     with mc2:
                         mcp_dur = st.number_input(
                             "Clip Sec:",
@@ -4846,6 +4856,7 @@ elif step == 2:
                                     "concurrency": int(mcp_concurrency),
                                     "download_quality": mcp_dl_qual,
                                     "generate_thumbnails": bool(mcp_gen_thumbs),
+                                    "image_model": selected_flow_nb_model,
                                 },
                                 estimated_cost_usd=0.0,
                             )
@@ -4960,7 +4971,7 @@ elif step == 2:
             t_idx += 1
 
             with top_tabs[t_idx]:
-                st.caption("Paste into Google Flow to generate BOTH high-CTR thumbnails (**16:9 Long Video** + **9:16 YouTube Shorts**) using `Nano Banana 2.1` / `Nano Banana Pro` + your locked Characters:")
+                st.caption("Paste into Google Flow to generate BOTH high-CTR thumbnails (**16:9 Long Video** + **9:16 YouTube Shorts**) using `Nano Banana 3` / `Nano Banana Pro` / `Nano Banana 2.1` + your locked Characters:")
                 st.code(flow_blocks["phase4_thumbnails_prompt"], language="text", wrap_lines=True)
             t_idx += 1
 
@@ -5345,7 +5356,7 @@ elif step == 3:
                 <div class="omni-cost-card">
                     <div>
                         <div class="omni-cost-main">🍌 Nano Banana Animated Cinema — Highest Tier Stills + Smooth Motion FX</div>
-                        <div class="omni-cost-sub">Uses your highest Nano Banana subscription tier (`Pro → 2.1 → Lite`, or 0 Flow credits locally) to generate vivid character stills and animate them with 6 camera moves + cinema FX.</div>
+                        <div class="omni-cost-sub">Uses your highest Nano Banana subscription tier (`Nano Banana 3 → Pro → 2.1 → Lite`, or 0 Flow credits locally) to generate vivid character stills and animate them with 6 camera moves + cinema FX.</div>
                     </div>
                     <span class="omni-cost-save">ULTRA LOW / $0</span>
                 </div>
@@ -5398,7 +5409,7 @@ elif step == 3:
                         "🍌 Nano Banana Version:",
                         options=["highest", "workhorse"],
                         index=0,
-                        format_func=lambda t: "🏆 Highest Tier (Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (2.1)",
+                        format_func=lambda t: "🏆 Highest Tier (Nano Banana 3 → Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (Nano Banana 2.1)",
                         key=f"s3_zc_nb_tier_{pid}",
                     )
                 zc_o4, zc_o5, zc_o6 = st.columns(3)

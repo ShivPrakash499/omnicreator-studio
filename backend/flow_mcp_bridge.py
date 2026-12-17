@@ -238,7 +238,7 @@ class FlowMCPClient:
         references: Optional[List[Dict[str, str]]] = None,
         scene_references: Optional[List[List[str]]] = None,
     ) -> Dict[str, Any]:
-        """Triggers Flow's 0-credit image batch agent (`POST /api/agent`, Nano Banana 2.1)."""
+        """Triggers Flow's 0-credit image batch agent (`POST /api/agent`, Nano Banana 3 / 2.1)."""
         payload: Dict[str, Any] = {
             "project": project,
             "scenes": list(scenes),
@@ -575,7 +575,7 @@ def build_flow_mcp_zero_credit_image_payloads(
     agent1: Agent1Output,
     agent2: Agent2Output,
     cinema_preset: Optional[str] = None,
-    image_model: str = "Nano Banana Pro",
+    image_model: str = "Nano Banana 3",
     aspect_ratio: str = "16:9",
     download_quality: str = "original",
     reference_previous: bool = False,
@@ -659,7 +659,7 @@ def build_flow_mcp_zero_credit_image_payloads(
 def build_flow_mcp_thumbnail_payloads(
     *,
     agent1: Agent1Output,
-    image_model: str = "Nano Banana Pro",
+    image_model: str = "Nano Banana 3",
     download_quality: str = "original",
     available_character_names: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
@@ -911,7 +911,7 @@ def run_flow_mcp_pipeline(
     generate_short_9x16: bool = False,
     generate_thumbnails: bool = False,
     video_model: str = "Veo 3.1 - Lite",
-    image_model: str = "Nano Banana Pro",
+    image_model: str = "Nano Banana 3",
     duration_sec: int = 8,
     resolution: str = "360p",
     download_quality: str = "original",
@@ -1390,11 +1390,11 @@ def run_flow_zero_credit_images_pipeline(
     download_quality: str = "original",
     reference_previous: bool = False,
     generate_thumbnails: bool = True,
-    image_model: str = "Nano Banana Pro",
+    image_model: str = "Nano Banana 3",
 ) -> Dict[str, Any]:
     """
     Generates 16:9 scene stills (and optional 16:9 + 9:16 thumbnails) at 0 Google Flow credits
-    using Nano Banana 2.1 (`POST /api/agent` or `POST /api/generate` with `max_credits=0`),
+    using Nano Banana 3 / Pro / 2.1 (`POST /api/agent` or `POST /api/generate` with `max_credits=0`),
     attaching each `.png` directly into `agent2_data` for `$0` Ken-Burns cinema rendering!
     """
     custom_dir = Path(custom_dir)
@@ -1525,7 +1525,7 @@ def run_flow_zero_credit_images_pipeline(
                 ]
                 _report(
                     16 + int((done_so_far / max(1, len(sel_indices))) * 64),
-                    f"Flow Nano Banana 2.1 Batch {c_idx + 1}/{num_chunks}: Scenes {chunk_nums[0]:02d}–{chunk_nums[-1]:02d} (0 cr)...",
+                    f"Flow {image_model} Batch {c_idx + 1}/{num_chunks}: Scenes {chunk_nums[0]:02d}–{chunk_nums[-1]:02d} (0 cr)...",
                 )
                 ai_res = mcp.agent_images(
                     project=flow_proj_slug,
@@ -1583,13 +1583,13 @@ def run_flow_zero_credit_images_pipeline(
                     on_job_done=_on_agent_img_done,
                     on_progress=lambda _d, _t, txt: _report(
                         16 + int((done_so_far / max(1, len(sel_indices))) * 64),
-                        f"Nano Banana 2.1 (Batch {c_idx + 1}/{num_chunks}): {txt}",
+                        f"{image_model} (Batch {c_idx + 1}/{num_chunks}): {txt}",
                     ),
                 )
                 done_so_far += len(chunk_nums)
         else:
             eff_conc = 1 if reference_previous else max(1, min(4, int(concurrency)))
-            _report(16, f"Queuing {len(img_payloads)} 0-credit Nano Banana 2.1 image(s)...")
+            _report(16, f"Queuing {len(img_payloads)} 0-credit {image_model} image(s)...")
             gen_res = mcp.generate(project=flow_proj_slug, scenes=img_payloads, concurrency=eff_conc)
             q_jobs = gen_res.get("jobs") if isinstance(gen_res, dict) else []
             job_to_sc = {str(j["id"]): s_idx for j, s_idx in zip(q_jobs, sel_indices) if j.get("id")}
@@ -1629,7 +1629,9 @@ def run_flow_zero_credit_images_pipeline(
                     summary["scenes_failed"].append({"scene_index": s_idx, "error": j.get("error") or j.get("note") or ""})
 
     if generate_thumbnails:
-        thumb_models = [image_model] if image_model != "Nano Banana Pro" else ["Nano Banana Pro", "Nano Banana 2.1"]
+        thumb_models = [image_model] + [
+            m for m in ("Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1") if m != image_model
+        ]
         for t_model in thumb_models:
             if summary.get("thumb_16x9_path"):
                 break

@@ -72,6 +72,7 @@ SCRIPT_FRONTIER_MODEL: str = os.getenv("SCRIPT_MODEL", "gemini-4-carbon")
 REASONING_FALLBACK_MODEL: str = os.getenv("REASONING_MODEL", "gemini-4-argon")
 FAST_AGENT_MODEL: str = os.getenv("FAST_MODEL", "gemini-3.8-flash")
 
+IMAGE_NB3_MODEL: str = os.getenv("IMAGE_NB3_MODEL", "gemini-nano-banana-3")
 IMAGE_PRO_MODEL: str = os.getenv("IMAGE_MODEL", "gemini-3-pro-image")
 IMAGE_CONTINUITY_MODEL: str = os.getenv("IMAGE_CONTINUITY_MODEL", "gemini-nano-banana-2.1")
 IMAGE_LITE_MODEL: str = os.getenv("IMAGE_LITE_MODEL", "gemini-3.1-flash-lite-image")
@@ -98,22 +99,34 @@ def resolve_current_model(configured_name: str, default_name: str) -> str:
 def get_nano_banana_model_chain(tier: str = "highest") -> List[str]:
     """
     Returns deduplicated Nano Banana image models ordered by subscription quality:
-    - `highest`: Nano Banana Pro (`gemini-3-pro-image`) -> Nano Banana 2.1 (`gemini-nano-banana-2.1`) -> Nano Banana 2 Lite (`gemini-3.1-flash-lite-image`)
-    - `workhorse`: Nano Banana 2.1 -> Nano Banana Pro -> Nano Banana 2 Lite
+    - `highest`: Nano Banana 3 (`gemini-nano-banana-3`) -> Nano Banana Pro (`gemini-3-pro-image`)
+                 -> Nano Banana 2.1 (`gemini-nano-banana-2.1`) -> Nano Banana 2 Lite (`gemini-3.1-flash-lite-image`)
+    - `pro`: Nano Banana Pro -> Nano Banana 3 -> Nano Banana 2.1 -> Nano Banana 2 Lite
+    - `workhorse`: Nano Banana 2.1 -> Nano Banana 3 -> Nano Banana Pro -> Nano Banana 2 Lite
     """
+    nb3_m = resolve_current_model(IMAGE_NB3_MODEL, "gemini-nano-banana-3")
     pro_m = resolve_current_model(IMAGE_PRO_MODEL, "gemini-3-pro-image")
     nb21_m = resolve_current_model(IMAGE_CONTINUITY_MODEL, "gemini-nano-banana-2.1")
     lite_m = resolve_current_model(IMAGE_LITE_MODEL, "gemini-3.1-flash-lite-image")
-    raw = [nb21_m, pro_m, lite_m] if (tier or "").strip().lower() == "workhorse" else [pro_m, nb21_m, lite_m]
+    t_norm = (tier or "").strip().lower()
+    if t_norm == "workhorse":
+        raw = [nb21_m, nb3_m, pro_m, lite_m]
+    elif t_norm == "pro":
+        raw = [pro_m, nb3_m, nb21_m, lite_m]
+    else:
+        raw = [nb3_m, pro_m, nb21_m, lite_m]
     seen: set = set()
     return [m for m in raw if m and not (m in seen or seen.add(m))]
 
 
 def get_flow_nano_banana_models(tier: str = "highest") -> List[str]:
     """Returns Google Flow UI model labels ordered by highest subscription tier available."""
-    if (tier or "").strip().lower() == "workhorse":
-        return ["Nano Banana 2.1", "Nano Banana Pro"]
-    return ["Nano Banana Pro", "Nano Banana 2.1"]
+    t_norm = (tier or "").strip().lower()
+    if t_norm == "workhorse":
+        return ["Nano Banana 2.1", "Nano Banana 3", "Nano Banana Pro"]
+    if t_norm == "pro":
+        return ["Nano Banana Pro", "Nano Banana 3", "Nano Banana 2.1"]
+    return ["Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1"]
 
 
 # ==============================================================================

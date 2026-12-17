@@ -36,18 +36,20 @@ class StudioUpgradesTests(unittest.TestCase):
 
     def test_nano_banana_highest_and_workhorse_chains(self) -> None:
         hi = get_nano_banana_model_chain("highest")
-        self.assertGreaterEqual(len(hi), 3)
-        self.assertEqual(hi[0], "gemini-3-pro-image")
+        self.assertGreaterEqual(len(hi), 4)
+        self.assertEqual(hi[0], "gemini-nano-banana-3")
+        self.assertIn("gemini-3-pro-image", hi)
         self.assertIn("gemini-nano-banana-2.1", hi)
         self.assertIn("gemini-3.1-flash-lite-image", hi)
 
         wk = get_nano_banana_model_chain("workhorse")
         self.assertEqual(wk[0], "gemini-nano-banana-2.1")
+        self.assertIn("gemini-nano-banana-3", wk)
 
         flow_hi = get_flow_nano_banana_models("highest")
-        self.assertEqual(flow_hi, ["Nano Banana Pro", "Nano Banana 2.1"])
+        self.assertEqual(flow_hi, ["Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1"])
         flow_wk = get_flow_nano_banana_models("workhorse")
-        self.assertEqual(flow_wk, ["Nano Banana 2.1", "Nano Banana Pro"])
+        self.assertEqual(flow_wk, ["Nano Banana 2.1", "Nano Banana 3", "Nano Banana Pro"])
 
     def test_animate_still_image_cinematic_all_styles_and_moves(self) -> None:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -246,7 +248,7 @@ class StudioUpgradesTests(unittest.TestCase):
             )
             mock_flow_skip.assert_not_called()
             self.assertEqual(raw2, b"vertex_avatar_png")
-            self.assertIn("gemini-3-pro-image", eng2)
+            self.assertIn("gemini-nano-banana-3", eng2)
 
     def test_hollywood_script_synced_bgm_has_rich_bass_and_treble(self) -> None:
         bgm_wav = self.root / "bgm_hollywood" / "score.wav"
