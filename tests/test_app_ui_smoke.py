@@ -558,7 +558,7 @@ class AppUISmokeTests(unittest.TestCase):
             one_click_btns = [b for b in at.button if b.key == "s3_3js_btn_assemble_proj_tut_ui"]
             self.assertTrue(one_click_btns, "Expected one-click Three.js tutorial assemble button on Step 3")
 
-            # Verify Step 4 Global Multi-Language Dubbing & Localization Studio renders cleanly
+            # Verify Step 4 Global Multi-Language Dubbing & Localization Studio renders & submits without NameError
             at.session_state["omni_step"] = 4
             at.run()
             self.assertEqual(len(at.exception), 0, f"Step 4 dubbing UI raised: {at.exception}")
@@ -566,6 +566,14 @@ class AppUISmokeTests(unittest.TestCase):
             self.assertGreaterEqual(len(dub_ms.options), 13)
             dub_gen_btns = [b for b in at.button if b.key == "s4_btn_gen_dubs_proj_tut_ui"]
             self.assertTrue(dub_gen_btns, "Expected Global Multi-Language Dub generation button on Step 4")
+
+            submitted_dub_calls: list[dict] = []
+            with patch("worker.BackgroundWorkerManager.submit_task", side_effect=lambda **kw: submitted_dub_calls.append(kw) or True):
+                dub_gen_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Clicking Generate Global Dubs raised: {at.exception}")
+            self.assertEqual(len(submitted_dub_calls), 1, "Expected dubbing background task to be submitted")
+            self.assertEqual(submitted_dub_calls[0]["job_type"], "multilang_dub")
+            self.assertIsNotNone(submitted_dub_calls[0]["kwargs"].get("agent2"))
 
     def test_short_only_mode_steps_1_to_4_ui_smoke(self) -> None:
         from backend.agent1_seo_storyboard import run_agent1_seo_and_storyboard

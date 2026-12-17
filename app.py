@@ -7350,10 +7350,53 @@ elif step == 4:
             st.markdown("#### 🌍 Global Multi-Language Dubbing & Localization Studio (MrBeast MLA · $0 Neural Voices)")
             primary_dub_code_s4 = infer_primary_dub_code(a1.language_tone)
             st.caption(
-                f"Primary Video Language: **{a1.language_tone}** (`{primary_dub_code_s4}`) · "
+                f"Channel: **{target_ch_display}** · Primary Video Language: **{a1.language_tone}** (`{primary_dub_code_s4}`) · "
                 "Generate frame-locked dubbed `.m4a` audio tracks (mixed with identical BGM + animation-synced SFX), "
                 "localized Titles & Descriptions, and synced `.srt` closed captions across Europe, LATAM & India at **$0 voice cost**."
             )
+
+            # Resolve Agent2Output safely in Step 4 (from session state or SQLite)
+            raw_a2_s4 = (
+                st.session_state.get("agent2_output")
+                or (fresh_proj or {}).get("agent2_data")
+                or (db.get_project(pid) or {}).get("agent2_data")
+            )
+            a2_s4: Optional[Agent2Output] = None
+            if isinstance(raw_a2_s4, dict) and raw_a2_s4.get("scenes"):
+                try:
+                    a2_s4 = Agent2Output(**raw_a2_s4)
+                except Exception:
+                    a2_s4 = None
+
+            # Always-visible direct YouTube Studio links scoped to the currently selected channel!
+            default_target_vid = resolved_long_vid or resolved_short_vid or ""
+            ch_studio_upload_url = (
+                f"https://studio.youtube.com/channel/{active_ch_id_s4}/videos/upload?d=ud"
+                if active_ch_id_s4
+                else "https://studio.youtube.com"
+            )
+            ch_studio_lang_url = (
+                f"https://studio.youtube.com/video/{default_target_vid}/translations"
+                if default_target_vid
+                else (
+                    f"https://studio.youtube.com/channel/{active_ch_id_s4}/translations"
+                    if active_ch_id_s4
+                    else "https://studio.youtube.com"
+                )
+            )
+            st_l1, st_l2 = st.columns(2)
+            with st_l1:
+                st.link_button(
+                    f"⬆️ Open YouTube Studio Upload ({target_ch_display})",
+                    url=ch_studio_upload_url,
+                    use_container_width=True,
+                )
+            with st_l2:
+                st.link_button(
+                    f"🎧 Open Languages / Audio Dubs ({target_ch_display})",
+                    url=ch_studio_lang_url,
+                    use_container_width=True,
+                )
 
             dub_task_key_s4 = f"multilang_dub_{pid}"
             is_dubbing_s4 = worker.is_running(dub_task_key_s4)
@@ -7414,7 +7457,7 @@ elif step == 4:
                     f"🎙️ Generate {len(chosen_dub_langs)} Global Dub Pack(s) ($0 Voices)",
                     type="primary",
                     use_container_width=True,
-                    disabled=(is_dubbing_s4 or not chosen_dub_langs),
+                    disabled=(is_dubbing_s4 or not chosen_dub_langs or a2_s4 is None),
                     key=f"s4_btn_gen_dubs_{pid}",
                 ):
                     worker.submit_task(
@@ -7426,7 +7469,7 @@ elif step == 4:
                         kwargs={
                             "project_id": pid,
                             "agent1": a1,
-                            "agent2": a2,
+                            "agent2": a2_s4,
                             "agent3": a3,
                             "target_lang_codes": list(chosen_dub_langs),
                             "remux_regional_mp4": bool(dub_remux_mp4_s4),
@@ -7440,6 +7483,8 @@ elif step == 4:
                     )
                     st.toast(f"Generating {len(chosen_dub_langs)} multi-language dub pack(s)...", icon="🌍")
                     st.rerun()
+            if a2_s4 is None:
+                st.warning("⚠️ Scene script (`Agent 2`) not found for this project — open Step 2 once before generating multi-language dubs.")
 
             dub_jobs_s4 = db.get_project_jobs(pid, job_type="multilang_dub")
             if is_dubbing_s4 or dub_jobs_s4:
@@ -7461,13 +7506,43 @@ elif step == 4:
                     f"({', '.join(ready_dubs_map.keys())}) — frame-locked `.m4a` audio + synced `.srt` captions + localized SEO metadata!"
                 )
 
-                # Row 1: 1-Click ZIP download + YouTube Studio MLA Direct Link
-                default_target_vid = resolved_long_vid or resolved_short_vid or ""
+                # Pick target video on the selected channel (auto-filled after Publish, or pick from recent channel videos!)
+                vid_pick_map_s4: Dict[str, str] = {}
+                if default_target_vid:
+                    vid_pick_map_s4[f"✅ Current Project Video ({default_target_vid})"] = default_target_vid
+                for rv in (recent_ch_videos or []):
+                    rvid = str(rv.get("video_id") or "").strip()
+                    rtit = str(rv.get("title") or rvid).strip()[:52]
+                    if rvid and rvid not in vid_pick_map_s4.values():
+                        vid_pick_map_s4[f"📺 {rtit} ({rvid})"] = rvid
+
+                push_vid_key = f"s4_dub_push_vid_{pid}"
+                if vid_pick_map_s4:
+                    picked_v_lbl = st.selectbox(
+                        f"🎬 Select Video on {target_ch_display} for Localizations & Audio Dubs:",
+                        options=list(vid_pick_map_s4.keys()) + ["✏️ Enter Video ID Manually"],
+                        index=0,
+                        key=f"s4_dub_pick_vid_{active_ch_id_s4}_{pid}",
+                    )
+                    if picked_v_lbl != "✏️ Enter Video ID Manually":
+                        st.session_state[push_vid_key] = vid_pick_map_s4[picked_v_lbl]
+
+                push_c1, push_c2 = st.columns([1.0, 1.3])
+                with push_c1:
+                    push_vid_in = st.text_input(
+                        "Target YouTube Video ID:",
+                        value=st.session_state.get(push_vid_key, default_target_vid),
+                        placeholder="Auto-fills after Publish (or paste video ID)",
+                        key=push_vid_key,
+                    )
+                resolved_dub_vid = (push_vid_in or "").strip()
                 studio_mla_url = (
-                    f"https://studio.youtube.com/video/{default_target_vid}/translations"
-                    if default_target_vid
-                    else "https://studio.youtube.com"
+                    f"https://studio.youtube.com/video/{resolved_dub_vid}/translations"
+                    if resolved_dub_vid
+                    else ch_studio_lang_url
                 )
+
+                # Row 1: 1-Click ZIP download + YouTube Studio MLA Direct Link for selected channel/video
                 act_d1, act_d2 = st.columns(2)
                 with act_d1:
                     zip_p_s4 = Path(str(dub_manifest_s4.get("zip_path") or ""))
@@ -7482,31 +7557,22 @@ elif step == 4:
                         )
                 with act_d2:
                     st.link_button(
-                        "🎧 Open YouTube Studio → Languages (Drop .m4a Dubs Here)",
+                        f"🎧 Upload .m4a Dubs in YouTube Studio ({target_ch_display})",
                         url=studio_mla_url,
                         use_container_width=True,
                     )
 
-                # Row 2: Push Localized Titles, Descriptions & .SRT Captions directly via YouTube API
-                push_c1, push_c2 = st.columns([1.0, 1.3])
-                with push_c1:
-                    push_vid_in = st.text_input(
-                        "Target YouTube Video ID:",
-                        value=default_target_vid,
-                        placeholder="Auto-fills after Publish (or paste video ID)",
-                        key=f"s4_dub_push_vid_{pid}",
-                    )
                 with push_c2:
                     st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
                     if st.button(
-                        f"🚀 Push Localized Titles, Descriptions & .SRT Captions to YouTube ({len(ready_dubs_map)} langs)",
+                        f"🚀 Push Localized Titles, Descriptions & .SRT Captions to {target_ch_display} ({len(ready_dubs_map)} langs)",
                         use_container_width=True,
-                        disabled=(creds is None or not push_vid_in.strip()),
+                        disabled=(creds is None or not resolved_dub_vid),
                         key=f"s4_btn_push_locs_{pid}",
                     ):
                         with st.spinner("Pushing localized Titles, Descriptions & .srt Captions via YouTube Data API v3..."):
                             push_res = push_youtube_localizations_and_captions(
-                                push_vid_in.strip(),
+                                resolved_dub_vid,
                                 dub_manifest_s4,
                                 default_language=infer_youtube_default_language(a1.language_tone),
                                 channel_id=active_ch_id_s4 or None,
@@ -7517,7 +7583,7 @@ elif step == 4:
                             st.success(f"✅ {push_res['message']}")
                             st.info(
                                 f"🎧 **Next (YouTube MLA Audio):** YouTube Data API v3 does not expose a public audio-track upload endpoint yet — "
-                                f"open [YouTube Studio → Languages]({push_res['studio_languages_url']}) and drop each `.m4a` file from your Dub Pack (~15s/language)."
+                                f"open [YouTube Studio → Languages ({target_ch_display})]({push_res['studio_languages_url']}) and drop each `.m4a` file from your Dub Pack (~15s/language)."
                             )
                         else:
                             st.warning(f"⚠️ {push_res.get('message', 'Localization push could not complete.')}")
