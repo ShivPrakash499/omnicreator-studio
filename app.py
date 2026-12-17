@@ -153,6 +153,7 @@ from backend.agent4_youtube_publisher import (
 from backend.multilang_dubbing import (
     DUB_LANGUAGE_PRESETS,
     GLOBAL_DUB_LANGUAGES,
+    INDIAN_DUB_STYLES,
     generate_localized_thumbnails_for_dub_pack,
     generate_multilang_dub_pack,
     infer_default_channel_language,
@@ -7447,9 +7448,23 @@ elif step == 4:
             )
 
             opt_d1, opt_d2 = st.columns([1.2, 1.0])
+            default_indian_style_s4 = (
+                "pure_native"
+                if "religious" in (a1.niche or "").lower() or "devotional" in (a1.niche or "").lower()
+                else "english_mix"
+            )
+            indian_style_keys_s4 = list(INDIAN_DUB_STYLES.keys())
             with opt_d1:
+                dub_indian_style_s4 = st.selectbox(
+                    "🇮🇳 Indian Languages Style (Hindi · Tamil · Telugu · Bengali · Marathi):",
+                    options=indian_style_keys_s4,
+                    index=indian_style_keys_s4.index(default_indian_style_s4),
+                    format_func=lambda k: INDIAN_DUB_STYLES[k],
+                    key=f"s4_dub_indian_style_{pid}",
+                    help="English-Mix Hybrid uses conversational Hinglish, Tanglish, Tenglish, Benglish & Marathi+English in both written metadata/captions/thumbnails and audio voiceovers.",
+                )
                 dub_skip_existing_s4 = st.checkbox(
-                    "⏭️ Skip already-generated languages (fast resume / add more languages)",
+                    "⏭️ Skip already-generated languages (auto-refreshes Indian langs if style changes)",
                     value=True,
                     key=f"s4_dub_skip_{pid}",
                 )
@@ -7459,7 +7474,7 @@ elif step == 4:
                     key=f"s4_dub_remux_{pid}",
                 )
             with opt_d2:
-                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
                 if st.button(
                     f"🎙️ Generate {len(chosen_dub_langs)} Global Dub Pack(s) ($0 · Parallel Fast Engine)",
                     type="primary",
@@ -7481,6 +7496,7 @@ elif step == 4:
                             "target_lang_codes": list(chosen_dub_langs),
                             "remux_regional_mp4": bool(dub_remux_mp4_s4),
                             "generate_thumbnails": True,
+                            "indian_style": str(dub_indian_style_s4),
                             "skip_existing": bool(dub_skip_existing_s4),
                             "bgm_duck_db": float(cfg.bgm_duck_db),
                             "enable_foley_sfx": True,
@@ -7581,6 +7597,7 @@ elif step == 4:
                                 dub_manifest_s4,
                                 list(ready_dubs_map.keys()),
                                 force_regenerate=True,
+                                indian_style=str(dub_indian_style_s4),
                                 config=cfg,
                             )
                         st.toast("Localized thumbnails rendered & added to ZIP pack!", icon="🖼️")

@@ -167,57 +167,79 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "code": "hi-IN",
         "youtube_code": "hi",
         "region": "India (Massive Volume)",
-        "label": "🇮🇳 Hindi (hi-IN)",
-        "native_name": "हिन्दी",
+        "label": "🇮🇳 Hindi / Hinglish (hi-IN)",
+        "native_name": "Hinglish (हिन्दी + English)",
         "edge_voice": "hi-IN-MadhurNeural",
         "edge_fallback": "hi-IN-SwaraNeural",
         "prompt_name": "natural conversational Hindi written in Devanagari script (हिन्दी)",
+        "english_mix_prompt_name": "conversational Hinglish (modern spoken Hindi written in Devanagari script naturally mixed with everyday English keywords in English script)",
+        "english_mix_example_hl": "ELECTRICITY Wire में नहीं!",
+        "english_mix_example_line": "जब आप light switch on करते हैं, तो energy copper wire के अंदर नहीं, बल्कि electromagnetic field के through bulb तक reach करती है!",
         "rate": "+6%",
     },
     "ta-IN": {
         "code": "ta-IN",
         "youtube_code": "ta",
         "region": "India (Massive Volume)",
-        "label": "🇮🇳 Tamil (ta-IN)",
-        "native_name": "தமிழ்",
+        "label": "🇮🇳 Tamil / Tanglish (ta-IN)",
+        "native_name": "Tanglish (தமிழ் + English)",
         "edge_voice": "ta-IN-ValluvarNeural",
         "edge_fallback": "ta-IN-PallaviNeural",
         "prompt_name": "natural engaging Tamil written in Tamil script (தமிழ்)",
+        "english_mix_prompt_name": "conversational Tanglish (modern spoken Tamil written in Tamil script naturally mixed with everyday English keywords in English script)",
+        "english_mix_example_hl": "ELECTRICITY Wire உள்ள இல்ல!",
+        "english_mix_example_line": "நீங்க light switch on பண்ணும்போது, energy copper wire உள்ள இல்ல, சுத்தி இருக்குற electromagnetic field வழியா bulb-க்கு reach ஆகுது!",
         "rate": "+4%",
     },
     "te-IN": {
         "code": "te-IN",
         "youtube_code": "te",
         "region": "India (Massive Volume)",
-        "label": "🇮🇳 Telugu (te-IN)",
-        "native_name": "తెలుగు",
+        "label": "🇮🇳 Telugu / Tenglish (te-IN)",
+        "native_name": "Tenglish (తెలుగు + English)",
         "edge_voice": "te-IN-MohanNeural",
         "edge_fallback": "te-IN-ShrutiNeural",
         "prompt_name": "natural engaging Telugu written in Telugu script (తెలుగు)",
+        "english_mix_prompt_name": "conversational Tenglish (modern spoken Telugu written in Telugu script naturally mixed with everyday English keywords in English script)",
+        "english_mix_example_hl": "ELECTRICITY Wire లో వెళ్ళదు!",
+        "english_mix_example_line": "మీరు light switch on చేసినప్పుడు, energy copper wire లోపల కాదు, చుట్టూ ఉన్న electromagnetic field ద్వారా bulb కి reach అవుతుంది!",
         "rate": "+4%",
     },
     "bn-IN": {
         "code": "bn-IN",
         "youtube_code": "bn",
         "region": "India (Massive Volume)",
-        "label": "🇮🇳 Bengali (bn-IN)",
-        "native_name": "বাংলা",
+        "label": "🇮🇳 Bengali / Benglish (bn-IN)",
+        "native_name": "Benglish (বাংলা + English)",
         "edge_voice": "bn-IN-BashkarNeural",
         "edge_fallback": "bn-IN-TanishaaNeural",
         "prompt_name": "natural engaging Bengali written in Bengali script (বাংলা)",
+        "english_mix_prompt_name": "conversational Benglish (modern spoken Bengali written in Bengali script naturally mixed with everyday English keywords in English script)",
+        "english_mix_example_hl": "ELECTRICITY Wire-এ চলে না!",
+        "english_mix_example_line": "আপনি যখন light switch on করেন, তখন energy copper wire-এর ভেতর দিয়ে নয়, বরং চারপাশের electromagnetic field দিয়ে bulb-এ পৌঁছায়!",
         "rate": "+4%",
     },
     "mr-IN": {
         "code": "mr-IN",
         "youtube_code": "mr",
         "region": "India (Massive Volume)",
-        "label": "🇮🇳 Marathi (mr-IN)",
-        "native_name": "मराठी",
+        "label": "🇮🇳 Marathi + English (mr-IN)",
+        "native_name": "Marathi+EN (मराठी + English)",
         "edge_voice": "mr-IN-ManoharNeural",
         "edge_fallback": "mr-IN-AarohiNeural",
         "prompt_name": "natural engaging Marathi written in Devanagari script (मराठी)",
+        "english_mix_prompt_name": "conversational Marathi+English (modern spoken Marathi written in Devanagari script naturally mixed with everyday English keywords in English script)",
+        "english_mix_example_hl": "ELECTRICITY Wire मधून नाही!",
+        "english_mix_example_line": "जेव्हा तुम्ही light switch on करता, तेव्हा energy copper wire मधून नाही, तर आजूबाजूच्या electromagnetic field द्वारे bulb पर्यंत पोहोचते!",
         "rate": "+5%",
     },
+}
+
+INDIAN_DUB_LANG_CODES: Tuple[str, ...] = ("hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN")
+
+INDIAN_DUB_STYLES: Dict[str, str] = {
+    "english_mix": "🇮🇳 English-Mix Hybrid (Hinglish · Tanglish · Tenglish · Benglish · Marathi+EN · Recommended)",
+    "pure_native": "📜 Pure Native Script & Vocabulary (Best for Mythology / Devotional)",
 }
 
 DUB_LANGUAGE_PRESETS: Dict[str, List[str]] = {
@@ -285,15 +307,27 @@ def translate_project_for_dub_language(
     *,
     scene_durations: Optional[Dict[int, float]] = None,
     exact_chapters_text: str = "",
+    indian_style: str = "english_mix",
     config: Optional[OmniStudioConfig] = None,
 ) -> Dict[str, Any]:
     """
     Translates Title, Description (preserving chapter timestamps), Short hook, and every scene's
     narration individually with a strict speaking-duration budget so dubbing stays locked to visuals.
+    For Indian languages (`hi-IN`, `ta-IN`, `te-IN`, `bn-IN`, `mr-IN`), `indian_style="english_mix"`
+    uses high-retention conversational Regional + English hybrid code-mixing (Hinglish, Tanglish,
+    Tenglish, Benglish, Marathi+English) in both written metadata/captions and spoken narration!
     """
     lang_info = GLOBAL_DUB_LANGUAGES.get(target_lang_code)
     if not lang_info:
         raise ValueError(f"Unsupported dub language code: {target_lang_code}")
+
+    is_indian_mix = (target_lang_code in INDIAN_DUB_LANG_CODES) and (indian_style == "english_mix")
+    eff_style = indian_style if target_lang_code in INDIAN_DUB_LANG_CODES else "standard"
+    target_prompt_name = (
+        lang_info.get("english_mix_prompt_name", lang_info["prompt_name"])
+        if is_indian_mix
+        else lang_info["prompt_name"]
+    )
 
     cfg = config or OmniStudioConfig()
     base_title = (agent1.selected_title or agent1.topic or "Video").strip()
@@ -325,21 +359,40 @@ def translate_project_for_dub_language(
         "thumbnail_badge": base_thumb_badge[:20],
         "scenes": {item["scene_index"]: item["text"] for item in scene_payload},
         "translated_by": "source_passthrough_offline",
+        "indian_style": eff_style,
     }
 
     if not getattr(cfg, "has_valid_gemini_key", False):
         return fallback_res
 
+    indian_mix_rules = ""
+    if is_indian_mix:
+        ex_hl = lang_info.get("english_mix_example_hl", "")
+        ex_ln = lang_info.get("english_mix_example_line", "")
+        indian_mix_rules = (
+            f"\nMANDATORY INDIAN ENGLISH-MIX STYLE (HOW TOP INDIAN YOUTUBE CREATORS SPEAK & WRITE):\n"
+            f"- Write regional grammar & connecting words in authentic NATIVE script so Indian viewers and neural voiceovers sound 100% natural, "
+            f"while keeping familiar modern English nouns, science/tech/business terms & punchy hooks in ENGLISH (Latin script) — roughly 30–45% English words!\n"
+            f"- NEVER replace common English words (like Electricity, Wire, Battery, Switch, Energy, Field, Light Speed, Circuit, Science, Formula, Real Truth, Shocking) "
+            f"with stiff archaic/Sanskritized textbook translations.\n"
+            f"- Keep EVERY sentence balanced (at least 55% native-script regional grammar + 35–45% crisp English keywords; avoid detached single-letter suffixes after English words).\n"
+            f"- For `title` & `description`: blend high-search English topic keywords with conversational native-script phrasing.\n"
+            f"- For `thumbnail_headline`: mix 1–2 punchy UPPERCASE English hook words + 1–2 crisp native-script words (e.g. `{ex_hl}`).\n"
+            f"- For `thumbnail_badge`: use crisp modern English (e.g. `3D SCIENCE`, `3D PHYSICS`, `3D EXPLAINED`, `REAL TRUTH`).\n"
+            f"- Spoken cadence example: \"{ex_ln}\"\n"
+        )
+
     prompt = (
-        f"You are an elite YouTube Global Localization & Dubbing Script Director (MrBeast / Veritasium localization caliber).\n"
-        f"Translate the YouTube video metadata, viral thumbnail headline/badge, and scene-by-scene narration into **{lang_info['prompt_name']}** (`{target_lang_code}`).\n\n"
+        f"You are an elite YouTube Global Localization & Dubbing Script Director (MrBeast / Dhruv Rathee / Veritasium localization caliber).\n"
+        f"Translate the YouTube video metadata, viral thumbnail headline/badge, and scene-by-scene narration into **{target_prompt_name}** (`{target_lang_code}`).\n"
+        f"{indian_mix_rules}\n"
         f"CRITICAL DUBBING RULES:\n"
-        f"1. Adapt naturally into authentic, high-retention spoken {lang_info['prompt_name']} — NOT robotic literal translation.\n"
+        f"1. Adapt naturally into authentic, high-retention spoken {target_prompt_name} — NOT robotic literal translation.\n"
         f"2. STRICT DURATION SYNC: Each scene in `scenes` has a `target_sec` duration. Keep each translated scene's spoken length "
         f"within ±8% of `target_sec` so the dubbed voice matches the exact visual scene cuts!\n"
         f"3. Preserve EVERY timestamp (`00:00`, `01:20`, etc.), brand/proper nouns, and `#Shorts` tag in `title` and `description`.\n"
         f"4. Keep `title` punchy, high-CTR, and strictly <= 95 characters.\n"
-        f"5. Write `thumbnail_headline` as an ultra-punchy 2–4 word viral YouTube poster hook (<= 24 chars) and `thumbnail_badge` as 1–2 crisp words (<= 16 chars) strictly in {lang_info['prompt_name']}.\n"
+        f"5. Write `thumbnail_headline` as an ultra-punchy 2–4 word viral YouTube poster hook (<= 24 chars) and `thumbnail_badge` as 1–2 crisp words (<= 16 chars).\n"
         f"6. Return STRICT VALID JSON ONLY (no markdown fences, escape any quotes properly) with exact keys:\n"
         f'   {{"title": "...", "description": "...", "short_hook": "...", "thumbnail_headline": "...", "thumbnail_badge": "...", "scenes": [{{"scene_index": 1, "text": "..."}}]}}\n\n'
         f"SOURCE PAYLOAD:\n"
@@ -413,6 +466,7 @@ def translate_project_for_dub_language(
                         "thumbnail_badge": tr_th_bd or fallback_res["thumbnail_badge"],
                         "scenes": merged_scenes,
                         "translated_by": "gemini",
+                        "indian_style": eff_style,
                     }
         except Exception as exc:
             logger.warning("Gemini translation attempt %d for %s failed: %s", attempt_idx + 1, target_lang_code, exc)
@@ -646,7 +700,7 @@ def _batch_synthesize_language_voice_pcm(
       3. Concatenates into ONE exact-length 24kHz mono float64 voice array with zero per-scene WAV churn.
     """
     lang_info = GLOBAL_DUB_LANGUAGES[target_lang_code]
-    mp3_by_idx: Dict[int, Optional[Path]] = {}
+    mp3_by_idx: Dict[int, List[Path]] = {}
     engine_by_idx: Dict[int, str] = {}
 
     if not offline_only:
@@ -659,23 +713,52 @@ def _batch_synthesize_language_voice_pcm(
             async def _fetch_all() -> None:
                 sem = asyncio.Semaphore(max(1, int(tts_concurrency)))
 
+                async def _synth_text_once(txt: str, v_name: str, dst_p: Path) -> bool:
+                    for retry in range(2):
+                        try:
+                            comm = edge_tts.Communicate(text=txt, voice=v_name, rate=rate_str)
+                            await asyncio.wait_for(comm.save(str(dst_p)), timeout=20.0)
+                            if dst_p.exists() and dst_p.stat().st_size > 256:
+                                return True
+                        except Exception:
+                            dst_p.unlink(missing_ok=True)
+                            if retry == 0:
+                                await asyncio.sleep(0.25)
+                    return False
+
                 async def _fetch_one(s_idx: int, raw_txt: str) -> None:
                     clean_txt = re.sub(r"<[^>]+>", " ", (raw_txt or "").strip())
                     clean_txt = re.sub(r"\s+", " ", clean_txt).strip() or "..."
                     mp3_p = lang_dir / f"_sc_{s_idx:03d}.edge.mp3"
                     async with sem:
                         for v_name in voices:
-                            try:
-                                comm = edge_tts.Communicate(text=clean_txt, voice=v_name, rate=rate_str)
-                                await comm.save(str(mp3_p))
-                                if mp3_p.exists() and mp3_p.stat().st_size > 256:
-                                    mp3_by_idx[s_idx] = mp3_p
+                            if await _synth_text_once(clean_txt, v_name, mp3_p):
+                                mp3_by_idx[s_idx] = [mp3_p]
+                                engine_by_idx[s_idx] = f"edge_tts({v_name})"
+                                return
+                            # Sentence-split fallback (keeps same voice when mixed English+Indic multi-sentence drops!)
+                            parts = [
+                                seg.strip()
+                                for seg in re.split(r"(?<=[.!?।])\s+", clean_txt)
+                                if seg.strip()
+                            ]
+                            if len(parts) > 1:
+                                part_paths: List[Path] = []
+                                all_ok = True
+                                for pi, seg in enumerate(parts):
+                                    seg_p = lang_dir / f"_sc_{s_idx:03d}_p{pi}.edge.mp3"
+                                    if await _synth_text_once(seg, v_name, seg_p):
+                                        part_paths.append(seg_p)
+                                    else:
+                                        all_ok = False
+                                        break
+                                if all_ok and part_paths:
+                                    mp3_by_idx[s_idx] = part_paths
                                     engine_by_idx[s_idx] = f"edge_tts({v_name})"
                                     return
-                            except Exception:
-                                mp3_p.unlink(missing_ok=True)
-                                continue
-                    mp3_by_idx[s_idx] = None
+                                for pp in part_paths:
+                                    pp.unlink(missing_ok=True)
+                    mp3_by_idx[s_idx] = []
 
                 await asyncio.gather(*(_fetch_one(idx, txt) for idx, txt, _d, _n in scene_items))
 
@@ -689,15 +772,21 @@ def _batch_synthesize_language_voice_pcm(
 
     def _fit_one(item: Tuple[int, str, float, int]) -> Tuple[int, np.ndarray, str]:
         s_idx, _txt, tgt_dur, n_exact = item
-        mp3_p = mp3_by_idx.get(s_idx)
+        mp3_list = mp3_by_idx.get(s_idx) or []
         eng = engine_by_idx.get(s_idx, "offline_pcm_fallback")
         pcm = np.zeros(0, dtype=np.int16)
-        if mp3_p is not None and mp3_p.exists():
-            dec = _decode_audio_to_pcm24k_numpy(mp3_p)
-            mp3_p.unlink(missing_ok=True)
-            dec = _trim_pcm_silence_numpy(dec)
-            if dec.size > _DUB_SR // 4:
-                pcm = dec
+        if mp3_list:
+            chunks: List[np.ndarray] = []
+            for mp3_p in mp3_list:
+                if mp3_p.exists():
+                    dec = _decode_audio_to_pcm24k_numpy(mp3_p)
+                    mp3_p.unlink(missing_ok=True)
+                    dec = _trim_pcm_silence_numpy(dec)
+                    if dec.size > 0:
+                        chunks.append(dec)
+            joined = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
+            if joined.size > _DUB_SR // 4:
+                pcm = joined
             else:
                 eng = "offline_pcm_fallback"
         if pcm.size < _DUB_SR // 4:
@@ -920,6 +1009,7 @@ def translate_thumbnail_copy_batch(
     agent1: Agent1Output,
     target_lang_codes: Sequence[str],
     *,
+    indian_style: str = "english_mix",
     config: Optional[OmniStudioConfig] = None,
 ) -> Dict[str, Dict[str, str]]:
     """
@@ -943,13 +1033,33 @@ def translate_thumbnail_copy_batch(
     if not getattr(cfg, "has_valid_gemini_key", False):
         return out
 
-    lang_specs = [
-        {"code": c, "language": GLOBAL_DUB_LANGUAGES[c]["prompt_name"]}
-        for c in valid
-    ]
+    lang_specs = []
+    has_indian_mix = False
+    for c in valid:
+        meta = GLOBAL_DUB_LANGUAGES[c]
+        if c in INDIAN_DUB_LANG_CODES and indian_style == "english_mix":
+            has_indian_mix = True
+            lang_specs.append({
+                "code": c,
+                "language": meta.get("english_mix_prompt_name", meta["prompt_name"]),
+                "example_headline": meta.get("english_mix_example_hl", ""),
+            })
+        else:
+            lang_specs.append({"code": c, "language": meta["prompt_name"]})
+
+    indian_mix_note = (
+        "\nINDIAN LANGUAGES RULE (hi-IN, ta-IN, te-IN, bn-IN, mr-IN): "
+        "Use natural Hybrid English + Native Script (Hinglish, Tanglish, Tenglish, Benglish, Marathi+English)! "
+        "Mix 1–2 punchy UPPERCASE English keywords (like ELECTRICITY, WIRE, SCIENCE, REAL TRUTH) with 1–2 crisp native-script words "
+        "in `headline` and `subline`, and use crisp modern English for `badge` (e.g. `3D SCIENCE`, `3D PHYSICS`, `3D EXPLAINED`).\n"
+        if has_indian_mix
+        else ""
+    )
+
     prompt = (
         f"You are MrBeast's Global YouTube Thumbnail Localization Director.\n"
-        f"Translate this YouTube thumbnail's punchy poster text into EVERY listed language in native script.\n"
+        f"Translate this YouTube thumbnail's punchy poster text into EVERY listed language.\n"
+        f"{indian_mix_note}"
         f"SOURCE:\n"
         f"- Topic: {agent1.topic}\n"
         f"- Headline (make it 2-4 HUGE punchy high-CTR words, strictly <= 24 chars): {src_hl}\n"
@@ -998,6 +1108,7 @@ def generate_localized_thumbnails_for_dub_pack(
     *,
     custom_base_image_path: Optional[Path] = None,
     force_regenerate: bool = False,
+    indian_style: str = "english_mix",
     config: Optional[OmniStudioConfig] = None,
 ) -> Dict[str, Any]:
     """
@@ -1048,13 +1159,15 @@ def generate_localized_thumbnails_for_dub_pack(
         entry = langs_map[c]
         ex_th_s = str(entry.get("thumbnail_path") or "").strip()
         ex_th_p = Path(ex_th_s) if ex_th_s else None
-        if not force_regenerate and ex_th_p is not None and ex_th_p.is_file() and ex_th_p.stat().st_size > 4096:
+        style_changed = bool(c in INDIAN_DUB_LANG_CODES and entry.get("thumb_indian_style") != indian_style)
+        if not force_regenerate and not style_changed and ex_th_p is not None and ex_th_p.is_file() and ex_th_p.stat().st_size > 4096:
             continue
         need_render.append(c)
         cur_hl = str(entry.get("thumbnail_headline") or "").strip()
-        # If missing or looks untranslated English on a non-English target, batch-translate!
+        # If missing, style changed (e.g. pure_native -> english_mix), or looks untranslated English on a non-English target, batch-translate!
         if (
             not cur_hl
+            or style_changed
             or (
                 c != "en-US"
                 and cur_hl.lower() == (getattr(agent1, "thumbnail_headline", "") or "").strip().lower()
@@ -1067,7 +1180,7 @@ def generate_localized_thumbnails_for_dub_pack(
 
     batch_copy: Dict[str, Dict[str, str]] = {}
     if need_copy:
-        batch_copy = translate_thumbnail_copy_batch(agent1, need_copy, config=cfg)
+        batch_copy = translate_thumbnail_copy_batch(agent1, need_copy, indian_style=indian_style, config=cfg)
 
     prof = get_niche_profile(agent1.niche)
     accent_hex = str(prof.get("accent_hex") or "#00E5FF")
@@ -1111,6 +1224,8 @@ def generate_localized_thumbnails_for_dub_pack(
         entry["thumbnail_headline"] = hl
         entry["thumbnail_badge"] = bd
         entry["thumbnail_subline"] = sub
+        if c in INDIAN_DUB_LANG_CODES:
+            entry["thumb_indian_style"] = indian_style
         out_jpg = (dub_root / c) / f"thumb_{c}.jpg"
         batch_items.append(
             {
@@ -1233,6 +1348,7 @@ def generate_multilang_dub_pack(
     *,
     remux_regional_mp4: bool = False,
     generate_thumbnails: bool = True,
+    indian_style: str = "english_mix",
     skip_existing: bool = True,
     max_parallel_langs: int = 3,
     tts_concurrency: int = 8,
@@ -1389,7 +1505,7 @@ def generate_multilang_dub_pack(
     skipped_cnt = 0
     pending_codes: List[str] = []
 
-    # 4. Smart resume cache: skip already-generated valid dub packs (auto-retrying prior offline fallbacks when Gemini is ready!)
+    # 4. Smart resume cache: skip already-generated valid dub packs (auto-retrying prior offline fallbacks or Indian style switches when Gemini is ready!)
     has_gemini = bool(getattr(cfg, "has_valid_gemini_key", False))
     for lcode in valid_codes:
         ex = (manifest.get("languages") or {}).get(lcode)
@@ -1398,9 +1514,16 @@ def generate_multilang_dub_pack(
         ex_m4a = Path(ex_m4a_s) if ex_m4a_s else None
         ex_srt = Path(ex_srt_s) if ex_srt_s else None
         needs_retranslate = bool(has_gemini and ex and ex.get("translated_by") == "source_passthrough_offline")
+        indian_style_changed = bool(
+            has_gemini
+            and lcode in INDIAN_DUB_LANG_CODES
+            and ex
+            and ex.get("indian_style", "pure_native") != indian_style
+        )
         if (
             skip_existing
             and not needs_retranslate
+            and not indian_style_changed
             and ex
             and ex_m4a is not None
             and ex_m4a.is_file()
@@ -1437,6 +1560,7 @@ def generate_multilang_dub_pack(
             lcode,
             scene_durations=scene_durs,
             exact_chapters_text=agent3.exact_chapters_text,
+            indian_style=indian_style,
             config=cfg,
         )
         lang_dir = dub_root / lcode
@@ -1491,6 +1615,7 @@ def generate_multilang_dub_pack(
             "thumbnail_headline": tr.get("thumbnail_headline", ""),
             "thumbnail_badge": tr.get("thumbnail_badge", ""),
             "translated_by": tr["translated_by"],
+            "indian_style": tr.get("indian_style", "standard"),
             "voice_engine": voice_eng,
             "duration_sec": round(dub_dur_sec, 2),
             "m4a_path": str(m4a_path),
@@ -1544,6 +1669,7 @@ def generate_multilang_dub_pack(
             manifest,
             valid_codes,
             force_regenerate=not skip_existing,
+            indian_style=indian_style,
             config=cfg,
         )
 

@@ -19,6 +19,8 @@ from backend.config import SUPPORTED_LANGUAGES, OmniStudioConfig, get_language_v
 from backend.multilang_dubbing import (
     DUB_LANGUAGE_PRESETS,
     GLOBAL_DUB_LANGUAGES,
+    INDIAN_DUB_LANG_CODES,
+    INDIAN_DUB_STYLES,
     generate_multilang_dub_pack,
     infer_default_channel_language,
     infer_primary_dub_code,
@@ -55,6 +57,10 @@ class MultiLangDubbingTests(unittest.TestCase):
         self.assertEqual(set(GLOBAL_DUB_LANGUAGES.keys()), expected_codes)
         self.assertIn("https://www.googleapis.com/auth/youtube.force-ssl", YOUTUBE_SCOPES)
         self.assertEqual(len(DUB_LANGUAGE_PRESETS), 5)
+        self.assertIn("english_mix", INDIAN_DUB_STYLES)
+        self.assertIn("pure_native", INDIAN_DUB_STYLES)
+        for ic in INDIAN_DUB_LANG_CODES:
+            self.assertTrue(GLOBAL_DUB_LANGUAGES[ic].get("english_mix_prompt_name"), f"Missing english_mix_prompt_name for {ic}")
 
         for code, meta in GLOBAL_DUB_LANGUAGES.items():
             self.assertTrue(meta["edge_voice"], f"Missing edge_voice for {code}")

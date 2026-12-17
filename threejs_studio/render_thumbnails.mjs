@@ -89,10 +89,13 @@ function buildThumbnailHtml(item, baseDataUri) {
   const isIndic = /^(hi|mr|ta|te|bn)/i.test(langCode);
   const fontStack = fontStackForLang(langCode);
   const accent = String(item.accent_hex || '#00E5FF');
-  const badge = String(item.badge || '').trim().slice(0, 26);
+  const badgeRaw = String(item.badge || '').trim().slice(0, 26);
+  const badge = badgeRaw.replace(/[a-zA-Z]+/g, (w) => w.toUpperCase());
   const subline = String(item.subline || '').trim().slice(0, 48);
   const rawHl = String(item.headline || '').trim();
-  const displayHl = isIndic ? rawHl : rawHl.toUpperCase();
+  const displayHl = isIndic
+    ? rawHl.replace(/[a-zA-Z]+/g, (w) => w.toUpperCase())
+    : rawHl.toUpperCase();
   const [line1, line2] = splitHeadlineLines(displayHl);
   const maskLegacy = Boolean(item.mask_legacy_text);
   const esc = (s) =>
