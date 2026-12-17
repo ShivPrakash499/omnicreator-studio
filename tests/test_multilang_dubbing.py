@@ -239,6 +239,28 @@ class MultiLangDubbingTests(unittest.TestCase):
         reloaded = load_project_dub_manifest(proj_dir)
         self.assertEqual(set(reloaded["languages"].keys()), set(target_langs))
 
+        # Smart skip_existing cache reuses existing dubs without re-translating or re-synthesizing!
+        with (
+            patch("backend.multilang_dubbing.translate_project_for_dub_language") as spy_tr,
+            patch("backend.multilang_dubbing._batch_synthesize_language_voice_pcm") as spy_tts,
+        ):
+            manifest_cached = generate_multilang_dub_pack(
+                project_id="proj_dub_e2e",
+                agent1=a1,
+                agent2=a2,
+                agent3=a3,
+                target_lang_codes=target_langs,
+                remux_regional_mp4=True,
+                skip_existing=True,
+                offline_tts_only=True,
+                config=cfg,
+                db=self.db,
+                task_key="dub_task_cached",
+            )
+        spy_tr.assert_not_called()
+        spy_tts.assert_not_called()
+        self.assertEqual(set(manifest_cached["languages"].keys()), set(target_langs))
+
     def test_push_youtube_localizations_and_captions_api_and_403_graceful_fallback(self) -> None:
         srt_de = self.root / "dub_de-DE.srt"
         srt_de.write_text("1\n00:00:00,000 --> 00:00:03,000\nHallo Welt\n", encoding="utf-8")

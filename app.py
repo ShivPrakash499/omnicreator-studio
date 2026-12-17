@@ -7447,14 +7447,20 @@ elif step == 4:
 
             opt_d1, opt_d2 = st.columns([1.2, 1.0])
             with opt_d1:
+                dub_skip_existing_s4 = st.checkbox(
+                    "⏭️ Skip already-generated languages (fast resume / add more languages)",
+                    value=True,
+                    key=f"s4_dub_skip_{pid}",
+                )
                 dub_remux_mp4_s4 = st.checkbox(
                     "🎞️ Also Remux Regional MP4s (~2s/lang · $0 visual re-render, for separate regional channels)",
                     value=False,
                     key=f"s4_dub_remux_{pid}",
                 )
             with opt_d2:
+                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
                 if st.button(
-                    f"🎙️ Generate {len(chosen_dub_langs)} Global Dub Pack(s) ($0 Voices)",
+                    f"🎙️ Generate {len(chosen_dub_langs)} Global Dub Pack(s) ($0 · Parallel Fast Engine)",
                     type="primary",
                     use_container_width=True,
                     disabled=(is_dubbing_s4 or not chosen_dub_langs or a2_s4 is None),
@@ -7473,6 +7479,7 @@ elif step == 4:
                             "agent3": a3,
                             "target_lang_codes": list(chosen_dub_langs),
                             "remux_regional_mp4": bool(dub_remux_mp4_s4),
+                            "skip_existing": bool(dub_skip_existing_s4),
                             "bgm_duck_db": float(cfg.bgm_duck_db),
                             "enable_foley_sfx": True,
                             "config": cfg,
@@ -7481,7 +7488,7 @@ elif step == 4:
                         },
                         estimated_cost_usd=0.0,
                     )
-                    st.toast(f"Generating {len(chosen_dub_langs)} multi-language dub pack(s)...", icon="🌍")
+                    st.toast(f"Generating {len(chosen_dub_langs)} multi-language dub pack(s) in parallel...", icon="🌍")
                     st.rerun()
             if a2_s4 is None:
                 st.warning("⚠️ Scene script (`Agent 2`) not found for this project — open Step 2 once before generating multi-language dubs.")
