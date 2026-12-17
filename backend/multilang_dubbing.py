@@ -1086,12 +1086,15 @@ def generate_multilang_dub_pack(
     # 4. Smart resume cache: skip already-generated valid dub packs (remuxing MP4 if newly requested)
     for lcode in valid_codes:
         ex = (manifest.get("languages") or {}).get(lcode)
-        ex_m4a = Path(str((ex or {}).get("m4a_path") or ""))
-        ex_srt = Path(str((ex or {}).get("srt_path") or ""))
-        if skip_existing and ex and ex_m4a.exists() and ex_m4a.stat().st_size > 2048 and ex_srt.exists():
+        ex_m4a_s = str((ex or {}).get("m4a_path") or "").strip()
+        ex_srt_s = str((ex or {}).get("srt_path") or "").strip()
+        ex_m4a = Path(ex_m4a_s) if ex_m4a_s else None
+        ex_srt = Path(ex_srt_s) if ex_srt_s else None
+        if skip_existing and ex and ex_m4a is not None and ex_m4a.is_file() and ex_m4a.stat().st_size > 2048 and ex_srt is not None and ex_srt.is_file():
             if remux_regional_mp4 and master_video_p is not None and master_video_p.exists():
-                ex_mp4 = Path(str(ex.get("remux_mp4_path") or ""))
-                if not (ex_mp4.exists() and ex_mp4.stat().st_size > 8192):
+                ex_mp4_s = str(ex.get("remux_mp4_path") or "").strip()
+                ex_mp4 = Path(ex_mp4_s) if ex_mp4_s else None
+                if not (ex_mp4 is not None and ex_mp4.is_file() and ex_mp4.stat().st_size > 8192):
                     remux_out = (dub_root / lcode) / f"OMNI_DUB_{lcode}.mp4"
                     try:
                         remux_dub_onto_video(master_video_p, ex_m4a, remux_out)

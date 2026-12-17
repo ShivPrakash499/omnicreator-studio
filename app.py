@@ -7552,8 +7552,9 @@ elif step == 4:
                 # Row 1: 1-Click ZIP download + YouTube Studio MLA Direct Link for selected channel/video
                 act_d1, act_d2 = st.columns(2)
                 with act_d1:
-                    zip_p_s4 = Path(str(dub_manifest_s4.get("zip_path") or ""))
-                    if zip_p_s4.exists() and zip_p_s4.stat().st_size > 256:
+                    zip_raw_s4 = str(dub_manifest_s4.get("zip_path") or "").strip()
+                    zip_p_s4 = Path(zip_raw_s4) if zip_raw_s4 else None
+                    if zip_p_s4 is not None and zip_p_s4.is_file() and zip_p_s4.stat().st_size > 256:
                         st.download_button(
                             f"⬇️ Download Complete Dub Pack ZIP ({len(ready_dubs_map)} langs · .m4a + .srt)",
                             data=zip_p_s4.read_bytes(),
@@ -7562,6 +7563,8 @@ elif step == 4:
                             use_container_width=True,
                             key=f"s4_dl_dub_zip_{pid}",
                         )
+                    else:
+                        st.caption("📦 Complete Dub Pack ZIP will appear once all selected languages finish.")
                 with act_d2:
                     st.link_button(
                         f"🎧 Upload .m4a Dubs in YouTube Studio ({target_ch_display})",
@@ -7601,14 +7604,20 @@ elif step == 4:
                             f"**{entry.get('label', lcode)}** (`{entry.get('youtube_code', lcode)}` · {entry.get('duration_sec', 0)}s · `{entry.get('voice_engine', 'edge_tts')}`)"
                         )
                         st.caption(f"**Title:** {entry.get('title', '')}")
-                        m4a_p = Path(str(entry.get("m4a_path") or ""))
-                        srt_p = Path(str(entry.get("srt_path") or ""))
-                        rmp4_p = Path(str(entry.get("remux_mp4_path") or ""))
-                        if m4a_p.exists():
+                        m4a_raw = str(entry.get("m4a_path") or "").strip()
+                        srt_raw = str(entry.get("srt_path") or "").strip()
+                        rmp4_raw = str(entry.get("remux_mp4_path") or "").strip()
+                        m4a_p = Path(m4a_raw) if m4a_raw else None
+                        srt_p = Path(srt_raw) if srt_raw else None
+                        rmp4_p = Path(rmp4_raw) if rmp4_raw else None
+                        has_m4a = bool(m4a_p is not None and m4a_p.is_file())
+                        has_srt = bool(srt_p is not None and srt_p.is_file())
+                        has_rmp4 = bool(rmp4_p is not None and rmp4_p.is_file())
+                        if has_m4a and m4a_p is not None:
                             st.audio(m4a_p.read_bytes(), format="audio/mp4")
-                        dl_cols = st.columns(3 if rmp4_p.exists() else 2)
+                        dl_cols = st.columns(3 if has_rmp4 else 2)
                         with dl_cols[0]:
-                            if m4a_p.exists():
+                            if has_m4a and m4a_p is not None:
                                 st.download_button(
                                     f"⬇️ {lcode}.m4a (YouTube MLA Audio)",
                                     data=m4a_p.read_bytes(),
@@ -7618,7 +7627,7 @@ elif step == 4:
                                     key=f"s4_dl_m4a_{pid}_{lcode}",
                                 )
                         with dl_cols[1]:
-                            if srt_p.exists():
+                            if has_srt and srt_p is not None:
                                 st.download_button(
                                     f"⬇️ {lcode}.srt (Captions)",
                                     data=srt_p.read_bytes(),
@@ -7627,7 +7636,7 @@ elif step == 4:
                                     use_container_width=True,
                                     key=f"s4_dl_srt_{pid}_{lcode}",
                                 )
-                        if rmp4_p.exists() and len(dl_cols) >= 3:
+                        if has_rmp4 and rmp4_p is not None and len(dl_cols) >= 3:
                             with dl_cols[2]:
                                 st.download_button(
                                     f"⬇️ {lcode}.mp4 (Regional Video)",
