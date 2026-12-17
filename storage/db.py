@@ -180,6 +180,8 @@ class OmniDatabase:
                     keywords TEXT DEFAULT '',
                     country TEXT DEFAULT 'IN',
                     default_niche TEXT DEFAULT '',
+                    default_language TEXT DEFAULT '',
+                    default_dub_languages TEXT DEFAULT '',
                     profile_pic_path TEXT DEFAULT '',
                     banner_path TEXT DEFAULT '',
                     weekly_long_goal INTEGER DEFAULT 1,
@@ -231,6 +233,28 @@ class OmniDatabase:
                         err_low = str(op_err).lower()
                         if "duplicate column" in err_low:
                             existing_cols.add(col_name)
+                            break
+                        if ("locked" in err_low or "busy" in err_low) and attempt < 5:
+                            time.sleep(0.25 * (attempt + 1))
+                            continue
+                        raise
+
+            cp_cols = {r["name"] for r in conn.execute("PRAGMA table_info(channel_profiles)").fetchall()}
+            for col_name, col_def in (
+                ("default_language", "TEXT DEFAULT ''"),
+                ("default_dub_languages", "TEXT DEFAULT ''"),
+            ):
+                if col_name in cp_cols:
+                    continue
+                for attempt in range(6):
+                    try:
+                        conn.execute(f"ALTER TABLE channel_profiles ADD COLUMN {col_name} {col_def}")
+                        cp_cols.add(col_name)
+                        break
+                    except sqlite3.OperationalError as op_err:
+                        err_low = str(op_err).lower()
+                        if "duplicate column" in err_low:
+                            cp_cols.add(col_name)
                             break
                         if ("locked" in err_low or "busy" in err_low) and attempt < 5:
                             time.sleep(0.25 * (attempt + 1))
@@ -1043,6 +1067,11 @@ class OmniDatabase:
             raise ValueError("channel_id is required")
         existing = self.get_channel_profile(cid) or {}
         now = _utc_now()
+        raw_dubs = fields.get("default_dub_languages", existing.get("default_dub_languages", ""))
+        if isinstance(raw_dubs, (list, tuple)):
+            dubs_str = json.dumps([str(x).strip() for x in raw_dubs if str(x).strip()])
+        else:
+            dubs_str = str(raw_dubs or "")
         rec = {
             "channel_id": cid,
             "channel_title": str(fields.get("channel_title", existing.get("channel_title", "")) or ""),
@@ -1050,6 +1079,8 @@ class OmniDatabase:
             "keywords": str(fields.get("keywords", existing.get("keywords", "")) or ""),
             "country": str(fields.get("country", existing.get("country", "IN")) or "IN"),
             "default_niche": str(fields.get("default_niche", existing.get("default_niche", "")) or ""),
+            "default_language": str(fields.get("default_language", existing.get("default_language", "")) or ""),
+            "default_dub_languages": dubs_str,
             "profile_pic_path": str(fields.get("profile_pic_path", existing.get("profile_pic_path", "")) or ""),
             "banner_path": str(fields.get("banner_path", existing.get("banner_path", "")) or ""),
             "weekly_long_goal": max(0, int(fields.get("weekly_long_goal", existing.get("weekly_long_goal", 1)) or 1)),
@@ -1061,15 +1092,18 @@ class OmniDatabase:
                 """
                 INSERT INTO channel_profiles (
                     channel_id, channel_title, description, keywords, country,
-                    default_niche, profile_pic_path, banner_path,
+                    default_niche, default_language, default_dub_languages,
+                    profile_pic_path, banner_path,
                     weekly_long_goal, weekly_shorts_goal, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(channel_id) DO UPDATE SET
                     channel_title=excluded.channel_title,
                     description=excluded.description,
                     keywords=excluded.keywords,
                     country=excluded.country,
                     default_niche=excluded.default_niche,
+                    default_language=excluded.default_language,
+                    default_dub_languages=excluded.default_dub_languages,
                     profile_pic_path=excluded.profile_pic_path,
                     banner_path=excluded.banner_path,
                     weekly_long_goal=excluded.weekly_long_goal,
@@ -1083,6 +1117,8 @@ class OmniDatabase:
                     rec["keywords"],
                     rec["country"],
                     rec["default_niche"],
+                    rec["default_language"],
+                    rec["default_dub_languages"],
                     rec["profile_pic_path"],
                     rec["banner_path"],
                     rec["weekly_long_goal"],

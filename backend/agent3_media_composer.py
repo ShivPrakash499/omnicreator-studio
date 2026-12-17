@@ -1500,27 +1500,32 @@ def _overlay_host_pip_on_clip(
 def _mux_continuous_audio_and_burn_ass(
     concat_txt_or_video: Path,
     continuous_master_wav: Path,
-    ass_path: Path,
+    ass_path: Optional[Path],
     output_mp4: Path,
     *,
     fps: int = 24,
     is_concat_list: bool = True,
+    burn_subtitles: bool = True,
 ) -> Path:
     """
     Single-pass frame-exact broadcast stitch & mux (ZERO `-c:v copy` overlap or drift!):
     - Decodes the frame-locked concat list directly into ONE continuous CFR `fps` H.264 stream
-    - Burns word-level active-highlight `.ass` subtitles (with bundled Devanagari fontsdir)
+    - Optionally burns word-level active-highlight `.ass` subtitles (set `burn_subtitles=False`
+      for clean Multi-Language Audio / MrBeast MLA videos using YouTube native CC tracks!)
     - Muxes ONE continuous 44.1kHz STEREO AAC-LC (`192k`) audio stream with `-movflags +faststart`.
     """
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    escaped_ass = _ffmpeg_ass_filter_escape(ass_path)
-    fonts_dir = Path("assets/fonts")
-    ass_filter = (
-        f"ass='{escaped_ass}':fontsdir='{_ffmpeg_ass_filter_escape(fonts_dir)}'"
-        if fonts_dir.exists()
-        else f"ass='{escaped_ass}'"
-    )
-    vf_str = f"fps={fps},{ass_filter},format=yuv420p"
+    if burn_subtitles and ass_path is not None and Path(ass_path).exists():
+        escaped_ass = _ffmpeg_ass_filter_escape(ass_path)
+        fonts_dir = Path("assets/fonts")
+        ass_filter = (
+            f"ass='{escaped_ass}':fontsdir='{_ffmpeg_ass_filter_escape(fonts_dir)}'"
+            if fonts_dir.exists()
+            else f"ass='{escaped_ass}'"
+        )
+        vf_str = f"fps={fps},{ass_filter},format=yuv420p"
+    else:
+        vf_str = f"fps={fps},format=yuv420p"
     vid_in_args = (
         ["-f", "concat", "-safe", "0", "-i", str(concat_txt_or_video)]
         if is_concat_list
@@ -1822,6 +1827,7 @@ def run_agent3_media_pipeline(
     custom_bgm_path: Optional[str] = None,
     bgm_duck_db: Optional[float] = None,
     enable_foley_sfx: bool = True,
+    burn_subtitles: bool = True,
     reuse_existing_clips: bool = False,
     include_avatar_in_thumbnail: bool = False,
     avatar_thumbnail_mode: str = "real_photo",
@@ -2667,6 +2673,7 @@ def run_agent3_media_pipeline(
             final_9x16_mp4,
             fps=cfg.fps,
             is_concat_list=True,
+            burn_subtitles=bool(burn_subtitles),
         )
         short_cursor = total_actual_duration
         short_hook_text = (scenes[0].voiceover_text if scenes else agent1.hook_script_0_45s).strip()
@@ -2717,6 +2724,7 @@ def run_agent3_media_pipeline(
             final_16x9_mp4,
             fps=cfg.fps,
             is_concat_list=True,
+            burn_subtitles=bool(burn_subtitles),
         )
         final_16x9_mp4_str = str(final_16x9_mp4)
         ass_16_path_str = str(ass_16_path)
@@ -2875,6 +2883,7 @@ def run_agent3_media_pipeline(
             final_9x16_mp4,
             fps=cfg.fps,
             is_concat_list=True,
+            burn_subtitles=bool(burn_subtitles),
         )
         database.upsert_job(
             job_id=f"{project_id}_assemble_9x16",

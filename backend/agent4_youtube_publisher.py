@@ -43,6 +43,7 @@ YOUTUBE_SCOPES: List[str] = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
     "https://www.googleapis.com/auth/youtube.readonly",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
 ]
 CHUNK_SIZE_BYTES: int = 4 * 1024 * 1024  # 4MB resumable chunks
 
@@ -1336,6 +1337,7 @@ def run_agent4_youtube_publish(
     category_id: str = "27",
     is_short: bool = False,
     linked_long_video_url: Optional[str] = None,
+    default_language: str = "",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent4Output:
@@ -1388,13 +1390,19 @@ def run_agent4_youtube_publish(
     if scheduled_publish_at_iso:
         status_block["publishAt"] = scheduled_publish_at_iso
 
+    snippet_block: Dict[str, Any] = {
+        "title": safe_title,
+        "description": safe_desc,
+        "tags": safe_tags,
+        "categoryId": category_id,
+    }
+    if (default_language or "").strip():
+        dl_clean = default_language.strip()[:12]
+        snippet_block["defaultLanguage"] = dl_clean
+        snippet_block["defaultAudioLanguage"] = dl_clean
+
     body: Dict[str, Any] = {
-        "snippet": {
-            "title": safe_title,
-            "description": safe_desc,
-            "tags": safe_tags,
-            "categoryId": category_id,
-        },
+        "snippet": snippet_block,
         "status": status_block,
     }
 
@@ -2017,3 +2025,250 @@ def fetch_all_channels_overview(
             }
         )
     return rows
+
+
+def push_youtube_localizations_and_captions(
+    video_id: str,
+    dub_manifest: Dict[str, Any],
+    *,
+    default_language: str = "en",
+    selected_lang_codes: Optional[List[str]] = None,
+    channel_id: Optional[str] = None,
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+) -> Dict[str, Any]:
+    """
+    Pushes ALL generated localized Titles & Descriptions (`videos.update(part='snippet,localizations')`)
+    AND uploads synced `.srt` closed captions (`captions.insert`) directly to an uploaded YouTube video!
+
+    Note on YouTube Data API v3:
+      - Localized titles & descriptions work with standard `youtube` scope.
+      - Caption track uploads (`captions.insert`) require `youtube.force-ssl` scope; if an older token
+        lacks it, localizations still succeed and `captions_need_reauth=True` is returned cleanly.
+      - Secondary dubbed `.m4a` audio tracks have no public YouTube Data API v3 endpoint yet;
+        `studio_languages_url` points directly to YouTube Studio -> Languages for fast upload.
+    """
+    vid = (video_id or "").strip()
+    studio_url = f"https://studio.youtube.com/video/{vid}/translations" if vid else "https://studio.youtube.com"
+    if not vid:
+        return {
+            "ok": False,
+            "localizations_pushed": [],
+            "captions_uploaded": [],
+            "captions_need_reauth": False,
+            "studio_languages_url": studio_url,
+            "message": "Video ID is required to push localizations and captions.",
+        }
+
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    creds, _ch_rec = get_valid_youtube_credentials(cfg, database, channel_id=channel_id)
+    if creds is None:
+        return {
+            "ok": False,
+            "localizations_pushed": [],
+            "captions_uploaded": [],
+            "captions_need_reauth": False,
+            "studio_languages_url": studio_url,
+            "message": "Selected YouTube channel is not authenticated. Reconnect it in Channels first.",
+        }
+
+    langs_dict = (dub_manifest or {}).get("languages") or {}
+    if not isinstance(langs_dict, dict) or not langs_dict:
+        return {
+            "ok": False,
+            "localizations_pushed": [],
+            "captions_uploaded": [],
+            "captions_need_reauth": False,
+            "studio_languages_url": studio_url,
+            "message": "No generated dub languages found in manifest. Generate a Multi-Language Dub Pack first.",
+        }
+
+    target_entries: List[Tuple[str, Dict[str, Any]]] = []
+    for lcode, entry in langs_dict.items():
+        if not isinstance(entry, dict):
+            continue
+        if selected_lang_codes and lcode not in selected_lang_codes:
+            continue
+        target_entries.append((lcode, entry))
+
+    if not target_entries:
+        return {
+            "ok": False,
+            "localizations_pushed": [],
+            "captions_uploaded": [],
+            "captions_need_reauth": False,
+            "studio_languages_url": studio_url,
+            "message": "No matching languages selected to push.",
+        }
+
+    headers_auth = {"Authorization": f"Bearer {creds.token}"}
+    localizations_pushed: List[str] = []
+    captions_uploaded: List[str] = []
+    captions_need_reauth = False
+    errors: List[str] = []
+
+    # 1. Fetch existing video snippet & localizations, then push merged localized titles & descriptions
+    try:
+        r_get = requests.get(
+            "https://www.googleapis.com/youtube/v3/videos",
+            params={"part": "snippet,localizations", "id": vid},
+            headers=headers_auth,
+            timeout=15.0,
+        )
+        if r_get.status_code != 200:
+            return {
+                "ok": False,
+                "localizations_pushed": [],
+                "captions_uploaded": [],
+                "captions_need_reauth": False,
+                "studio_languages_url": studio_url,
+                "message": f"Could not fetch video {vid} on YouTube (HTTP {r_get.status_code}): {r_get.text[:220]}",
+            }
+        items = (r_get.json() or {}).get("items") or []
+        if not items:
+            return {
+                "ok": False,
+                "localizations_pushed": [],
+                "captions_uploaded": [],
+                "captions_need_reauth": False,
+                "studio_languages_url": studio_url,
+                "message": f"Video {vid} not found on the connected YouTube channel.",
+            }
+        cur_item = items[0]
+        snip = dict(cur_item.get("snippet") or {})
+        locs = dict(cur_item.get("localizations") or {})
+
+        eff_def_lang = (snip.get("defaultLanguage") or default_language or "en").strip()[:12]
+        snip_update: Dict[str, Any] = {
+            "title": str(snip.get("title") or "")[:100],
+            "description": str(snip.get("description") or "")[:5000],
+            "categoryId": str(snip.get("categoryId") or "27"),
+            "defaultLanguage": eff_def_lang,
+        }
+        if snip.get("tags"):
+            snip_update["tags"] = snip["tags"]
+        if snip.get("defaultAudioLanguage"):
+            snip_update["defaultAudioLanguage"] = snip["defaultAudioLanguage"]
+
+        for _lcode, entry in target_entries:
+            yt_code = str(entry.get("youtube_code") or "").strip()
+            tr_title = str(entry.get("title") or "").strip()[:100]
+            tr_desc = str(entry.get("description") or "").strip()[:5000]
+            if not yt_code or not tr_title:
+                continue
+            locs[yt_code] = {"title": tr_title, "description": tr_desc or snip_update["description"]}
+            localizations_pushed.append(yt_code)
+
+        if localizations_pushed:
+            r_put = requests.put(
+                "https://www.googleapis.com/youtube/v3/videos",
+                params={"part": "snippet,localizations"},
+                headers={**headers_auth, "Content-Type": "application/json"},
+                json={"id": vid, "snippet": snip_update, "localizations": locs},
+                timeout=20.0,
+            )
+            if r_put.status_code not in (200, 204):
+                errors.append(f"Localizations update HTTP {r_put.status_code}: {r_put.text[:200]}")
+                localizations_pushed = []
+    except Exception as exc:
+        errors.append(f"Localizations push error: {exc}")
+        localizations_pushed = []
+
+    # 2. Upload synced UTF-8 `.srt` closed caption tracks via `captions.insert` (requires youtube.force-ssl)
+    existing_cap_langs: Dict[str, str] = {}
+    try:
+        r_list = requests.get(
+            "https://www.googleapis.com/youtube/v3/captions",
+            params={"part": "snippet", "videoId": vid},
+            headers=headers_auth,
+            timeout=15.0,
+        )
+        if r_list.status_code == 200:
+            for cit in (r_list.json() or {}).get("items") or []:
+                cs = cit.get("snippet") or {}
+                if cs.get("language"):
+                    existing_cap_langs[str(cs["language"]).lower()] = str(cit.get("id") or "")
+        elif r_list.status_code == 403:
+            captions_need_reauth = True
+    except Exception as exc:
+        logger.debug("Captions list check skipped: %s", exc)
+
+    if not captions_need_reauth:
+        boundary = f"omni_cap_{uuid.uuid4().hex[:12]}"
+        for _lcode, entry in target_entries:
+            yt_code = str(entry.get("youtube_code") or "").strip()
+            srt_p = Path(str(entry.get("srt_path") or ""))
+            if not yt_code or not srt_p.exists() or srt_p.stat().st_size < 10:
+                continue
+            srt_bytes = srt_p.read_bytes()
+            cap_name = str(entry.get("native_name") or yt_code)[:60]
+            existing_id = existing_cap_langs.get(yt_code.lower(), "")
+            if existing_id:
+                meta_obj: Dict[str, Any] = {"id": existing_id, "snippet": {"name": cap_name, "isDraft": False}}
+                method = "PUT"
+            else:
+                meta_obj = {
+                    "snippet": {
+                        "videoId": vid,
+                        "language": yt_code,
+                        "name": cap_name,
+                        "isDraft": False,
+                    }
+                }
+                method = "POST"
+
+            meta_bytes = json.dumps(meta_obj, ensure_ascii=False).encode("utf-8")
+            multipart_body = (
+                f"--{boundary}\r\n"
+                f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+            ).encode("utf-8") + meta_bytes + (
+                f"\r\n--{boundary}\r\n"
+                f"Content-Type: application/octet-stream\r\n\r\n"
+            ).encode("utf-8") + srt_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+            try:
+                r_cap = requests.request(
+                    method,
+                    "https://www.googleapis.com/upload/youtube/v3/captions",
+                    params={"part": "snippet", "uploadType": "multipart"},
+                    headers={
+                        **headers_auth,
+                        "Content-Type": f"multipart/related; boundary={boundary}",
+                    },
+                    data=multipart_body,
+                    timeout=30.0,
+                )
+                if r_cap.status_code in (200, 201):
+                    captions_uploaded.append(yt_code)
+                elif r_cap.status_code == 403:
+                    captions_need_reauth = True
+                    break
+                else:
+                    errors.append(f"Caption {yt_code} HTTP {r_cap.status_code}: {r_cap.text[:140]}")
+            except Exception as exc:
+                errors.append(f"Caption {yt_code} error: {exc}")
+
+    parts_msg: List[str] = []
+    if localizations_pushed:
+        parts_msg.append(f"Pushed {len(localizations_pushed)} localized titles & descriptions ({', '.join(localizations_pushed)})")
+    if captions_uploaded:
+        parts_msg.append(f"uploaded {len(captions_uploaded)} .srt caption tracks")
+    if captions_need_reauth:
+        parts_msg.append(
+            "reconnect channel once in Channels to enable auto .srt caption upload (`youtube.force-ssl`), "
+            "or upload the exported .srt files manually in Studio"
+        )
+    if errors and not parts_msg:
+        parts_msg.append("; ".join(errors[:2]))
+
+    ok_flag = bool(localizations_pushed or captions_uploaded)
+    return {
+        "ok": ok_flag,
+        "localizations_pushed": localizations_pushed,
+        "captions_uploaded": captions_uploaded,
+        "captions_need_reauth": captions_need_reauth,
+        "studio_languages_url": studio_url,
+        "errors": errors,
+        "message": " · ".join(parts_msg) if parts_msg else "No localization updates applied.",
+    }

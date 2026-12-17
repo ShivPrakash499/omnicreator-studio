@@ -146,8 +146,18 @@ from backend.agent4_youtube_publisher import (
     list_connected_youtube_channels,
     list_recent_channel_videos,
     list_user_youtube_playlists,
+    push_youtube_localizations_and_captions,
     run_agent4_youtube_publish,
     update_youtube_channel_branding,
+)
+from backend.multilang_dubbing import (
+    DUB_LANGUAGE_PRESETS,
+    GLOBAL_DUB_LANGUAGES,
+    generate_multilang_dub_pack,
+    infer_default_channel_language,
+    infer_primary_dub_code,
+    infer_youtube_default_language,
+    load_project_dub_manifest,
 )
 
 from backend.config import (
@@ -1305,7 +1315,7 @@ STUDIO_TEMPLATES: List[Dict[str, Any]] = [
         "title": "3D Tutorials & Science",
         "badge": "THREE.JS 3D",
         "length_lbl": "5.5 min · 16:9",
-        "desc": "Pure Three.js 3D step-by-step tutorials, diagrams, code pipelines & science visuals — zero Roblox explainer characters.",
+        "desc": "Pure 2D/3D Code Motion & Three.js step-by-step tutorials, diagrams, code pipelines & science visuals ($0 Flow credits).",
         "image": "tpl_science.jpg",
         "niche": "Tutorials & How-To",
         "language": "English (Global Dynamic)",
@@ -2878,7 +2888,21 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
     cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
     if cur_niche_val not in niche_opts:
         cur_niche_val = niche_opts[0]
+    cur_lang_val = prof.get("default_language") or infer_default_channel_language(sel_title, cur_niche_val)
+    if cur_lang_val not in SUPPORTED_LANGUAGES:
+        cur_lang_val = SUPPORTED_LANGUAGES[0]
+    raw_saved_dubs = prof.get("default_dub_languages") or ""
+    saved_dub_codes: List[str] = []
+    if isinstance(raw_saved_dubs, str) and raw_saved_dubs.strip():
+        try:
+            parsed_d = json.loads(raw_saved_dubs)
+            if isinstance(parsed_d, list):
+                saved_dub_codes = [str(c) for c in parsed_d if str(c) in GLOBAL_DUB_LANGUAGES]
+        except Exception:
+            saved_dub_codes = []
     st.session_state.setdefault(f"ch_niche_in_{sel_cid}", cur_niche_val)
+    st.session_state.setdefault(f"ch_lang_in_{sel_cid}", cur_lang_val)
+    st.session_state.setdefault(f"ch_dubs_in_{sel_cid}", saved_dub_codes)
     st.session_state.setdefault(f"ch_ctry_in_{sel_cid}", prof.get("country") or "IN")
     st.session_state.setdefault(f"ch_desc_in_{sel_cid}", prof.get("description") or "")
     st.session_state.setdefault(f"ch_kw_in_{sel_cid}", prof.get("keywords") or "")
@@ -3211,13 +3235,28 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 key=f"ch_ban_dl_{sel_cid}",
             )
 
-    m_c1, m_c2, m_c3 = st.columns([1.4, 0.7, 0.7])
+    m_c1, m_c2, m_c3, m_c4 = st.columns([1.25, 1.25, 0.55, 0.65])
     with m_c1:
         ed_niche_ch = st.selectbox("🎯 Default Channel Niche:", options=niche_opts, key=f"ch_niche_in_{sel_cid}")
     with m_c2:
-        ed_country_ch = st.text_input("🌍 Country Code:", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
+        ed_lang_ch = st.selectbox(
+            "🗣️ Primary Channel Language:",
+            options=SUPPORTED_LANGUAGES,
+            help="Auto-selected whenever you create a new video for this channel (e.g. DharmaGatha -> Hindi, TopperLab -> Hinglish, Global -> English US).",
+            key=f"ch_lang_in_{sel_cid}",
+        )
     with m_c3:
-        ed_wlong_ch = st.number_input("Weekly Long Goal:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
+        ed_country_ch = st.text_input("🌍 Country:", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
+    with m_c4:
+        ed_wlong_ch = st.number_input("Long/Wk:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
+
+    ed_dubs_ch = st.multiselect(
+        "🌐 Default Multi-Language Dubbing Targets (MrBeast MLA · $0 Neural Voices):",
+        options=list(GLOBAL_DUB_LANGUAGES.keys()),
+        format_func=lambda c: f"{GLOBAL_DUB_LANGUAGES[c]['label']} · {GLOBAL_DUB_LANGUAGES[c]['region']}",
+        help="Saved per channel so Step 4 Global Dubbing pre-selects your target Europe, LATAM & Indian languages automatically.",
+        key=f"ch_dubs_in_{sel_cid}",
+    )
 
     meta_b1, meta_b2 = st.columns(2)
     with meta_b1:
@@ -3235,7 +3274,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.rerun()
     with meta_b2:
         if st.button(
-            "🚀 Update Niche & Country" if auth_ok else "💾 Update Niche & Country",
+            "🚀 Save Channel Niche, Language & Dubs" if auth_ok else "💾 Save Channel Niche, Language & Dubs",
             use_container_width=True,
             key=f"ch_meta_upd_{sel_cid}",
         ):
@@ -3243,18 +3282,23 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 sel_cid,
                 channel_title=sel_title,
                 default_niche=ed_niche_ch,
+                default_language=ed_lang_ch,
+                default_dub_languages=list(ed_dubs_ch),
                 country=ed_country_ch,
                 weekly_long_goal=int(ed_wlong_ch),
             )
+            if st.session_state.get("omni_channel_id") == sel_cid and not st.session_state.get("agent1_output"):
+                st.session_state["omni_language"] = ed_lang_ch
+                st.session_state["omni_niche"] = ed_niche_ch
             if auth_ok:
                 with st.spinner("Updating Channel Country on YouTube..."):
                     ok_mc, msg_mc = update_youtube_channel_branding(cfg, db, channel_id=sel_cid, country=ed_country_ch)
                 if ok_mc:
-                    st.success(f"✅ Niche/Goal saved locally + {msg_mc}")
+                    st.success(f"✅ Niche, Primary Language ({ed_lang_ch}) & {len(ed_dubs_ch)} Dub Target(s) saved + {msg_mc}")
                 else:
                     st.warning(f"Saved locally (YouTube sync note: {msg_mc})")
             else:
-                st.success("✅ Updated Default Niche, Country & Weekly Goal locally!")
+                st.success(f"✅ Saved Default Niche, Primary Language ({ed_lang_ch}) & {len(ed_dubs_ch)} Dub Target(s) locally!")
 
     desc_hdr_c1, desc_hdr_c2, desc_hdr_c3 = st.columns([1.2, 0.9, 0.9])
     with desc_hdr_c1:
@@ -3646,10 +3690,21 @@ if step == 0:
                         st.session_state["omni_channel_title"] = new_ctitle
                         st.session_state["omni_playlist_id"] = "NONE"
                         st.session_state["omni_playlist_title"] = "(No Playlist)"
+                        # Apply saved per-channel Primary Language & Niche profile (or smart channel default)
+                        ch_prof_sw = db.get_channel_profile(new_cid) or {}
+                        saved_ch_niche = (ch_prof_sw.get("default_niche") or "").strip()
+                        saved_ch_lang = (ch_prof_sw.get("default_language") or "").strip() or infer_default_channel_language(
+                            new_ctitle, saved_ch_niche
+                        )
+                        if not st.session_state.get("agent1_output"):
+                            if saved_ch_lang in SUPPORTED_LANGUAGES:
+                                st.session_state["omni_language"] = saved_ch_lang
+                            if saved_ch_niche in SUPPORTED_NICHES:
+                                st.session_state["omni_niche"] = saved_ch_niche
                         # Smart auto-suggest Religious & Devotional niche/BGM if channel looks devotional
                         low_c = new_ctitle.lower()
                         if any(k in low_c for k in ("shyam", "bhakti", "dharm", "katha", "ram", "krishna", "shiv", "devotion", "spirit", "relig", "temple", "sanatan", "gita")):
-                            if "Religious & Devotional" in SUPPORTED_NICHES:
+                            if not saved_ch_niche and "Religious & Devotional" in SUPPORTED_NICHES:
                                 st.session_state["omni_niche"] = "Religious & Devotional"
                             for b_k in BGM_SCORE_PRESETS.keys():
                                 if "Indian Devotional" in b_k:
@@ -5131,9 +5186,15 @@ elif step == 3:
                 }
                 selected_bgm_duck_db = bgm_level_map[bgm_level_label]
                 enable_foley_sfx = st.checkbox(
-                    "🔊 Realistic Script-Synced Cinema SFX & Impacts",
+                    "🔊 Animation-Synced & Cinema SFX (±1ms)",
                     value=True,
                     key="opt_enable_foley_sfx",
+                )
+                burn_subtitles_s3 = st.checkbox(
+                    "🔥 Burn-In Subtitles onto Video (Uncheck for Multi-Language Audio / MrBeast MLA)",
+                    value=True,
+                    help="Turn OFF if you plan to attach multiple dubbed audio tracks on one YouTube video so Spanish/German/Hindi/Tamil viewers use YouTube native CC captions instead of hardcoded text.",
+                    key="opt_burn_subtitles_s3",
                 )
 
             custom_bgm_file_path: Optional[str] = None
@@ -5273,9 +5334,9 @@ elif step == 3:
         with tab_nanobanana:
             if is_tutorial_s3:
                 st.info(
-                    "🧊 **Tutorial Video Policy Active:** Tutorial videos always render using the **Three.js 3D Engine** "
-                    "with pure 3D diagrams & step-by-step visuals (**zero Roblox explainer characters**). "
-                    "Any unattached scenes will automatically render in Three.js 3D when you click Render."
+                    "✨ **Tutorial & Explainer Studio Active:** Renders smoothly using the **2D/3D Code Motion & Three.js Engine** "
+                    "with animated diagrams, circuits, charts & step-by-step visuals (`$0` Flow credits). "
+                    "Any unattached scenes will automatically render in the Code Motion Studio when you click Render."
                 )
             st.markdown(
                 """
@@ -5389,6 +5450,7 @@ elif step == 3:
                             "custom_bgm_path": custom_bgm_file_path,
                             "bgm_duck_db": selected_bgm_duck_db,
                             "enable_foley_sfx": enable_foley_sfx,
+                            "burn_subtitles": bool(burn_subtitles_s3),
                             "reuse_existing_clips": False,
                             "include_avatar_in_thumbnail": include_avatar_thumb,
                             "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -5439,32 +5501,18 @@ elif step == 3:
         # SECTION 2: 🧊 THREE.JS 3D CODE STUDIO ($0 CREDITS)
         # ==============================================================
         with tab_threejs:
-            if is_tutorial_s3:
-                st.markdown(
-                    """
-                    <div class="omni-cost-card">
-                        <div>
-                            <div class="omni-cost-main">✨ 2D/3D Code Motion Graphics Studio — Default Engine for Tutorials &amp; Explainers</div>
-                            <div class="omni-cost-sub">Renders smooth, auto-verified <b>Veritasium / 3Blue1Brown / ByteByteGo-style animated motion graphics</b> (circuits, fields, myth-vs-truth slams, zoom cutaways, finance curves &amp; data races) with <b>±1ms animation-synced SFX</b>, <b>strictly NO Roblox characters</b>, and <b>0 Flow/Veo Video Credits</b>!</div>
-                        </div>
-                        <span class="omni-cost-save">MOTION STUDIO · $0</span>
+            st.markdown(
+                """
+                <div class="omni-cost-card">
+                    <div>
+                        <div class="omni-cost-main">✨ 2D/3D Code Motion &amp; Three.js Studio — Explainers, Finance, Science, History &amp; Tutorials</div>
+                        <div class="omni-cost-sub">Renders smooth, auto-verified <b>Veritasium / 3Blue1Brown / ByteByteGo-style 2D/3D motion graphics</b> &amp; isometric 3D voxel diagrams with <b>±1ms animation-synced sound effects</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
                     </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    """
-                    <div class="omni-cost-card">
-                        <div>
-                            <div class="omni-cost-main">🧊 2D/3D Code Motion &amp; Three.js Studio — Explainers, Finance, Science &amp; Roblox 3D</div>
-                            <div class="omni-cost-sub">Generates <b>auto-verified 2D/3D Motion Graphics</b> (for Science, Finance, Tech &amp; Tutorials) or <b>multi-shot WebGL Roblox 3D scenes</b> (for History &amp; Viral Stories) with <b>±1ms animation-synced sound effects</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
-                        </div>
-                        <span class="omni-cost-save">$0 VIDEO CREDITS</span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+                    <span class="omni-cost-save">CODE MOTION · $0</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
             rt_3js = probe_threejs_runtime()
             if rt_3js.get("ready"):
@@ -5477,11 +5525,7 @@ elif step == 3:
                     "Ensure Node, Google Chrome, and `threejs_studio` npm dependencies (`npm install`) are present locally."
                 )
 
-            style_keys_3js = (
-                [k for k in TUTORIAL_NON_ROBLOX_STYLES if k in THREEJS_STYLE_PRESETS]
-                if is_tutorial_s3
-                else list(THREEJS_STYLE_PRESETS.keys())
-            )
+            style_keys_3js = list(THREEJS_STYLE_PRESETS.keys())
             rec_style_3js = auto_recommend_threejs_style(
                 a1.niche,
                 active_ch_title_s3,
@@ -5493,7 +5537,7 @@ elif step == 3:
                 tj_c1, tj_c2 = st.columns([1.45, 1.0])
                 with tj_c1:
                     sel_style_3js = st.selectbox(
-                        "🎭 3D Visual Style Preset (Pure 3D · No Roblox Explainers):" if is_tutorial_s3 else "🎭 3D Visual Style Preset (auto-matched to your Niche / Channel):",
+                        "🎭 2D/3D Motion Style Preset (auto-matched to your Niche / Channel):",
                         options=style_keys_3js,
                         index=def_idx_3js,
                         format_func=lambda k: THREEJS_STYLE_PRESETS[k]["label"],
@@ -5508,7 +5552,7 @@ elif step == 3:
                     ]
                     res_lbls_3js = [r[0] for r in res_choices_3js]
                     picked_res_lbl = st.selectbox(
-                        "📐 3D Render Resolution:",
+                        "📐 Render Resolution:",
                         options=res_lbls_3js,
                         index=2 if is_short_only_s3 else 0,
                         key=f"s3_3js_res_{pid}",
@@ -5542,77 +5586,28 @@ elif step == 3:
                         key=f"s3_3js_fps_{pid}",
                     )
 
-                tj_o1, tj_o2, tj_o_t1, tj_o_t2 = st.columns(4)
+                tj_o1, tj_o2, tj_o_t1 = st.columns(3)
                 is_motion_style_s3 = sel_style_3js in ("topperslab_edu_3d", "motion_canvas_2d")
                 with tj_o1:
                     tj_nb_bg = st.checkbox(
-                        "🍌 Nano Banana Scenic Backdrops",
-                        value=not (is_tutorial_s3 or is_motion_style_s3),
-                        help=(
-                            "Generates realistic environment panorama backdrops behind the 3D stage. "
-                            "OFF by default for 2D/3D Code Motion Studio & pure-3D tutorial diagrams."
-                            if (is_tutorial_s3 or is_motion_style_s3)
-                            else "Generates realistic environment panorama backdrops behind the 3D stage "
-                            "(e.g. Saigon skyline, US Embassy rooftop, daylight jungle, living-room window) "
-                            "matching the script's time of day."
-                        ),
+                        "🍌 Nano Banana Scenic Backdrops (Voxel 3D)",
+                        value=False,
+                        help="Optional backdrop plate behind Three.js Isometric Voxel scenes (OFF by default for clean Code Motion Studio).",
                         key=f"s3_3js_nb_bg_{pid}",
                     )
                 with tj_o2:
                     tj_skip = st.checkbox(
                         "⏭️ Skip already attached scenes",
                         value=False,
-                        help="Unchecked by default so re-rendering overwrites older clips with the latest 3D acting engine.",
+                        help="Unchecked by default so re-rendering refreshes clips with the latest motion engine.",
                         key=f"s3_3js_skip_{pid}",
                     )
                 with tj_o_t1:
                     tj_show_titles = st.checkbox(
                         "🏷️ Show Scene Title Boxes",
                         value=False,
-                        help="OFF by default for a clean movie look (no scene name stamped over every clip).",
+                        help="OFF by default for a clean broadcast look (no scene name stamped over every clip).",
                         key=f"s3_3js_show_titles_{pid}",
-                    )
-                with tj_o_t2:
-                    tj_show_badges = st.checkbox(
-                        "🪪 Show Floating Name Tags",
-                        value=False,
-                        help="OFF by default so characters are identified naturally by uniforms, flags & acting without floating labels.",
-                        key=f"s3_3js_show_badges_{pid}",
-                    )
-
-                tj_o3, tj_o4, tj_o5 = st.columns(3)
-                with tj_o3:
-                    tj_look = st.selectbox(
-                        "🎨 3D Look & Lighting:",
-                        options=["golden_viral", "vibrant_toy", "cinematic_doc"],
-                        index=0,
-                        format_func=lambda v: (
-                            "🌅 Golden-Hour Viral (Long Crisp Shadows)" if v == "golden_viral"
-                            else ("☀️ Vibrant Toy Daylight" if v == "vibrant_toy" else "🎥 Cinematic Film Documentary")
-                        ),
-                        help="Golden-Hour Viral casts long crisp side shadows with dynamic camera-tracking shadow frustum (recommended Roblox Studio look).",
-                        key=f"s3_3js_look_{pid}",
-                    )
-                with tj_o4:
-                    tj_pace = st.selectbox(
-                        "✂️ Cut Pacing:",
-                        options=["viral", "documentary"],
-                        index=0,
-                        format_func=lambda v: "⚡ Viral Shorts (~1.1s cuts)" if v == "viral" else "🎬 Documentary (3 shots/scene)",
-                        help="Viral: auto-coverage with 6–9 hard cuts per scene (push/pull/hard-snap, Dutch tilt, mid-shot punch-in & climax crash zoom). Documentary: calmer 3-shot coverage.",
-                        key=f"s3_3js_pace_{pid}",
-                    )
-                with tj_o5:
-                    tj_fx_mode = st.selectbox(
-                        "💥 Diegetic 2D FX:",
-                        options=["auto", "comic_pop", "clean_cinema"],
-                        index=0,
-                        format_func=lambda v: (
-                            "✨ Auto (Smart Viral / Clean History)" if v == "auto"
-                            else ("⚡ Comic Pop (Icons, Glints & Stamps)" if v == "comic_pop" else "🎬 Clean Cinema (Pure 3D)")
-                        ),
-                        help="Controls 3D-to-2D projected bursts, sparkles, glints, icons & slamming rubber stamps.",
-                        key=f"s3_3js_fx_{pid}",
                     )
 
                 tj_a1, tj_a2, tj_a3 = st.columns(3)
@@ -5625,7 +5620,7 @@ elif step == 3:
                     )
                 with tj_a2:
                     tj_custom_js = st.checkbox(
-                        "✨ AI Custom Motion Code per Scene (Auto-Verified)" if is_motion_style_s3 else "✨ AI Custom `.js` per Scene (Experimental)",
+                        "✨ AI Custom Motion Code per Scene (Auto-Verified)" if is_motion_style_s3 else "✨ AI Custom `.js` per Scene",
                         value=bool(cfg.has_valid_gemini_key and is_motion_style_s3),
                         disabled=not bool(cfg.has_valid_gemini_key),
                         help=(
@@ -5641,7 +5636,7 @@ elif step == 3:
                         "🎼 Google Lyria AI Score (off = $0 Hollywood Score)",
                         value=False,
                         help=(
-                            "When assembling the final 3D video: ON uses Google Lyria AI film score (~$0.05) "
+                            "When assembling the final video: ON uses Google Lyria AI film score (~$0.05) "
                             "with Hollywood Bass/Treble mastering; OFF uses the $0 Script-Synced Hollywood Score."
                         ),
                         key=f"s3_3js_lyria_{pid}",
@@ -5650,14 +5645,14 @@ elif step == 3:
                 tb1, tb2 = st.columns(2)
                 with tb1:
                     btn_3js_demo = st.button(
-                        f"⚡ Render 1-Scene 3D Demo (Scene {int(tj_start)} · $0)",
+                        f"⚡ Render 1-Scene Motion Demo (Scene {int(tj_start)} · $0)",
                         use_container_width=True,
                         disabled=any_busy or not rt_3js.get("ready"),
                         key=f"s3_3js_btn_demo_{pid}",
                     )
                 with tb2:
                     btn_3js_all = st.button(
-                        f"🧊 Render Scenes {int(tj_start)}–{int(tj_end)} in Three.js 3D ($0)",
+                        f"✨ Render Scenes {int(tj_start)}–{int(tj_end)} in 2D/3D Code Motion ($0)",
                         type="primary",
                         use_container_width=True,
                         disabled=any_busy or not rt_3js.get("ready"),
@@ -5671,7 +5666,7 @@ elif step == 3:
                         task_key=threejs_task_key_s3,
                         project_id=pid,
                         job_type="threejs_3d_render",
-                        label=f"Three.js 3D: {a1.topic[:24]}",
+                        label=f"Code Motion 3D: {a1.topic[:24]}",
                         fn=run_threejs_batch_pipeline,
                         kwargs={
                             "project_id": pid,
@@ -5690,10 +5685,7 @@ elif step == 3:
                             "generate_custom_js": bool(tj_custom_js),
                             "use_nanobanana_backdrops": bool(tj_nb_bg),
                             "show_callout": bool(tj_show_titles),
-                            "show_role_badges": bool(tj_show_badges),
-                            "cut_pacing": str(tj_pace),
-                            "look_preset": str(tj_look),
-                            "fx_mode": str(tj_fx_mode),
+                            "show_role_badges": False,
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "nano_banana_tier": "highest",
                             "config": cfg,
@@ -5702,7 +5694,7 @@ elif step == 3:
                         estimated_cost_usd=0.0,
                     )
                     if launched_3js:
-                        st.toast("Started $0 Three.js 3D WebGL render!", icon="🧊")
+                        st.toast("Started $0 2D/3D Code Motion render!", icon="✨")
                         st.rerun()
 
                 tj_jobs = db.get_project_jobs(pid, job_type="threejs_3d_render")
@@ -5776,6 +5768,7 @@ elif step == 3:
                                 "custom_bgm_path": custom_bgm_file_path,
                                 "bgm_duck_db": selected_bgm_duck_db,
                                 "enable_foley_sfx": enable_foley_sfx,
+                                "burn_subtitles": bool(burn_subtitles_s3),
                                 "reuse_existing_clips": False,
                                 "include_avatar_in_thumbnail": include_avatar_thumb,
                                 "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -5998,6 +5991,7 @@ elif step == 3:
                                     "custom_bgm_path": custom_bgm_file_path,
                                     "bgm_duck_db": selected_bgm_duck_db,
                                     "enable_foley_sfx": enable_foley_sfx,
+                                    "burn_subtitles": bool(burn_subtitles_s3),
                                     "reuse_existing_clips": False,
                                     "include_avatar_in_thumbnail": include_avatar_thumb,
                                     "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -6456,6 +6450,7 @@ elif step == 3:
                             "custom_bgm_path": custom_bgm_file_path,
                             "bgm_duck_db": selected_bgm_duck_db,
                             "enable_foley_sfx": enable_foley_sfx,
+                            "burn_subtitles": bool(burn_subtitles_s3),
                             "reuse_existing_clips": bool(resume_stitch),
                             "include_avatar_in_thumbnail": include_avatar_thumb,
                             "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -7009,6 +7004,7 @@ elif step == 4:
                             "playlist_id": None if sel_long_pl_id == "NONE" else sel_long_pl_id,
                             "channel_id": active_ch_id_s4 or None,
                             "is_short": False,
+                            "default_language": infer_youtube_default_language(a1.language_tone),
                             "config": cfg,
                             "db": db,
                         },
@@ -7315,6 +7311,7 @@ elif step == 4:
                         "channel_id": active_ch_id_s4 or None,
                         "is_short": True,
                         "linked_long_video_url": short_linked_url.strip() or resolved_long_url,
+                        "default_language": infer_youtube_default_language(a1.language_tone),
                         "config": cfg,
                         "db": db,
                     },
@@ -7345,6 +7342,229 @@ elif step == 4:
                 su_err = worker.get_task_error(short_pub_task_key)
                 if su_err:
                     st.error(f"Step 2 upload paused: {su_err}")
+
+        # ======================================================================
+        # GLOBAL MULTI-LANGUAGE DUBBING & LOCALIZATION STUDIO (MRBEAST MLA · $0)
+        # ======================================================================
+        with st.container(border=True):
+            st.markdown("#### 🌍 Global Multi-Language Dubbing & Localization Studio (MrBeast MLA · $0 Neural Voices)")
+            primary_dub_code_s4 = infer_primary_dub_code(a1.language_tone)
+            st.caption(
+                f"Primary Video Language: **{a1.language_tone}** (`{primary_dub_code_s4}`) · "
+                "Generate frame-locked dubbed `.m4a` audio tracks (mixed with identical BGM + animation-synced SFX), "
+                "localized Titles & Descriptions, and synced `.srt` closed captions across Europe, LATAM & India at **$0 voice cost**."
+            )
+
+            dub_task_key_s4 = f"multilang_dub_{pid}"
+            is_dubbing_s4 = worker.is_running(dub_task_key_s4)
+
+            # Determine smart initial target languages from Channel Profile or Global pack (excluding primary language)
+            dub_sel_key = f"s4_dub_langs_{pid}"
+            if dub_sel_key not in st.session_state:
+                ch_prof_s4 = db.get_channel_profile(active_ch_id_s4) if active_ch_id_s4 else None
+                init_dubs: List[str] = []
+                if ch_prof_s4 and ch_prof_s4.get("default_dub_languages"):
+                    try:
+                        parsed_ch_d = json.loads(str(ch_prof_s4["default_dub_languages"]))
+                        if isinstance(parsed_ch_d, list):
+                            init_dubs = [c for c in parsed_ch_d if c in GLOBAL_DUB_LANGUAGES and c != primary_dub_code_s4]
+                    except Exception:
+                        init_dubs = []
+                if not init_dubs:
+                    init_dubs = [c for c in ["en-US", "es-MX", "pt-BR", "de-DE", "fr-FR", "hi-IN"] if c != primary_dub_code_s4]
+                st.session_state[dub_sel_key] = init_dubs
+
+            dp_c1, dp_c2 = st.columns([1.35, 0.85])
+            with dp_c1:
+                preset_pick_s4 = st.selectbox(
+                    "⚡ Quick Region Preset Pack:",
+                    options=["(Custom Selection)"] + list(DUB_LANGUAGE_PRESETS.keys()),
+                    index=0,
+                    key=f"s4_dub_preset_{pid}",
+                )
+            with dp_c2:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "Apply Region Preset",
+                    use_container_width=True,
+                    disabled=(preset_pick_s4 == "(Custom Selection)" or is_dubbing_s4),
+                    key=f"s4_dub_apply_preset_{pid}",
+                ):
+                    st.session_state[dub_sel_key] = [
+                        c for c in DUB_LANGUAGE_PRESETS[preset_pick_s4] if c != primary_dub_code_s4
+                    ]
+                    st.rerun()
+
+            chosen_dub_langs = st.multiselect(
+                "🗣️ Select Target Dub Languages (Europe · LATAM · India · English US):",
+                options=list(GLOBAL_DUB_LANGUAGES.keys()),
+                format_func=lambda c: f"{GLOBAL_DUB_LANGUAGES[c]['label']} — {GLOBAL_DUB_LANGUAGES[c]['region']}",
+                key=dub_sel_key,
+            )
+
+            opt_d1, opt_d2 = st.columns([1.2, 1.0])
+            with opt_d1:
+                dub_remux_mp4_s4 = st.checkbox(
+                    "🎞️ Also Remux Regional MP4s (~2s/lang · $0 visual re-render, for separate regional channels)",
+                    value=False,
+                    key=f"s4_dub_remux_{pid}",
+                )
+            with opt_d2:
+                if st.button(
+                    f"🎙️ Generate {len(chosen_dub_langs)} Global Dub Pack(s) ($0 Voices)",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=(is_dubbing_s4 or not chosen_dub_langs),
+                    key=f"s4_btn_gen_dubs_{pid}",
+                ):
+                    worker.submit_task(
+                        task_key=dub_task_key_s4,
+                        project_id=pid,
+                        job_type="multilang_dub",
+                        label=f"Global Dubs ({len(chosen_dub_langs)} langs): {a1.topic[:20]}",
+                        fn=generate_multilang_dub_pack,
+                        kwargs={
+                            "project_id": pid,
+                            "agent1": a1,
+                            "agent2": a2,
+                            "agent3": a3,
+                            "target_lang_codes": list(chosen_dub_langs),
+                            "remux_regional_mp4": bool(dub_remux_mp4_s4),
+                            "bgm_duck_db": float(cfg.bgm_duck_db),
+                            "enable_foley_sfx": True,
+                            "config": cfg,
+                            "db": db,
+                            "task_key": dub_task_key_s4,
+                        },
+                        estimated_cost_usd=0.0,
+                    )
+                    st.toast(f"Generating {len(chosen_dub_langs)} multi-language dub pack(s)...", icon="🌍")
+                    st.rerun()
+
+            dub_jobs_s4 = db.get_project_jobs(pid, job_type="multilang_dub")
+            if is_dubbing_s4 or dub_jobs_s4:
+                latest_dj = dub_jobs_s4[-1] if dub_jobs_s4 else {"status": "running", "progress_pct": 5, "message": "Translating & voicing global dubs..."}
+                if is_dubbing_s4:
+                    st.progress(max(0.02, min(1.0, float(latest_dj.get("progress_pct", 5)) / 100.0)))
+                    st.caption(f"🌍 {latest_dj.get('message', 'Generating multi-language dubs...')}")
+                    time.sleep(2.0)
+                    st.rerun()
+                elif latest_dj.get("status") == "failed":
+                    dub_err = worker.get_task_error(dub_task_key_s4) or latest_dj.get("message", "Global dubbing failed.")
+                    st.error(f"Global Dubbing paused: {dub_err}")
+
+            dub_manifest_s4 = load_project_dub_manifest(Path(a3.project_dir))
+            ready_dubs_map = dub_manifest_s4.get("languages") or {}
+            if ready_dubs_map:
+                st.success(
+                    f"✅ **{len(ready_dubs_map)} Global Language Dub(s) Ready** "
+                    f"({', '.join(ready_dubs_map.keys())}) — frame-locked `.m4a` audio + synced `.srt` captions + localized SEO metadata!"
+                )
+
+                # Row 1: 1-Click ZIP download + YouTube Studio MLA Direct Link
+                default_target_vid = resolved_long_vid or resolved_short_vid or ""
+                studio_mla_url = (
+                    f"https://studio.youtube.com/video/{default_target_vid}/translations"
+                    if default_target_vid
+                    else "https://studio.youtube.com"
+                )
+                act_d1, act_d2 = st.columns(2)
+                with act_d1:
+                    zip_p_s4 = Path(str(dub_manifest_s4.get("zip_path") or ""))
+                    if zip_p_s4.exists() and zip_p_s4.stat().st_size > 256:
+                        st.download_button(
+                            f"⬇️ Download Complete Dub Pack ZIP ({len(ready_dubs_map)} langs · .m4a + .srt)",
+                            data=zip_p_s4.read_bytes(),
+                            file_name=f"OMNI_DUB_PACK_{sanitize_slug(a1.topic, 28)}.zip",
+                            mime="application/zip",
+                            use_container_width=True,
+                            key=f"s4_dl_dub_zip_{pid}",
+                        )
+                with act_d2:
+                    st.link_button(
+                        "🎧 Open YouTube Studio → Languages (Drop .m4a Dubs Here)",
+                        url=studio_mla_url,
+                        use_container_width=True,
+                    )
+
+                # Row 2: Push Localized Titles, Descriptions & .SRT Captions directly via YouTube API
+                push_c1, push_c2 = st.columns([1.0, 1.3])
+                with push_c1:
+                    push_vid_in = st.text_input(
+                        "Target YouTube Video ID:",
+                        value=default_target_vid,
+                        placeholder="Auto-fills after Publish (or paste video ID)",
+                        key=f"s4_dub_push_vid_{pid}",
+                    )
+                with push_c2:
+                    st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                    if st.button(
+                        f"🚀 Push Localized Titles, Descriptions & .SRT Captions to YouTube ({len(ready_dubs_map)} langs)",
+                        use_container_width=True,
+                        disabled=(creds is None or not push_vid_in.strip()),
+                        key=f"s4_btn_push_locs_{pid}",
+                    ):
+                        with st.spinner("Pushing localized Titles, Descriptions & .srt Captions via YouTube Data API v3..."):
+                            push_res = push_youtube_localizations_and_captions(
+                                push_vid_in.strip(),
+                                dub_manifest_s4,
+                                default_language=infer_youtube_default_language(a1.language_tone),
+                                channel_id=active_ch_id_s4 or None,
+                                config=cfg,
+                                db=db,
+                            )
+                        if push_res.get("ok"):
+                            st.success(f"✅ {push_res['message']}")
+                            st.info(
+                                f"🎧 **Next (YouTube MLA Audio):** YouTube Data API v3 does not expose a public audio-track upload endpoint yet — "
+                                f"open [YouTube Studio → Languages]({push_res['studio_languages_url']}) and drop each `.m4a` file from your Dub Pack (~15s/language)."
+                            )
+                        else:
+                            st.warning(f"⚠️ {push_res.get('message', 'Localization push could not complete.')}")
+
+                with st.expander(f"🎧 Preview & Download Individual Language Dubs ({len(ready_dubs_map)})", expanded=False):
+                    for lcode, entry in ready_dubs_map.items():
+                        st.markdown(
+                            f"**{entry.get('label', lcode)}** (`{entry.get('youtube_code', lcode)}` · {entry.get('duration_sec', 0)}s · `{entry.get('voice_engine', 'edge_tts')}`)"
+                        )
+                        st.caption(f"**Title:** {entry.get('title', '')}")
+                        m4a_p = Path(str(entry.get("m4a_path") or ""))
+                        srt_p = Path(str(entry.get("srt_path") or ""))
+                        rmp4_p = Path(str(entry.get("remux_mp4_path") or ""))
+                        if m4a_p.exists():
+                            st.audio(m4a_p.read_bytes(), format="audio/mp4")
+                        dl_cols = st.columns(3 if rmp4_p.exists() else 2)
+                        with dl_cols[0]:
+                            if m4a_p.exists():
+                                st.download_button(
+                                    f"⬇️ {lcode}.m4a (YouTube MLA Audio)",
+                                    data=m4a_p.read_bytes(),
+                                    file_name=m4a_p.name,
+                                    mime="audio/mp4",
+                                    use_container_width=True,
+                                    key=f"s4_dl_m4a_{pid}_{lcode}",
+                                )
+                        with dl_cols[1]:
+                            if srt_p.exists():
+                                st.download_button(
+                                    f"⬇️ {lcode}.srt (Captions)",
+                                    data=srt_p.read_bytes(),
+                                    file_name=srt_p.name,
+                                    mime="text/plain",
+                                    use_container_width=True,
+                                    key=f"s4_dl_srt_{pid}_{lcode}",
+                                )
+                        if rmp4_p.exists() and len(dl_cols) >= 3:
+                            with dl_cols[2]:
+                                st.download_button(
+                                    f"⬇️ {lcode}.mp4 (Regional Video)",
+                                    data=rmp4_p.read_bytes(),
+                                    file_name=rmp4_p.name,
+                                    mime="video/mp4",
+                                    use_container_width=True,
+                                    key=f"s4_dl_mp4_{pid}_{lcode}",
+                                )
+                        st.divider()
 
         if any_uploading:
             st.caption("Uploading in the background — updating live every 1.5 seconds...")

@@ -548,16 +548,24 @@ class AppUISmokeTests(unittest.TestCase):
             at.run()
             self.assertEqual(len(at.exception), 0, f"Step 3 tutorial UI raised: {at.exception}")
 
-            from backend.threejs_video_engine import TUTORIAL_NON_ROBLOX_STYLES
+            from backend.threejs_video_engine import THREEJS_STYLE_PRESETS
 
             style_sb = at.selectbox(key="s3_3js_style_proj_tut_ui")
             self.assertEqual(style_sb.value, "topperslab_edu_3d")
-            self.assertEqual(len(style_sb.options), len(TUTORIAL_NON_ROBLOX_STYLES))
-            self.assertTrue(all("No Roblox Characters" in opt for opt in style_sb.options), f"Unexpected style options: {style_sb.options}")
-            self.assertFalse(any("Roblox 3D" in opt or "Fern 3D" in opt for opt in style_sb.options))
+            self.assertEqual(len(style_sb.options), len(THREEJS_STYLE_PRESETS))
+            self.assertFalse(any("roblox" in opt.lower() or "fern" in opt.lower() for opt in style_sb.options))
 
             one_click_btns = [b for b in at.button if b.key == "s3_3js_btn_assemble_proj_tut_ui"]
             self.assertTrue(one_click_btns, "Expected one-click Three.js tutorial assemble button on Step 3")
+
+            # Verify Step 4 Global Multi-Language Dubbing & Localization Studio renders cleanly
+            at.session_state["omni_step"] = 4
+            at.run()
+            self.assertEqual(len(at.exception), 0, f"Step 4 dubbing UI raised: {at.exception}")
+            dub_ms = at.multiselect(key="s4_dub_langs_proj_tut_ui")
+            self.assertGreaterEqual(len(dub_ms.options), 13)
+            dub_gen_btns = [b for b in at.button if b.key == "s4_btn_gen_dubs_proj_tut_ui"]
+            self.assertTrue(dub_gen_btns, "Expected Global Multi-Language Dub generation button on Step 4")
 
     def test_short_only_mode_steps_1_to_4_ui_smoke(self) -> None:
         from backend.agent1_seo_storyboard import run_agent1_seo_and_storyboard

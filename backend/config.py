@@ -142,6 +142,17 @@ SUPPORTED_LANGUAGES: List[str] = [
     "Hinglish (Spirited Indian Mentor)",
     "Hindi (Expressive Storytelling)",
     "English (Global Dynamic)",
+    "Spanish - LATAM (Español Latino)",
+    "Spanish - Spain (Español)",
+    "Portuguese - Brazil (Português BR)",
+    "Portuguese - Europe (Português PT)",
+    "French (Français Dynamique)",
+    "German (Deutsch Klar)",
+    "Italian (Italiano Espressivo)",
+    "Tamil (தமிழ் Storytelling)",
+    "Telugu (తెలుగు Storytelling)",
+    "Bengali (বাংলা Storytelling)",
+    "Marathi (मराठी Storytelling)",
 ]
 
 NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {
@@ -1621,16 +1632,17 @@ def get_niche_profile(niche: str) -> Dict[str, Any]:
 
 
 def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
-    low = language_tone.lower()
+    low = (language_tone or "").lower()
     if "hinglish" in low:
         return {
             "language_code": "hi-IN",
+            "youtube_code": "hi",
             "gemini_voice": "Charon",
             "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
             "edge_voice": "hi-IN-MadhurNeural",
             "edge_fallback": "en-IN-PrabhatNeural",
             "style_prompt": (
-                "Spirited, charismatic Indian creator (@jwalashiva persona) speaking natural conversational "
+                "Spirited, charismatic Indian creator speaking natural conversational "
                 "Hinglish (Roman-script Hindi sentence flow with crisp English keywords). Warm authoritative "
                 "baritone, brisk engaging YouTube pacing, lively emphasis on curiosity hooks and dramatic "
                 "pauses before key insights. Zero robotic monotone."
@@ -1639,6 +1651,7 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
     if "hindi" in low:
         return {
             "language_code": "hi-IN",
+            "youtube_code": "hi",
             "gemini_voice": "Charon",
             "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
             "edge_voice": "hi-IN-MadhurNeural",
@@ -1648,15 +1661,40 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
                 "YouTube cadence, crisp diction, dynamic emotional shifts, and dramatic pauses before twists."
             ),
         }
+    extra_map = [
+        (("german", "deutsch", "de-de"), "de-DE", "de", "de-DE-ChristophNeural", "de-DE-TanjaNeural", "Crisp, authoritative German documentary narrator."),
+        (("french", "français", "francais", "fr-fr"), "fr-FR", "fr", "fr-FR-YvesNeural", "fr-FR-YvetteNeural", "Engaging, dynamic French YouTube explainer narrator."),
+        (("latam", "es-mx", "latino", "es-419"), "es-MX", "es-419", "es-MX-JorgeNeural", "es-MX-DaliaNeural", "Energetic, warm Latin American Spanish YouTube storyteller."),
+        (("spanish", "español", "espanol", "es-es"), "es-ES", "es", "es-ES-AlvaroNeural", "es-ES-ElviraNeural", "Clear, charismatic Castilian Spanish YouTube narrator."),
+        (("italian", "italiano", "it-it"), "it-IT", "it", "it-IT-DiegoNeural", "it-IT-IsabellaNeural", "Expressive, engaging Italian documentary narrator."),
+        (("brazil", "pt-br", "brasileiro"), "pt-BR", "pt-BR", "pt-BR-AntonioNeural", "pt-BR-FranciscaNeural", "High-energy Brazilian Portuguese YouTube narrator."),
+        (("portuguese", "português", "portugues", "pt-pt"), "pt-PT", "pt-PT", "pt-PT-DuarteNeural", "pt-PT-RaquelNeural", "Clear European Portuguese documentary narrator."),
+        (("tamil", "தமிழ்", "ta-in"), "ta-IN", "ta", "ta-IN-ValluvarNeural", "ta-IN-PallaviNeural", "Expressive, engaging Tamil YouTube storyteller."),
+        (("telugu", "తెలుగు", "te-in"), "te-IN", "te", "te-IN-MohanNeural", "te-IN-ShrutiNeural", "Dynamic, clear Telugu YouTube storyteller."),
+        (("bengali", "বাংলা", "bn-in"), "bn-IN", "bn", "bn-IN-BashkarNeural", "bn-IN-TanishaaNeural", "Warm, expressive Bengali YouTube narrator."),
+        (("marathi", "मराठी", "mr-in"), "mr-IN", "mr", "mr-IN-ManoharNeural", "mr-IN-AarohiNeural", "Clear, authoritative Marathi YouTube narrator."),
+    ]
+    for tokens, lcode, yt_code, v_pri, v_fb, st_prompt in extra_map:
+        if any(tok in low for tok in tokens):
+            return {
+                "language_code": lcode,
+                "youtube_code": yt_code,
+                "gemini_voice": "Charon",
+                "chirp3_voice": "",
+                "edge_voice": v_pri,
+                "edge_fallback": v_fb,
+                "style_prompt": st_prompt,
+            }
     return {
-        "language_code": "en-IN",
+        "language_code": "en-US",
+        "youtube_code": "en",
         "gemini_voice": "Charon",
-        "chirp3_voice": "en-IN-Chirp3-HD-Charon",
-        "edge_voice": "en-IN-PrabhatNeural",
+        "chirp3_voice": "en-US-Chirp3-HD-Charon",
+        "edge_voice": "en-US-GuyNeural",
         "edge_fallback": "en-US-AndrewMultilingualNeural",
         "style_prompt": (
-            "Dynamic, crisp, high-retention global YouTube documentary host with warm Indian-English "
-            "articulation, authoritative pacing, punchy curiosity delivery, and expressive pauses."
+            "Dynamic, crisp, high-retention global US YouTube documentary host (Veritasium / Kurzgesagt pacing) "
+            "with warm authoritative articulation, punchy curiosity hooks, and expressive pauses."
         ),
     }
 
