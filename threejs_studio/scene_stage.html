@@ -29,6 +29,11 @@
     import { buildViralCoverage, prepareOccluders, updateOccluders, createVividPost } from './lib/cinematography.mjs';
     import { compositeFrame2D } from './lib/overlays_2d.mjs';
     import {
+      buildMotionCanvasScene,
+      createMotionHelpers,
+      verifyMotionRenderFn,
+    } from './lib/motion_canvas_studio.mjs';
+    import {
       createProceduralTextures,
       createRobloxCharacter,
       animateRobloxCharacter,
@@ -69,6 +74,7 @@
     let camera = null;
     let camFillLight = null;
     let tickFn = null;
+    let motionCanvasRender = null;
     let activeSpec = {};
     let activeShots = null;
     let activeRigs = [];
@@ -233,21 +239,105 @@
       camera = new THREE.PerspectiveCamera(aspect < 1 ? 52 : 45, aspect, 0.1, 180);
       lookTarget = new THREE.Vector3(0, spec.style_id === 'topperslab_edu_3d' ? 2.1 : 1.9, -0.5);
       activeShots = null;
+      tickFn = null;
+      motionCanvasRender = null;
+      activeRigs = [];
+      activeFxList = [];
+      activeSfxEvents = [];
 
       // Soft camera-side fill light so character faces stay crisp & legible even on night or reverse shots!
       camFillLight = new THREE.PointLight('#fff6e8', 2.2, 24);
       scene.add(camFillLight);
 
-      const tex = createProceduralTextures(THREE);
-      const backdropTex = await loadBackdropTexture(spec.backdrop_url || '');
       const sidRaw = String(spec.style_id || 'roblox_history_3d');
       const blockRobloxChars = (
         spec.no_roblox_characters === true ||
-        ((sidRaw === 'topperslab_edu_3d' || sidRaw === 'pixel_explainer_3d') && spec.show_presenter !== true)
+        ((sidRaw === 'topperslab_edu_3d' || sidRaw === 'motion_canvas_2d' || sidRaw === 'pixel_explainer_3d') && spec.show_presenter !== true)
       );
       scene.userData.robloxCharactersBlocked = blockRobloxChars;
       scene.userData.robloxCharacterBlockedCalls = 0;
       let usedCustom = false;
+
+      // 2D/3D Code Motion Graphics Studio path: replaces lifeless static 3D edu scenes with
+      // smooth progressive animations, automated motion verification & frame-exact SFX events!
+      const hasCustomWebGL = Boolean(spec.custom_scene_js && String(spec.custom_scene_js).trim());
+      const useMotionCanvas = (
+        !hasCustomWebGL &&
+        (
+          sidRaw === 'motion_canvas_2d' ||
+          sidRaw === 'topperslab_edu_3d' ||
+          (blockRobloxChars && sidRaw !== 'pixel_explainer_3d')
+        )
+      );
+
+      if (useMotionCanvas) {
+        let customFallbackReason = '';
+        let motionMetrics = null;
+        let usedCustomCanvas = false;
+
+        if (spec.custom_canvas_js && String(spec.custom_canvas_js).trim()) {
+          try {
+            const sfxCollector = [];
+            const helpers = createMotionHelpers(sfxCollector, sceneDuration);
+            const factory = new Function('spec', 'helpers', String(spec.custom_canvas_js));
+            const candidate = factory(spec, helpers);
+            if (typeof candidate === 'function') {
+              const verify = verifyMotionRenderFn(candidate, width, height, sceneDuration);
+              if (verify && verify.ok) {
+                motionCanvasRender = candidate;
+                usedCustom = true;
+                usedCustomCanvas = true;
+                motionMetrics = verify;
+                if (sfxCollector.length > 0) {
+                  activeSfxEvents = sfxCollector.sort((a, b) => a.t - b.t);
+                } else {
+                  activeSfxEvents = [
+                    { t: Number((sceneDuration * 0.06).toFixed(3)), sfx: 'whoosh', gain: 0.72 },
+                    { t: Number((sceneDuration * 0.36).toFixed(3)), sfx: 'pop', gain: 0.78 },
+                    { t: Number((sceneDuration * 0.72).toFixed(3)), sfx: 'chime', gain: 0.80 },
+                  ];
+                }
+              } else {
+                customFallbackReason = verify && verify.isBlank ? 'blank' : 'low_motion';
+                console.warn('Custom canvas JS rejected by motion verification gate:', customFallbackReason, verify);
+              }
+            } else {
+              customFallbackReason = 'invalid_return';
+            }
+          } catch (err) {
+            customFallbackReason = 'runtime_error';
+            console.warn('Custom canvas JS runtime error; falling back to built-in motion choreography:', err);
+          }
+        }
+
+        if (!motionCanvasRender) {
+          const built = buildMotionCanvasScene(spec);
+          motionCanvasRender = built.render;
+          activeSfxEvents = Array.isArray(built.sfxEvents)
+            ? [...built.sfxEvents].sort((a, b) => a.t - b.t)
+            : [];
+          motionMetrics = verifyMotionRenderFn(motionCanvasRender, width, height, sceneDuration);
+        }
+
+        window.__renderFrame(0, 240, 24);
+        return {
+          ok: true,
+          usedCustom,
+          usedMotionCanvas: true,
+          usedCustomCanvas,
+          customFallbackReason,
+          motionMetrics,
+          hasBackdrop: false,
+          shots: 1,
+          rigCount: 0,
+          robloxCharactersBlocked: blockRobloxChars,
+          robloxCharacterBlockedCalls: 0,
+          sfxEvents: activeSfxEvents,
+        };
+      }
+
+      const tex = createProceduralTextures(THREE);
+      const backdropTex = await loadBackdropTexture(spec.backdrop_url || '');
 
       if (spec.custom_scene_js && String(spec.custom_scene_js).trim()) {
         try {
@@ -401,14 +491,28 @@
     };
 
     window.__getShotBounds = function() {
+      if (typeof motionCanvasRender === 'function') {
+        const d = Math.max(1.0, sceneDuration);
+        return [[0, d * 0.34], [d * 0.34, d * 0.68], [d * 0.68, d]];
+      }
       if (!Array.isArray(activeShots) || !activeShots.length) return [[0, sceneDuration]];
       return activeShots.map((s) => [Number(s.startU || 0) * sceneDuration, Math.min(1, Number(s.endU || 1)) * sceneDuration]);
     };
 
     window.__renderFrame = function(frameIdx, totalFrames, fps) {
       const fRate = Math.max(1, Number(fps || 24));
-      const t = Number(frameIdx || 0) / fRate;
+      const fIdx = Number(frameIdx || 0);
+      const totFrames = Math.max(1, Number(totalFrames || 1));
+      const t = fIdx / fRate;
       const dt = 1.0 / fRate;
+
+      if (typeof motionCanvasRender === 'function') {
+        const u = Math.max(0, Math.min(1, totFrames > 1 ? fIdx / (totFrames - 1) : (t / Math.max(0.01, sceneDuration))));
+        outCtx.clearRect(0, 0, outCanvas.width, outCanvas.height);
+        motionCanvasRender(outCtx, outCanvas.width, outCanvas.height, t, u);
+        return outCanvas.toDataURL('image/jpeg', 0.92);
+      }
+
       applyScheduledMood(t);
       if (typeof tickFn === 'function') {
         tickFn(t, dt, Number(frameIdx || 0), Number(totalFrames || 1));

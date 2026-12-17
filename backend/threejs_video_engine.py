@@ -56,9 +56,15 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
         "default_palette": ["#1fbf6a", "#2b7bf0", "#ffdc1f", "#e8352e"],
     },
     "topperslab_edu_3d": {
-        "label": "🔬 3D Tutorials & Science Lab (Diagrams, Pipelines, Optics & Math · No Roblox Characters)",
-        "short_name": "3D Tutorials & Lab",
-        "description": "Pure 3D instructional visuals (step-by-step workflow pipelines, 3D data graphs, physics optics, atoms, DNA & gears) with ZERO Roblox or teacher characters.",
+        "label": "🔬 2D/3D Code Motion Tutorials & Science Lab (Auto-Synced SFX · No Roblox Characters)",
+        "short_name": "2D/3D Motion Lab",
+        "description": "High-motion programmatic 2D/3D explainer studio (Veritasium / 3Blue1Brown / ByteByteGo look): live circuits, fields, myth-vs-truth slams, zoom cutaways, charts, physics & architectures with frame-synced SFX and ZERO Roblox characters.",
+        "default_palette": ["#00d4aa", "#38bdf8", "#fbbf24", "#f43f5e"],
+    },
+    "motion_canvas_2d": {
+        "label": "✨ 2D/3D Code Motion Graphics Studio (Finance / Tech / Science · Auto-Synced SFX · No Roblox Characters)",
+        "short_name": "Code Motion Studio",
+        "description": "Bespoke animated Canvas 2D + 3D-projected motion graphics with automated pixel-motion verification, AI-coded scene visuals, smooth kinetic diagrams, animated finance/data curves & ±1ms animation-synced SFX ($0 Flow credits · No Roblox Characters).",
         "default_palette": ["#00d4aa", "#38bdf8", "#fbbf24", "#f43f5e"],
     },
     "fern_noir_3d": {
@@ -75,7 +81,31 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-TUTORIAL_NON_ROBLOX_STYLES: Tuple[str, ...] = ("topperslab_edu_3d", "pixel_explainer_3d")
+TUTORIAL_NON_ROBLOX_STYLES: Tuple[str, ...] = ("topperslab_edu_3d", "motion_canvas_2d", "pixel_explainer_3d")
+MOTION_CANVAS_STYLES: Tuple[str, ...] = ("topperslab_edu_3d", "motion_canvas_2d")
+_MOTION_VARIANTS: Tuple[str, ...] = (
+    "circuit_poynting_field",
+    "myth_vs_truth",
+    "particle_zoom_cutaway",
+    "system_architecture_flow",
+    "finance_growth_curve",
+    "data_comparison_race",
+    "ac_oscillation_cycle",
+    "optics_mirror_lens",
+    "atom_quantum",
+    "dna_biology",
+    "mechanics_forces",
+    "vector_equation_lab",
+)
+_MOTION_CYCLE: Tuple[str, ...] = (
+    "system_architecture_flow",
+    "myth_vs_truth",
+    "particle_zoom_cutaway",
+    "data_comparison_race",
+    "finance_growth_curve",
+    "circuit_poynting_field",
+    "ac_oscillation_cycle",
+)
 
 _BESPOKE_STAGED_VARIANTS = {
     "tv_broadcast_living_room",
@@ -203,8 +233,8 @@ def auto_recommend_threejs_style(niche: str, channel_title: str = "", topic: str
         return "topperslab_edu_3d"
     if any(k in blob for k in ("crime", "peaky", "prison", "heist", "mystery")):
         return "fern_noir_3d"
-    if any(k in blob for k in ("tech", "gadget", "ai &", "startup", "finance", "business")):
-        return "pixel_explainer_3d"
+    if any(k in blob for k in ("tech", "gadget", "ai &", "startup", "finance", "business", "invest", "money", "stock", "economy", "crypto")):
+        return "motion_canvas_2d"
     return "roblox_history_3d"
 
 
@@ -359,6 +389,93 @@ def _extract_tutorial_step_labels(scene: SceneClipSpec, callout: str) -> List[st
     return [step1[:16], step2[:16], step3[:16]]
 
 
+def _infer_motion_variant_and_data(
+    scene: SceneClipSpec,
+    agent1: Agent1Output,
+    *,
+    set_variant: str = "",
+    prev_motion_variant: str = "",
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    Selects the best high-motion Canvas 2D+3D choreography matching the scene's narration
+    (never repeating `prev_motion_variant` back-to-back) and builds structured `motion_data`.
+    """
+    idx = int(scene.scene_index or 1)
+    scene_blob = f"{scene.chapter_label} {scene.voiceover_text} {scene.visual_prompt_veo_omni} {scene.on_screen_callout}".lower()
+    topic_blob = f"{agent1.topic} {agent1.niche}".lower()
+    full_blob = f"{scene_blob} {topic_blob}"
+
+    # 1. Pick high-motion choreography matching the CURRENT scene's exact narration first
+    if any(k in scene_blob for k in ("60 hz", "60hz", "50 hz", "50hz", "alternating current", "ac current", "oscillat", "back and forth", "wiggle", "sine wave", "hertz")):
+        mv = "ac_oscillation_cycle"
+    elif any(k in scene_blob for k in ("myth", "wrong", "lie", "misconception", "actually", "textbook", "most people think", "not true", "false", "mistake", "busted")):
+        mv = "myth_vs_truth"
+    elif any(k in scene_blob for k in ("zoom", "inside the wire", "inside", "copper", "lattice", "drift", "microscop", "molecular", "cutaway", "slow crawl", "snail")):
+        mv = "particle_zoom_cutaway"
+    elif any(k in scene_blob for k in ("poynting", "electromagnetic field", "magnetic field", "electric field", "battery", "light bulb", "lightbulb", "circuit", "switch", "voltage", "current", "electricity")):
+        mv = "circuit_poynting_field"
+    elif any(k in scene_blob for k in ("compound", "interest", "invest", "stock", "dollar", "money", "finance", "wealth", "million", "portfolio", "return", "roi", "profit", "inflation", "tax", "salary", "dividend", "growth curve", "exponential")):
+        mv = "finance_growth_curve"
+    elif any(k in scene_blob for k in ("versus", " vs ", "compare", "comparison", "faster", "slower", "ranking", "benchmark", "speed of light", "billion times", "million times", "outperform", "ratio", "speed")):
+        mv = "data_comparison_race"
+    elif any(k in scene_blob for k in ("mirror", "lens", "optics", "refract", "reflect", "concave", "convex", "focal", "prism")):
+        mv = "optics_mirror_lens"
+    elif any(k in scene_blob for k in ("atom", "quantum", "nucleus", "proton", "orbital", "electron cloud")):
+        mv = "atom_quantum"
+    elif any(k in scene_blob for k in ("dna", "helix", "gene", "cell", "protein", "biology", "chromosome")):
+        mv = "dna_biology"
+    elif any(k in scene_blob for k in ("gear", "torque", "force", "newton", "gravity", "pulley", "engine", "mechanics")):
+        mv = "mechanics_forces"
+    elif any(k in scene_blob for k in ("equation", "formula", "cross product", "vector", "matrix", "calculus", "theorem", "e = mc", "1/f")):
+        mv = "vector_equation_lab"
+    elif any(k in scene_blob for k in ("server", "api", "database", "docker", "git", "python", "code", "architecture", "pipeline", "workflow", "algorithm", "deploy", "cache", "queue", "step")):
+        mv = "system_architecture_flow"
+    elif set_variant in ("optics_mirror_lens", "atom_quantum", "dna_biology", "mechanics_forces"):
+        mv = set_variant
+    elif any(k in full_blob for k in ("electric", "poynting", "circuit", "voltage")):
+        elec_cycle = ("circuit_poynting_field", "myth_vs_truth", "particle_zoom_cutaway", "data_comparison_race", "ac_oscillation_cycle", "vector_equation_lab")
+        mv = elec_cycle[(idx - 1) % len(elec_cycle)]
+    elif any(k in full_blob for k in ("finance", "money", "invest", "stock", "wealth", "business", "economy", "trading")):
+        fin_cycle = ("finance_growth_curve", "myth_vs_truth", "data_comparison_race", "system_architecture_flow")
+        mv = fin_cycle[(idx - 1) % len(fin_cycle)]
+    else:
+        mv = _MOTION_CYCLE[(idx - 1) % len(_MOTION_CYCLE)]
+
+    # Never repeat the exact same motion choreography on two consecutive scenes!
+    if prev_motion_variant and mv == prev_motion_variant:
+        if mv in _MOTION_CYCLE:
+            mv = _MOTION_CYCLE[(_MOTION_CYCLE.index(mv) + 1) % len(_MOTION_CYCLE)]
+        else:
+            mv = _MOTION_CYCLE[idx % len(_MOTION_CYCLE)]
+            if mv == prev_motion_variant:
+                mv = _MOTION_CYCLE[(idx + 1) % len(_MOTION_CYCLE)]
+
+    # 2. Extract crisp dynamic text labels for the visual canvas
+    clean_ch = re.sub(r"^chapter\s*\d+\s*[:\-]?\s*", "", (scene.chapter_label or "").strip(), flags=re.IGNORECASE).strip()
+    raw_callout = (scene.on_screen_callout or "").strip()
+    headline = (raw_callout or clean_ch or agent1.topic or f"CONCEPT {idx:02d}").strip().upper()[:36]
+    subline = (clean_ch or agent1.topic or "VISUAL BREAKDOWN").strip().upper()[:44]
+
+    eq_match = re.search(r"([A-Za-z0-9/()^+\-×·\s]{2,18}=\s*[A-Za-z0-9/()^+\-×·\s]{2,22})", f"{raw_callout} {scene.voiceover_text}")
+    equation = eq_match.group(1).strip()[:36] if eq_match else ""
+    if not equation:
+        if "poynting" in full_blob or ("electric" in full_blob and "field" in full_blob):
+            equation = "S = (1/μ₀) E × B"
+        elif "compound" in full_blob or "interest" in full_blob:
+            equation = "A = P (1 + r)^t"
+        elif "mirror" in full_blob or "lens" in full_blob:
+            equation = "1/f = 1/v + 1/u"
+
+    motion_data: Dict[str, Any] = {
+        "headline": headline,
+        "subline": subline,
+        "equation": equation,
+        "myth_text": (clean_ch or "OLD ASSUMPTION").upper()[:32],
+        "truth_text": (raw_callout or "REAL MECHANISM").upper()[:32],
+    }
+    return mv, motion_data
+
+
 def _heuristic_scene_blueprint(
     scene: SceneClipSpec,
     agent1: Agent1Output,
@@ -367,6 +484,7 @@ def _heuristic_scene_blueprint(
     show_callout: bool = False,
     show_role_badges: bool = False,
     prev_variant: str = "",
+    prev_motion_variant: str = "",
 ) -> Dict[str, Any]:
     """Zero-cost narrative choreographer choosing real story-acted sets, lighting, diegetic props & clean film framing."""
     style_id = sanitize_style_for_tutorial(style_id, niche=agent1.niche, topic=agent1.topic)
@@ -380,7 +498,7 @@ def _heuristic_scene_blueprint(
 
     camera_shot = _CAMERA_SHOTS[(idx - 1) % len(_CAMERA_SHOTS)]
 
-    if style_id == "topperslab_edu_3d":
+    if style_id in MOTION_CANVAS_STYLES:
         if any(k in blob for k in ("mirror", "lens", "optics", "refract", "reflect", "concave", "convex", "focus", "focal", "ray", "light", "prism")):
             set_variant = "optics_mirror_lens"
         elif any(k in blob for k in ("atom", "electron", "proton", "quantum", "nucleus", "chem", "molecule")):
@@ -398,11 +516,20 @@ def _heuristic_scene_blueprint(
             if set_variant == prev_variant:
                 set_variant = _EDU_VARIANTS[idx % len(_EDU_VARIANTS)]
 
+        motion_variant, motion_data = _infer_motion_variant_and_data(
+            scene,
+            agent1,
+            set_variant=set_variant,
+            prev_motion_variant=prev_motion_variant,
+        )
+
         return {
-            "style_id": "topperslab_edu_3d",
+            "style_id": style_id,
             "set_variant": set_variant,
+            "motion_variant": motion_variant,
+            "motion_data": motion_data,
             "lighting_mood": "indoor_bright",
-            "palette": THREEJS_STYLE_PRESETS["topperslab_edu_3d"]["default_palette"],
+            "palette": THREEJS_STYLE_PRESETS[style_id]["default_palette"],
             "callout": callout,
             "show_callout": bool(show_callout),
             "show_role_badges": bool(show_role_badges),
@@ -410,7 +537,7 @@ def _heuristic_scene_blueprint(
             "no_roblox_characters": True,
             "characters": [],
             "tutorial_steps": _extract_tutorial_step_labels(scene, callout),
-            "chapter_label": scene.chapter_label or "3D TUTORIAL",
+            "chapter_label": scene.chapter_label or "2D/3D MOTION EXPLAINER",
             "camera_shot": camera_shot if idx % 3 != 0 else "isometric_float",
         }
 
@@ -637,13 +764,15 @@ def plan_threejs_scene_blueprint(
     show_callout: bool = False,
     show_role_badges: bool = False,
     prev_variant: str = "",
+    prev_motion_variant: str = "",
 ) -> Dict[str, Any]:
     """
-    Plans a rich multi-shot 3D Three.js narrative scene blueprint matching the exact narration.
-    For tutorial / educational videos, strictly enforces character-free Three.js styles
-    (`topperslab_edu_3d` / `pixel_explainer_3d`) with ZERO Roblox explainer characters.
+    Plans a rich multi-shot 3D Three.js or 2D/3D Code Motion Graphics blueprint matching the exact narration.
+    For tutorial / educational videos, strictly enforces character-free presets
+    (`topperslab_edu_3d` / `motion_canvas_2d` / `pixel_explainer_3d`) with ZERO Roblox explainer characters.
     """
     style_id = sanitize_style_for_tutorial(style_id, niche=agent1.niche, topic=agent1.topic)
+    is_motion_canvas = style_id in MOTION_CANVAS_STYLES
     is_tutorial_no_roblox = bool(
         style_id in TUTORIAL_NON_ROBLOX_STYLES
         or is_tutorial_video(agent1.niche, agent1.topic)
@@ -655,6 +784,7 @@ def plan_threejs_scene_blueprint(
         show_callout=show_callout,
         show_role_badges=show_role_badges,
         prev_variant=prev_variant,
+        prev_motion_variant=prev_motion_variant,
     )
     cfg = config or OmniStudioConfig()
 
@@ -668,27 +798,30 @@ def plan_threejs_scene_blueprint(
     try:
         client = get_genai_client(cfg.gemini_api_key, location="global")
         if is_tutorial_no_roblox:
-            allowed_sets = _EDU_VARIANTS if style_id == "topperslab_edu_3d" else ("voxel_blocks",)
+            allowed_sets = _EDU_VARIANTS if is_motion_canvas else ("voxel_blocks",)
             prompt = (
-                f"You are an Award-Winning Three.js 3D Visual Tutorial & Science Explainer Director (3Blue1Brown / ToppersLab 3D style).\n"
-                f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers — 100% pure 3D diagrams, apparatus, pipelines, and animated graphics.\n"
+                f"You are an Award-Winning 2D/3D Motion Graphics Director (Veritasium / 3Blue1Brown / ByteByteGo / Kurzgesagt style).\n"
+                f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers — 100% pure animated visual diagrams, circuits, curves, data races, architectures & equations.\n"
                 f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
                 f"Scene {scene.scene_index}: {scene.chapter_label}\n"
-                f"Narration to visualize in 3D: {scene.voiceover_text[:340]}\n"
+                f"Narration to visualize with dynamic motion: {scene.voiceover_text[:340]}\n"
                 f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
-                f"Previous scene set_variant (vary when the concept shifts): {prev_variant or 'none'}\n\n"
-                f"PICK THE BEST PURE-3D VISUAL APPARATUS:\n"
-                f"- 'tutorial_pipeline_3d': Glowing 3D workflow/software architecture nodes, animated data packets, and holographic step blocks (ideal for coding, how-to, workflows, trading, tech & step-by-step tutorials)\n"
-                f"- 'optics_mirror_lens': 3D curved concave mirror, optical axis, focal point & animated photon light rays\n"
-                f"- 'atom_quantum': 3D spinning atomic nucleus with glowing multi-axis electron orbital rings\n"
-                f"- 'dna_biology': 3D rotating double-helix molecular structure with base-pair bridges\n"
-                f"- 'mechanics_forces': 3D interlocking metallic gears & mechanical torque motion\n"
-                f"- 'math_graph_3d': 3D animated bar/surface data graph & mathematical wave matrix\n"
-                f"- 'voxel_blocks': Isometric colorful floating modular 3D voxel clusters\n\n"
+                f"Previous scene motion_variant (MUST vary when concept shifts): {prev_motion_variant or prev_variant or 'none'}\n\n"
+                f"PICK THE BEST HIGH-MOTION VISUAL CHOREOGRAPHY (`motion_variant`):\n"
+                f"- 'circuit_poynting_field': Battery, copper wires, snapping switch with sparks, animated E/B electromagnetic fields & glowing light bulb\n"
+                f"- 'myth_vs_truth': Split misconception card slammed by animated red MYTH BUSTED stamp -> glowing golden truth card\n"
+                f"- 'particle_zoom_cutaway': Magnified cutaway cylinder showing glowing copper lattice & drifting particles with live telemetry\n"
+                f"- 'system_architecture_flow': 3 animated server/pipeline nodes with bezier flowing data packets & live status telemetry\n"
+                f"- 'finance_growth_curve': Animated exponential compound-growth curve vs linear baseline with milestone badges & live value counter\n"
+                f"- 'data_comparison_race': Animated horizontal bar-chart speed/metric race with glowing leader highlight & impact stamp\n"
+                f"- 'ac_oscillation_cycle': Live 60Hz alternating-current oscilloscope waveform + oscillating particles & directional energy arrows\n"
+                f"- 'optics_mirror_lens' / 'atom_quantum' / 'dna_biology' / 'mechanics_forces' / 'vector_equation_lab'\n\n"
                 f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
                 f"- set_variant: one of {list(allowed_sets)}\n"
+                f"- motion_variant: one of {list(_MOTION_VARIANTS)}\n"
                 f"- lighting_mood: one of ['indoor_bright', 'daylight_clear']\n"
-                f"- tutorial_steps: array of 3 crisp 2-3 word ALL-CAPS step labels shown on the 3D pipeline nodes (e.g. ['1. INPUT DATA', '2. PROCESS LOGIC', '3. CLEAN OUTPUT'])\n"
+                f"- tutorial_steps: array of 3 crisp 2-3 word ALL-CAPS step labels (e.g. ['1. INPUT DATA', '2. CORE LOGIC', '3. LIVE OUTPUT'])\n"
+                f"- motion_data: object with keys `headline` (<=32 chars ALL-CAPS), `subline` (<=40 chars), `equation` (short formula or ''), `myth_text` (<=28 chars), `truth_text` (<=28 chars)\n"
             )
         else:
             allowed_sets = (
@@ -734,6 +867,17 @@ def plan_threejs_scene_blueprint(
             if isinstance(parsed, dict):
                 if parsed.get("set_variant") in allowed_sets:
                     bp["set_variant"] = parsed["set_variant"]
+                if is_motion_canvas and parsed.get("motion_variant") in _MOTION_VARIANTS:
+                    bp["motion_variant"] = parsed["motion_variant"]
+                if is_motion_canvas and isinstance(parsed.get("motion_data"), dict):
+                    md_in = parsed["motion_data"]
+                    md_cur = dict(bp.get("motion_data") or {})
+                    for mk, mlen in (("headline", 36), ("subline", 44), ("equation", 38), ("myth_text", 36), ("truth_text", 36)):
+                        if isinstance(md_in.get(mk), str) and md_in[mk].strip():
+                            md_cur[mk] = md_in[mk].strip()[:mlen]
+                    if isinstance(md_in.get("metrics"), list) and len(md_in["metrics"]) >= 2:
+                        md_cur["metrics"] = md_in["metrics"][:4]
+                    bp["motion_data"] = md_cur
                 if parsed.get("lighting_mood") in _LIGHTING_MOODS:
                     bp["lighting_mood"] = parsed["lighting_mood"]
                 if parsed.get("weather") in ("clear", "rain"):
@@ -771,7 +915,40 @@ def plan_threejs_scene_blueprint(
     if generate_custom_js:
         try:
             client = get_genai_client(cfg.gemini_api_key, location="global")
-            if is_tutorial_no_roblox:
+            if is_motion_canvas:
+                js_prompt = (
+                    f"Write a JavaScript function body for `function(spec, helpers)` that returns a smooth, high-motion "
+                    f"HTML5 Canvas 2D renderer `function(ctx, W, H, t, u) {{ ... }}` (where `t` is seconds and `u` is 0..1 progress) "
+                    f"in the exact visual quality of Veritasium / 3Blue1Brown / ByteByteGo / Kurzgesagt.\n"
+                    f"STRICT RULES:\n"
+                    f"1. ZERO Roblox characters, ZERO teachers, ZERO humans, ZERO faces — 100% pure animated motion graphics!\n"
+                    f"2. CONTINUOUS MOTION from u=0 to u=1: draw elements progressively using `helpers.prog(u, a, b)` + `helpers.easeOutCubic` / `helpers.easeOutBack`, "
+                    f"animate glowing particles/curves/gauges/waves continuously with `t`, and NEVER leave the canvas static!\n"
+                    f"3. Work cleanly on BOTH 16:9 Landscape (`W > H`) and 9:16 Portrait (`H > W`) by drawing onto a responsive virtual layout or scaling from 1920x1080.\n"
+                    f"4. Schedule 4-6 crisp animation-synced sound effects at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` "
+                    f"(allowed sfxName values: 'whoosh', 'pop', 'switch_snap', 'spark_burst', 'stamp_slam', 'tick', 'chime', 'power_bloom', 'hum_swell') "
+                    f"at the EXACT normalized timestamps `uPos` where visual reveals/impacts happen!\n"
+                    f"Available helpers:\n"
+                    f"- `helpers.clamp(v, a, b)`, `helpers.lerp(a, b, t)`, `helpers.prog(u, a, b)`\n"
+                    f"- `helpers.easeOutCubic(x)`, `helpers.easeInOutCubic(x)`, `helpers.easeOutBack(x)`, `helpers.easeOutElastic(x)`\n"
+                    f"- `helpers.drawStudioBackdrop(ctx, W, H, t, accentHex)`\n"
+                    f"- `helpers.drawRoundedRect(ctx, x, y, w, h, r)`\n"
+                    f"- `helpers.drawGlowCircle(ctx, x, y, r, colorHex, alpha, glowR)`\n"
+                    f"- `helpers.drawArrowHead(ctx, x, y, angle, size, colorHex)`\n"
+                    f"- `helpers.evalCubic(p0, p1, p2, p3, t)`\n"
+                    f"- `helpers.drawFlowCurve(ctx, p0, p1, p2, p3, t, progress, opts)`\n"
+                    f"- `helpers.drawParticleBurst(ctx, x, y, progress, color1, color2, count)`\n"
+                    f"- `helpers.drawBattery(ctx, cx, cy, scale, label)`\n"
+                    f"- `helpers.drawLightBulb(ctx, cx, cy, lit, scale, t)`\n"
+                    f"- `helpers.drawServerNode(ctx, cx, cy, w, h, title, sub, accentHex, active, t)`\n"
+                    f"- `helpers.drawStampBadge(ctx, cx, cy, text, colorHex, progress, rot)`\n"
+                    f"- `helpers.emitSfx(uPos, sfxName, gain, true)`\n\n"
+                    f"Topic: {agent1.topic} ({agent1.niche})\n"
+                    f"Scene {scene.scene_index} ({scene.chapter_label}): {scene.voiceover_text[:320]}\n"
+                    f"Visual direction: {scene.visual_prompt_veo_omni[:260]}\n"
+                    f"Return ONLY raw JavaScript statements ending with `return function(ctx, W, H, t, u) {{ ... }};` (no markdown fences, no outer function signature)."
+                )
+            elif is_tutorial_no_roblox:
                 js_prompt = (
                     f"Write a JavaScript function body for `function(THREE, scene, camera, spec, helpers)` that builds a vivid, crystal-clear "
                     f"Three.js 3D visual tutorial diagram scene and returns an animation callback `function(t, dt) {{ ... }}`.\n"
@@ -806,7 +983,10 @@ def plan_threejs_scene_blueprint(
             js_code = (getattr(inter_js, "output_text", None) or "").strip()
             js_code = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", js_code).strip()
             if "return" in js_code and len(js_code) > 80:
-                bp["custom_scene_js"] = js_code
+                if is_motion_canvas:
+                    bp["custom_canvas_js"] = js_code
+                else:
+                    bp["custom_scene_js"] = js_code
         except Exception as exc:
             logger.debug("Optional custom scene JS generation skipped: %s", exc)
 
@@ -1019,6 +1199,7 @@ def run_threejs_batch_pipeline(
 
     total = len(targets)
     last_variant = ""
+    last_motion_variant = ""
     for pos_i, sc in enumerate(targets, start=1):
         s_idx = int(sc.scene_index)
         pct_base = int(((pos_i - 1) / total) * 92) + 4
@@ -1034,8 +1215,10 @@ def run_threejs_batch_pipeline(
                 show_callout=bool(show_callout),
                 show_role_badges=bool(show_role_badges),
                 prev_variant=last_variant,
+                prev_motion_variant=last_motion_variant,
             )
             last_variant = str(spec.get("set_variant") or "")
+            last_motion_variant = str(spec.get("motion_variant") or "")
             spec["scene_index"] = s_idx
             spec["cut_pacing"] = "documentary" if str(cut_pacing).lower().startswith("doc") else "viral"
             spec["look_preset"] = look_preset if look_preset in _LOOK_PRESETS else "golden_viral"
@@ -1045,7 +1228,11 @@ def run_threejs_batch_pipeline(
                 spec["show_presenter"] = False
                 spec["no_roblox_characters"] = True
                 spec["characters"] = []
-            if use_nanobanana_backdrops and last_variant not in _SELF_CONTAINED_3D_WORLDS:
+            if (
+                use_nanobanana_backdrops
+                and style_id not in MOTION_CANVAS_STYLES
+                and last_variant not in _SELF_CONTAINED_3D_WORLDS
+            ):
                 bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
                 gen_bd = generate_threejs_scenic_backdrop(
                     sc,

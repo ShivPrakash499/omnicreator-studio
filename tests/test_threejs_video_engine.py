@@ -888,6 +888,302 @@ server.close();
         probe = subprocess.run([ffmpeg_exe, "-i", out.video_9x16_shorts_path], capture_output=True, text=True)
         self.assertIn("1080x1920", probe.stderr, f"Expected native 1080x1920 vertical Short, ffmpeg info:\n{probe.stderr[-500:]}")
 
+    def test_motion_canvas_2d_renders_landscape_portrait_motion_gate_and_custom_fallback(self) -> None:
+        # 1. Verify Finance & Tech recommend motion_canvas_2d and consecutive scenes vary motion_variant
+        self.assertEqual(auto_recommend_threejs_style("Personal Finance & Investing"), "motion_canvas_2d")
+        self.assertEqual(auto_recommend_threejs_style("AI & Future Tech"), "motion_canvas_2d")
+
+        a1_f, a2_f = self._sample_project(niche="Personal Finance & Investing", topic="How Compound Interest Builds Wealth")
+        prev_mv = ""
+        seen_mvs = []
+        for sc in a2_f.scenes[:4]:
+            bp = plan_threejs_scene_blueprint(
+                sc,
+                a1_f,
+                style_id="motion_canvas_2d",
+                use_ai_director=False,
+                prev_motion_variant=prev_mv,
+            )
+            self.assertEqual(bp["style_id"], "motion_canvas_2d")
+            self.assertTrue(bp["no_roblox_characters"])
+            self.assertEqual(bp["characters"], [])
+            mv = bp["motion_variant"]
+            self.assertNotEqual(mv, prev_mv, "Consecutive scenes must not repeat identical motion_variant")
+            seen_mvs.append(mv)
+            prev_mv = mv
+
+        # 2. Real Chrome Canvas render in 16:9 Landscape (circuit_poynting_field)
+        out_16 = self.root / "motion_circuit_16x9.mp4"
+        prev_16 = self.root / "motion_circuit_16x9.png"
+        render_threejs_scene_clip(
+            {
+                "style_id": "topperslab_edu_3d",
+                "motion_variant": "circuit_poynting_field",
+                "motion_data": {
+                    "headline": "POYNTING ENERGY FIELD",
+                    "subline": "ELECTROMAGNETIC FLOW",
+                    "equation": "S = (1/μ₀) E × B",
+                },
+                "no_roblox_characters": True,
+                "show_presenter": False,
+            },
+            out_16,
+            preview_png=prev_16,
+            width=640,
+            height=360,
+            fps=12,
+            duration_sec=3.0,
+        )
+        self.assertTrue(out_16.exists() and out_16.stat().st_size > 15000)
+        self.assertTrue(prev_16.exists())
+        ev_16 = json.loads(out_16.with_suffix(".events.json").read_text(encoding="utf-8"))
+        self.assertTrue(ev_16["used_motion_canvas"])
+        self.assertTrue(ev_16["motion_metrics"]["ok"])
+        self.assertGreater(ev_16["motion_metrics"]["motionChangedPct"], 4.0)
+        self.assertGreaterEqual(len(ev_16["sfx_events"]), 4)
+
+        # Verify actual decoded MP4 frames exhibit real visible motion (not a static diagram!)
+        ff_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        fr_a = self.root / "mc_t04.png"
+        fr_b = self.root / "mc_t24.png"
+        subprocess.run([ff_exe, "-y", "-ss", "0.4", "-i", str(out_16), "-frames:v", "1", str(fr_a)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run([ff_exe, "-y", "-ss", "2.4", "-i", str(out_16), "-frames:v", "1", str(fr_b)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        diff_mean = float(np.abs(np.asarray(Image.open(fr_a), dtype=np.float32) - np.asarray(Image.open(fr_b), dtype=np.float32)).mean())
+        self.assertGreater(diff_mean, 5.0, f"Expected real frame-to-frame motion in Motion Canvas MP4, got diff={diff_mean}")
+
+        # 3. Real Chrome Canvas render in 9:16 Portrait Shorts (finance_growth_curve)
+        out_9 = self.root / "motion_finance_9x16.mp4"
+        prev_9 = self.root / "motion_finance_9x16.png"
+        render_threejs_scene_clip(
+            {
+                "style_id": "motion_canvas_2d",
+                "motion_variant": "finance_growth_curve",
+                "motion_data": {
+                    "headline": "COMPOUND GROWTH ENGINE",
+                    "subline": "$500/MO AT 10% FOR 30 YEARS",
+                    "equation": "A = P(1 + r)^t",
+                },
+                "no_roblox_characters": True,
+            },
+            out_9,
+            preview_png=prev_9,
+            width=360,
+            height=640,
+            fps=12,
+            duration_sec=2.5,
+        )
+        self.assertTrue(out_9.exists() and out_9.stat().st_size > 12000)
+        with Image.open(prev_9) as im9:
+            self.assertEqual(im9.size, (360, 640))
+        ev_9 = json.loads(out_9.with_suffix(".events.json").read_text(encoding="utf-8"))
+        self.assertTrue(ev_9["used_motion_canvas"])
+        self.assertTrue(ev_9["motion_metrics"]["ok"])
+
+        # 4. Motion Verification Gate MUST reject a frozen/static custom_canvas_js and auto-fallback!
+        out_static = self.root / "motion_static_fallback.mp4"
+        render_threejs_scene_clip(
+            {
+                "style_id": "motion_canvas_2d",
+                "motion_variant": "myth_vs_truth",
+                "custom_canvas_js": """
+                    return function(ctx, W, H, t, u) {
+                        ctx.fillStyle = '#0c1830';
+                        ctx.fillRect(0, 0, W, H);
+                        ctx.fillStyle = '#38bdf8';
+                        ctx.fillRect(W * 0.25, H * 0.25, W * 0.5, H * 0.5);
+                    };
+                """,
+            },
+            out_static,
+            width=480,
+            height=270,
+            fps=10,
+            duration_sec=2.0,
+        )
+        ev_static = json.loads(out_static.with_suffix(".events.json").read_text(encoding="utf-8"))
+        self.assertTrue(ev_static["used_motion_canvas"])
+        self.assertFalse(ev_static["used_custom_canvas"], "Frozen custom_canvas_js must be rejected by motion gate")
+        self.assertEqual(ev_static["custom_fallback_reason"], "low_motion")
+        self.assertTrue(ev_static["motion_metrics"]["ok"], "Fallback built-in motion scene must pass motion gate")
+
+        # 5. Genuinely animated custom_canvas_js with custom emitSfx cues MUST pass gate & emit exact SFX timestamps!
+        out_custom = self.root / "motion_custom_ok.mp4"
+        render_threejs_scene_clip(
+            {
+                "style_id": "motion_canvas_2d",
+                "custom_canvas_js": """
+                    helpers.emitSfx(0.25, 'switch_snap', 0.92, true);
+                    helpers.emitSfx(0.70, 'power_bloom', 0.95, true);
+                    return function(ctx, W, H, t, u) {
+                        helpers.drawStudioBackdrop(ctx, W, H, t, '#00d4aa');
+                        const x = helpers.lerp(W * 0.12, W * 0.88, helpers.easeInOutCubic(u));
+                        const r = helpers.lerp(18, 56, helpers.easeOutCubic(u));
+                        helpers.drawGlowCircle(ctx, x, H * 0.5, r, '#fde047', 1.0, r * 2.8);
+                    };
+                """,
+            },
+            out_custom,
+            width=480,
+            height=270,
+            fps=10,
+            duration_sec=2.0,
+        )
+        ev_custom = json.loads(out_custom.with_suffix(".events.json").read_text(encoding="utf-8"))
+        self.assertTrue(ev_custom["used_custom_canvas"], f"Valid animated custom JS should pass gate: {ev_custom}")
+        self.assertEqual(ev_custom["custom_fallback_reason"], "")
+        self.assertTrue(ev_custom["motion_metrics"]["ok"])
+        sfx_names = [e["sfx"] for e in ev_custom["sfx_events"]]
+        self.assertEqual(sfx_names, ["switch_snap", "power_bloom"])
+        self.assertAlmostEqual(ev_custom["sfx_events"][0]["t"], 0.5, places=2)
+        self.assertAlmostEqual(ev_custom["sfx_events"][1]["t"], 1.4, places=2)
+
+    def test_animation_synced_events_foley_sample_accuracy_and_agent3_priority(self) -> None:
+        import wave
+        from backend.agent3_media_composer import run_agent3_media_pipeline
+        from render_engine.foley_sfx import SAMPLE_RATE, synthesize_synced_events_foley
+
+        def _window_rms(wav_p: Path, t0: float, t1: float) -> float:
+            with wave.open(str(wav_p), "rb") as wf:
+                raw = wf.readframes(wf.getnframes())
+            arr = np.frombuffer(raw, dtype="<i2").astype(np.float64)
+            i0 = max(0, int(round(t0 * SAMPLE_RATE)))
+            i1 = min(arr.size, int(round(t1 * SAMPLE_RATE)))
+            seg = arr[i0:i1]
+            return float(np.sqrt(np.mean(seg * seg))) if seg.size else 0.0
+
+        # 1. Exact 1:1 timestamp accuracy check
+        ev_json = self.root / "scene_001_threejs.events.json"
+        ev_json.write_text(
+            json.dumps(
+                {
+                    "duration_sec": 3.0,
+                    "fps": 24,
+                    "used_motion_canvas": True,
+                    "sfx_events": [
+                        {"t": 0.50, "sfx": "switch_snap", "gain": 0.95},
+                        {"t": 1.60, "sfx": "stamp_slam", "gain": 1.00},
+                        {"t": 2.40, "sfx": "chime", "gain": 0.85},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        wav_exact = self.root / "foley_exact.wav"
+        res = synthesize_synced_events_foley(ev_json, wav_exact, target_duration_sec=3.0, scene_index=1)
+        self.assertIsNotNone(res)
+        self.assertGreater(_window_rms(wav_exact, 0.50, 0.60), 1200.0, "Expected crisp switch_snap burst at t=0.50s")
+        self.assertGreater(_window_rms(wav_exact, 1.60, 1.75), 2500.0, "Expected punchy stamp_slam burst at t=1.60s")
+        self.assertGreater(_window_rms(wav_exact, 2.40, 2.55), 1200.0, "Expected chime burst at t=2.40s")
+        self.assertLess(_window_rms(wav_exact, 0.05, 0.42), 25.0, "Quiet window before first event must be silent")
+        self.assertLess(_window_rms(wav_exact, 1.05, 1.50), 25.0, "Quiet window between events must be silent")
+
+        # 2. Time-stretch alignment (src_dur=2.0 -> target_dur=3.0 => 1.5x stretch, so t_src=1.0 lands at t_out=1.50s)
+        ev_stretch = self.root / "stretch.events.json"
+        ev_stretch.write_text(
+            json.dumps({"duration_sec": 2.0, "fps": 24, "sfx_events": [{"t": 1.00, "sfx": "stamp_slam", "gain": 1.0}]}),
+            encoding="utf-8",
+        )
+        wav_stretch = self.root / "foley_stretch.wav"
+        synthesize_synced_events_foley(ev_stretch, wav_stretch, target_duration_sec=3.0, scene_index=2)
+        self.assertLess(_window_rms(wav_stretch, 0.95, 1.15), 25.0, "Stretched clip must NOT fire early at unstretched t=1.0s")
+        self.assertGreater(_window_rms(wav_stretch, 1.50, 1.68), 2500.0, "Stretched clip MUST fire at exact warped t=1.50s")
+
+        # 3. Trim alignment (src_dur=4.0 -> target_dur=3.0 => 1.0x speed trim, so t_src=1.0 stays at t_out=1.00s)
+        ev_trim = self.root / "trim.events.json"
+        ev_trim.write_text(
+            json.dumps({"duration_sec": 4.0, "fps": 24, "sfx_events": [{"t": 1.00, "sfx": "stamp_slam", "gain": 1.0}]}),
+            encoding="utf-8",
+        )
+        wav_trim = self.root / "foley_trim.wav"
+        synthesize_synced_events_foley(ev_trim, wav_trim, target_duration_sec=3.0, scene_index=3)
+        self.assertLess(_window_rms(wav_trim, 0.70, 0.88), 25.0, "Trimmed clip must NOT compress timestamp early")
+        self.assertGreater(_window_rms(wav_trim, 1.00, 1.18), 2500.0, "Trimmed clip MUST fire at exact 1.0x t=1.00s")
+
+        # 4. Agent 3 Stage 4 automatically picks `.events.json` as Priority 1 when enable_foley_sfx=True
+        a1_t, a2_t = self._sample_project(niche="Science & Space", topic="How Electricity Travels")
+        custom_clip = self.root / "scene_001_threejs.mp4"
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        subprocess.run(
+            [
+                ffmpeg_exe, "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=3.0:r=24",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(custom_clip),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.assertGreater(custom_clip.stat().st_size, 16384)
+        # Note: ev_json already lives right beside custom_clip as scene_001_threejs.events.json!
+        a2_one = a2_t.model_copy(
+            update={
+                "total_scenes": 1,
+                "total_estimated_duration_sec": 3.0,
+                "scenes": [
+                    a2_t.scenes[0].model_copy(
+                        update={
+                            "duration_sec": 3.0,
+                            "asset_mode": "custom_upload",
+                            "custom_asset_path": str(custom_clip),
+                        }
+                    )
+                ],
+            }
+        )
+        cfg = OmniStudioConfig(projects_dir=self.root / "projects", gemini_api_key="")
+        self.db.create_project(
+            topic=a1_t.topic,
+            niche=a1_t.niche,
+            language_tone=a1_t.language_tone,
+            target_minutes=1.0,
+            project_id="proj_ev_sfx",
+        )
+
+        def _write_wav(path: Path, dur: float = 3.0) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(b"\x00\x00" * int(24000 * dur))
+
+        def _fake_tts(text, ssml_voice_cues, out_wav, **kwargs):
+            _write_wav(Path(out_wav), 3.0)
+            return Path(out_wav), 3.0, "mock_tts"
+
+        def _fake_thumb(out_path, **kwargs):
+            Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (1280, 720), (9, 19, 36)).save(out_path, format="PNG")
+            return Path(out_path), "mock_thumb"
+
+        def _fake_bgm(out_wav, **kwargs):
+            _write_wav(Path(out_wav), 3.5)
+            Path(out_wav).with_suffix(".engine.txt").write_text("mock_bgm", encoding="utf-8")
+            return Path(out_wav)
+
+        with (
+            patch("backend.agent3_media_composer.synthesize_scene_voiceover", side_effect=_fake_tts),
+            patch("backend.agent3_media_composer.generate_high_ctr_thumbnail", side_effect=_fake_thumb),
+            patch("backend.agent3_media_composer.generate_niche_bgm_stem", side_effect=_fake_bgm),
+            patch("backend.agent3_media_composer.synthesize_synced_events_foley", wraps=synthesize_synced_events_foley) as spy_ev_foley,
+            patch("backend.agent3_media_composer.synthesize_scene_foley_fallback") as mock_fallback_foley,
+        ):
+            out_ev = run_agent3_media_pipeline(
+                project_id="proj_ev_sfx",
+                agent1=a1_t,
+                agent2=a2_one,
+                render_quality="zero_cost_studio",
+                enable_foley_sfx=True,
+                use_ai_thumbnail=False,
+                config=cfg,
+                db=self.db,
+            )
+
+        self.assertEqual(spy_ev_foley.call_count, 1, "Agent 3 Stage 4 MUST invoke synthesize_synced_events_foley as Priority 1")
+        mock_fallback_foley.assert_not_called()
+        jobs_map = {j["job_id"]: j["message"] for j in self.db.get_project_jobs("proj_ev_sfx")}
+        self.assertIn("frame-synced animation SFX mixed (1 scene(s))", jobs_map.get("proj_ev_sfx_bgm_mix", ""))
+        self.assertTrue(Path(out_ev.video_16x9_path).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

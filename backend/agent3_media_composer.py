@@ -67,7 +67,11 @@ from render_engine.audio_mixer import (
     mix_scene_master_audio,
     synthesize_scene_voiceover,
 )
-from render_engine.foley_sfx import extract_native_video_foley, synthesize_scene_foley_fallback
+from render_engine.foley_sfx import (
+    extract_native_video_foley,
+    synthesize_scene_foley_fallback,
+    synthesize_synced_events_foley,
+)
 from render_engine.motion_graphics import render_motion_graphic_clip
 from render_engine.subtitle_engine import (
     TimedWord,
@@ -2050,7 +2054,7 @@ def run_agent3_media_pipeline(
                     fps=int(cfg.fps),
                     skip_attached_scenes=True,
                     use_ai_director=bool(cfg.has_valid_gemini_key),
-                    generate_custom_js=False,
+                    generate_custom_js=bool(cfg.has_valid_gemini_key),
                     use_nanobanana_backdrops=False,
                     show_callout=False,
                     show_role_badges=False,
@@ -2507,6 +2511,7 @@ def run_agent3_media_pipeline(
     all_words_16x9: List[TimedWord] = []
     master_audio_paths: Dict[int, Path] = {}
     scene_artifacts: List[RenderedSceneArtifact] = []
+    synced_events_foley_cnt = 0
     native_foley_cnt = 0
     cinema_foley_cnt = 0
 
@@ -2515,27 +2520,52 @@ def run_agent3_media_pipeline(
         offset = scene_offsets[sc.scene_index]
         master_wav = audio_dir / f"scene_{sc.scene_index:03d}_master.wav"
 
-        # Resolve per-scene Foley SFX track (Priority 1: Native Omni/Veo Foley; Priority 2: Cinema Foley synth)
+        # Resolve per-scene Foley SFX track:
+        # Priority 1: Frame-exact Animation-Synced SFX from `.events.json` sidecar (Motion Canvas / Three.js)
+        # Priority 2: Native Omni/Veo Foley extracted from video audio stream
+        # Priority 3: Script-matched Cinema Foley fallback synthesizer
         active_foley: Optional[Path] = None
+        active_foley_db = -13.5
         if enable_foley_sfx:
-            native_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_native.wav"
-            if native_f.exists() and native_f.stat().st_size > 2048:
-                active_foley = native_f
-                native_foley_cnt += 1
-            else:
-                synth_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_cinema.wav"
-                created_f = synthesize_scene_foley_fallback(
-                    synth_f,
-                    sfx_cue=sc.sfx_cue,
-                    visual_prompt=sc.visual_prompt_veo_omni,
-                    duration_sec=actual_dur,
+            events_sidecar: Optional[Path] = None
+            cap_str = (sc.custom_asset_path or "").strip()
+            if cap_str:
+                cand_ev = Path(cap_str).with_suffix(".events.json")
+                if cand_ev.exists() and cand_ev.stat().st_size > 16:
+                    events_sidecar = cand_ev
+
+            if events_sidecar is not None:
+                events_wav = audio_dir / f"scene_{sc.scene_index:03d}_foley_events.wav"
+                created_ev = synthesize_synced_events_foley(
+                    events_sidecar,
+                    events_wav,
+                    target_duration_sec=actual_dur,
                     scene_index=sc.scene_index,
-                    beat_phase=sc.beat_phase,
-                    voiceover_text=sc.voiceover_text,
                 )
-                if created_f is not None:
-                    active_foley = created_f
-                    cinema_foley_cnt += 1
+                if created_ev is not None:
+                    active_foley = created_ev
+                    active_foley_db = -8.5
+                    synced_events_foley_cnt += 1
+
+            if active_foley is None:
+                native_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_native.wav"
+                if native_f.exists() and native_f.stat().st_size > 2048:
+                    active_foley = native_f
+                    native_foley_cnt += 1
+                else:
+                    synth_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_cinema.wav"
+                    created_f = synthesize_scene_foley_fallback(
+                        synth_f,
+                        sfx_cue=sc.sfx_cue,
+                        visual_prompt=sc.visual_prompt_veo_omni,
+                        duration_sec=actual_dur,
+                        scene_index=sc.scene_index,
+                        beat_phase=sc.beat_phase,
+                        voiceover_text=sc.voiceover_text,
+                    )
+                    if created_f is not None:
+                        active_foley = created_f
+                        cinema_foley_cnt += 1
 
         n_frames = scene_frame_counts[sc.scene_index]
         exact_audio_samples = int(round(n_frames * (24000.0 / float(cfg.fps))))
@@ -2548,7 +2578,7 @@ def run_agent3_media_pipeline(
             exact_samples=exact_audio_samples,
             duck_db=effective_duck_db,
             foley_wav_path=active_foley,
-            foley_db=-13.5,
+            foley_db=active_foley_db,
             add_cut_sfx=False,
         )
         master_audio_paths[sc.scene_index] = master_wav
@@ -2573,6 +2603,11 @@ def run_agent3_media_pipeline(
             )
         )
 
+    foley_msg = (
+        f"Music & frame-synced animation SFX mixed ({synced_events_foley_cnt} scene(s))"
+        if synced_events_foley_cnt > 0
+        else "Music & sound effects mixed"
+    )
     database.upsert_job(
         job_id=f"{project_id}_bgm_mix",
         project_id=project_id,
@@ -2581,7 +2616,7 @@ def run_agent3_media_pipeline(
         label=stage_defs[3][1],
         status="completed",
         progress_pct=100,
-        message="Music & sound effects mixed",
+        message=foley_msg,
     )
 
     # ------------------------------------------------------------------

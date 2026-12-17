@@ -14,6 +14,7 @@ Provides authentic Hollywood/documentary sound effects synced to on-screen actio
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import random
@@ -21,9 +22,10 @@ import struct
 import subprocess
 import wave
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import imageio_ffmpeg
+import numpy as np
 
 logger = logging.getLogger("omni_studio.foley_sfx")
 
@@ -553,4 +555,234 @@ def synthesize_scene_foley_fallback(
         wf.setsampwidth(2)
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(out_bytes)
+    return output_foley_wav
+
+
+def _synth_event_waveform(sfx_name: str, sr: int, rng: np.random.Generator) -> np.ndarray:
+    """Generates a studio-grade, musical, band-shaped animation SFX waveform (mono float64)."""
+    name = (sfx_name or "pop").strip().lower()
+
+    if name in ("switch_snap", "click", "snap"):
+        dur = 0.095
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        # Sharp mechanical snap + metallic spring click + subtle chest body
+        imp = np.exp(-t * 145.0) * (0.85 * np.sin(2.0 * np.pi * 2750.0 * t) + 0.55 * np.sin(2.0 * np.pi * 1180.0 * t))
+        body = np.exp(-t * 52.0) * np.sin(2.0 * np.pi * (210.0 - 110.0 * (t / dur)) * t)
+        crisp = rng.normal(0.0, 1.0, t.size) * np.exp(-t * 210.0)
+        return 0.65 * imp + 0.45 * body + 0.35 * crisp
+
+    if name in ("spark_burst", "spark", "zap", "sparkle"):
+        dur = 0.28
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        env = np.exp(-t * 11.5) * np.minimum(1.0, t / 0.006)
+        # High-voltage micro-crackles via high-passed differentiated noise + sparkling FM chime
+        raw_n = rng.normal(0.0, 1.0, t.size)
+        hp_n = np.diff(raw_n, prepend=raw_n[0])
+        pulses = (np.abs(np.sin(2.0 * np.pi * 42.0 * t + rng.uniform(0, 6.28))) ** 4)
+        shimmer = (
+            0.42 * np.sin(2.0 * np.pi * (2150.0 + 1850.0 * np.exp(-t * 9.0)) * t)
+            + 0.28 * np.sin(2.0 * np.pi * 3520.0 * t)
+        ) * np.exp(-t * 13.0)
+        return env * (0.48 * hp_n * (0.35 + 0.65 * pulses) + 0.52 * shimmer)
+
+    if name in ("power_bloom", "bloom", "reveal"):
+        dur = 0.72
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        env = np.sin(np.pi * np.minimum(1.0, t / 0.14) * 0.5) * np.exp(-np.maximum(0.0, t - 0.10) * 3.8)
+        # Warm Veritasium/Kurzgesagt major-9th harmonic chord bloom + soft low chest pulse
+        chord = (
+            0.34 * np.sin(2.0 * np.pi * 261.63 * t)
+            + 0.28 * np.sin(2.0 * np.pi * 392.00 * t)
+            + 0.24 * np.sin(2.0 * np.pi * 523.25 * t)
+            + 0.18 * np.sin(2.0 * np.pi * 659.25 * t)
+            + 0.12 * np.sin(2.0 * np.pi * 987.77 * t)
+        )
+        sub = 0.35 * np.sin(2.0 * np.pi * (82.0 - 20.0 * (t / dur)) * t) * np.exp(-t * 6.5)
+        return 0.75 * env * chord + sub
+
+    if name in ("whoosh", "swish", "swoosh", "wipe", "cut_whoosh"):
+        dur = 0.26
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        u = t / dur
+        env = np.sin(np.pi * u) ** 1.65
+        # Smooth bandpass-colored air sweep (moving formant carrier modulated by gentle smoothed noise)
+        noise = rng.normal(0.0, 1.0, t.size)
+        kernel = np.hanning(15)
+        kernel /= kernel.sum()
+        smooth_n = np.convolve(noise, kernel, mode="same")
+        sweep_freq = 320.0 + 1350.0 * (np.sin(np.pi * u) ** 1.3)
+        phase = 2.0 * np.pi * np.cumsum(sweep_freq) / sr
+        air = 0.65 * smooth_n + 0.35 * smooth_n * np.sin(phase)
+        return 0.92 * env * air
+
+    if name in ("whoosh_long", "riser", "riser_hit"):
+        dur = 0.58
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        u = t / dur
+        env = (u ** 1.45) * np.exp(-np.maximum(0.0, u - 0.84) * 18.0)
+        noise = rng.normal(0.0, 1.0, t.size)
+        kernel = np.hanning(11)
+        kernel /= kernel.sum()
+        smooth_n = np.convolve(noise, kernel, mode="same")
+        freq = 120.0 + 980.0 * (u ** 2.0)
+        phase = 2.0 * np.pi * np.cumsum(freq) / sr
+        sub_rise = 0.45 * np.sin(2.0 * np.pi * np.cumsum(68.0 + 170.0 * u) / sr)
+        return env * (0.58 * smooth_n * (0.5 + 0.5 * np.sin(phase)) + sub_rise)
+
+    if name in ("stamp_slam", "stamp", "impact", "night_hit"):
+        dur = 0.36
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        # Punchy sub-bass drop (128Hz -> 38Hz) + crisp slap transient
+        f_inst = 38.0 + 90.0 * np.exp(-t * 16.0)
+        phase = 2.0 * np.pi * np.cumsum(f_inst) / sr
+        sub = 0.85 * np.sin(phase) * np.exp(-t * 8.5)
+        slap = 0.48 * rng.normal(0.0, 1.0, t.size) * np.exp(-t * 55.0)
+        wood = 0.32 * np.sin(2.0 * np.pi * 410.0 * t) * np.exp(-t * 34.0)
+        return np.tanh(1.15 * (sub + slap + wood))
+
+    if name == "clap":
+        dur = 0.19
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        n1 = rng.normal(0.0, 1.0, t.size)
+        hp = np.diff(n1, prepend=n1[0])
+        env = np.exp(-t * 34.0) + 0.55 * np.exp(-np.maximum(0.0, t - 0.014) * 44.0) * (t >= 0.014)
+        return 0.65 * hp * env
+
+    if name in ("tick", "counter_tick"):
+        dur = 0.052
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        env = np.exp(-t * 115.0) * np.minimum(1.0, t / 0.002)
+        return env * (0.62 * np.sin(2.0 * np.pi * 1480.0 * t) + 0.38 * np.sin(2.0 * np.pi * 3120.0 * t))
+
+    if name in ("chime", "ding", "day_chime", "aha"):
+        dur = 0.54
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        att = np.minimum(1.0, t / 0.006)
+        bell = (
+            0.52 * np.sin(2.0 * np.pi * 880.0 * t) * np.exp(-t * 5.8)
+            + 0.32 * np.sin(2.0 * np.pi * 1318.51 * t) * np.exp(-t * 7.2)
+            + 0.22 * np.sin(2.0 * np.pi * 1760.0 * t) * np.exp(-t * 9.5)
+        )
+        return 0.82 * att * bell
+
+    if name in ("hum_swell", "field_hum"):
+        dur = 0.86
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        u = t / dur
+        env = np.sin(np.pi * u) ** 1.35
+        hum = (
+            0.46 * np.sin(2.0 * np.pi * 120.0 * t)
+            + 0.28 * np.sin(2.0 * np.pi * 240.0 * t + 0.4 * np.sin(2.0 * np.pi * 3.5 * t))
+            + 0.16 * np.sin(2.0 * np.pi * 360.0 * t)
+        )
+        return 0.68 * env * hum
+
+    # Default: crisp Kurzgesagt/Apple-style UI `pop` / `bubble` / `card_pop`
+    dur = 0.105
+    t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+    u = t / dur
+    freq = 215.0 + 445.0 * (1.0 - np.exp(-u * 6.5))
+    phase = 2.0 * np.pi * np.cumsum(freq) / sr
+    env = np.minimum(1.0, t / 0.004) * np.exp(-t * 36.0)
+    return 0.85 * env * np.sin(phase)
+
+
+def synthesize_synced_events_foley(
+    events_json_path: Path,
+    output_foley_wav: Path,
+    *,
+    target_duration_sec: float,
+    scene_index: int = 1,
+) -> Optional[Path]:
+    """
+    Synthesizes sample-accurate (±1ms) animation-synced SFX directly from a Three.js /
+    Motion Canvas `.events.json` sidecar emitted during rendering.
+
+    Mirrors `normalize_scene_video`'s exact time-warp scaling (`setpts` stretch when the
+    source clip is shorter than `target_duration_sec`, 1.0x when equal/longer) so every
+    switch snap, spark burst, stamp slam, card pop, whoosh, chime & power bloom lands
+    locked to its exact animation frame!
+    """
+    events_p = Path(events_json_path)
+    if not events_p.exists() or events_p.stat().st_size < 16:
+        return None
+    try:
+        payload: Dict[str, Any] = json.loads(events_p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.debug("Could not parse SFX events manifest %s: %s", events_p, exc)
+        return None
+
+    raw_events = payload.get("sfx_events")
+    if not isinstance(raw_events, list) or not raw_events:
+        return None
+
+    dur = max(1.0, float(target_duration_sec))
+    src_dur = float(payload.get("duration_sec") or dur)
+
+    # Mirror normalize_scene_video exact timing so audio stays frame-locked even after clip stretch!
+    if src_dur > 0.4 and src_dur < dur - 0.08:
+        raw_stretch = dur / src_dur
+        time_scale = raw_stretch if raw_stretch <= 2.15 else max(1.0, min(2.0, dur / (2.0 * src_dur)))
+    else:
+        time_scale = 1.0
+
+    n_samples = int(round(dur * SAMPLE_RATE))
+    buf = np.zeros(n_samples, dtype=np.float64)
+    rng = np.random.default_rng(7919 + int(scene_index) * 131)
+
+    placed = 0
+    for ev in raw_events:
+        if not isinstance(ev, dict):
+            continue
+        try:
+            t_src = float(ev.get("t", -1.0))
+        except (TypeError, ValueError):
+            continue
+        if t_src < -0.02:
+            continue
+        t_out = max(0.0, t_src * time_scale)
+        if t_out >= dur - 0.02:
+            continue
+        sfx_name = str(ev.get("sfx") or "pop").strip().lower()
+        try:
+            gain = max(0.10, min(1.35, float(ev.get("gain", 0.80))))
+        except (TypeError, ValueError):
+            gain = 0.80
+
+        wave_arr = _synth_event_waveform(sfx_name, SAMPLE_RATE, rng)
+        start_idx = int(round(t_out * SAMPLE_RATE))
+        end_idx = min(n_samples, start_idx + wave_arr.size)
+        if end_idx <= start_idx:
+            continue
+        buf[start_idx:end_idx] += gain * wave_arr[: end_idx - start_idx]
+        placed += 1
+
+    if placed == 0:
+        return None
+
+    peak = float(np.max(np.abs(buf)))
+    if peak < 1e-4:
+        return None
+
+    # Soft-clip gently for punchy transient headroom (~ -3.5 dBFS peak, zero harsh clipping)
+    buf = np.tanh(buf / max(peak, 0.72) * 1.15)
+    norm_peak = float(np.max(np.abs(buf)))
+    if norm_peak > 1e-6:
+        buf *= 0.67 / norm_peak
+
+    # Crisp 20ms safety edge fades (never trims early cues beyond 20ms)
+    fade_n = min(n_samples // 6, int(0.020 * SAMPLE_RATE))
+    if fade_n > 1:
+        ramp = np.linspace(0.0, 1.0, fade_n)
+        buf[:fade_n] *= ramp
+        buf[-fade_n:] *= ramp[::-1]
+
+    pcm = np.clip(np.round(buf * 32767.0), -32767, 32767).astype("<i2")
+    output_foley_wav = Path(output_foley_wav)
+    output_foley_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output_foley_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SAMPLE_RATE)
+        wf.writeframes(pcm.tobytes())
     return output_foley_wav

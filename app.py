@@ -5444,10 +5444,10 @@ elif step == 3:
                     """
                     <div class="omni-cost-card">
                         <div>
-                            <div class="omni-cost-main">🧊 Three.js 3D Tutorial Engine — Default Engine for Tutorial Videos</div>
-                            <div class="omni-cost-sub">Renders crisp WebGL 3D diagrams, step-by-step architecture pipelines, math graphs &amp; science optics — <b>strictly NO Roblox or teacher explainer characters</b>, and uses <b>0 Flow/Veo Video Credits</b>!</div>
+                            <div class="omni-cost-main">✨ 2D/3D Code Motion Graphics Studio — Default Engine for Tutorials &amp; Explainers</div>
+                            <div class="omni-cost-sub">Renders smooth, auto-verified <b>Veritasium / 3Blue1Brown / ByteByteGo-style animated motion graphics</b> (circuits, fields, myth-vs-truth slams, zoom cutaways, finance curves &amp; data races) with <b>±1ms animation-synced SFX</b>, <b>strictly NO Roblox characters</b>, and <b>0 Flow/Veo Video Credits</b>!</div>
                         </div>
-                        <span class="omni-cost-save">TUTORIAL 3D · $0</span>
+                        <span class="omni-cost-save">MOTION STUDIO · $0</span>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -5457,8 +5457,8 @@ elif step == 3:
                     """
                     <div class="omni-cost-card">
                         <div>
-                            <div class="omni-cost-main">🧊 Three.js 3D Code Video Engine — Roblox History &amp; ToppersLab 3D Science</div>
-                            <div class="omni-cost-sub">Generates true WebGL 3D scenes with <b>script-matched time-of-day lighting</b>, <b>faction-badged uniforms</b> (US Flag / Communist Star / Press), <b>animated Huey/flags/vehicles</b>, and <b>Nano Banana realistic scenic backdrops</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
+                            <div class="omni-cost-main">🧊 2D/3D Code Motion &amp; Three.js Studio — Explainers, Finance, Science &amp; Roblox 3D</div>
+                            <div class="omni-cost-sub">Generates <b>auto-verified 2D/3D Motion Graphics</b> (for Science, Finance, Tech &amp; Tutorials) or <b>multi-shot WebGL Roblox 3D scenes</b> (for History &amp; Viral Stories) with <b>±1ms animation-synced sound effects</b> — uses <b>0 Flow/Veo Video Credits</b>!</div>
                         </div>
                         <span class="omni-cost-save">$0 VIDEO CREDITS</span>
                     </div>
@@ -5469,7 +5469,7 @@ elif step == 3:
             rt_3js = probe_threejs_runtime()
             if rt_3js.get("ready"):
                 st.success(
-                    "🟢 Local Three.js WebGL Engine Ready (Node + Three.js + Headless Chrome H.264) · **0 Flow/Cloud Video Credits**"
+                    "🟢 Local 2D/3D Code Motion & Three.js Engine Ready (Auto-Verified Motion + Frame-Synced SFX + H.264) · **0 Flow/Cloud Video Credits**"
                 )
             else:
                 st.warning(
@@ -5543,14 +5543,15 @@ elif step == 3:
                     )
 
                 tj_o1, tj_o2, tj_o_t1, tj_o_t2 = st.columns(4)
+                is_motion_style_s3 = sel_style_3js in ("topperslab_edu_3d", "motion_canvas_2d")
                 with tj_o1:
                     tj_nb_bg = st.checkbox(
                         "🍌 Nano Banana Scenic Backdrops",
-                        value=not is_tutorial_s3,
+                        value=not (is_tutorial_s3 or is_motion_style_s3),
                         help=(
                             "Generates realistic environment panorama backdrops behind the 3D stage. "
-                            "OFF by default for clean pure-3D tutorial diagrams."
-                            if is_tutorial_s3
+                            "OFF by default for 2D/3D Code Motion Studio & pure-3D tutorial diagrams."
+                            if (is_tutorial_s3 or is_motion_style_s3)
                             else "Generates realistic environment panorama backdrops behind the 3D stage "
                             "(e.g. Saigon skyline, US Embassy rooftop, daylight jungle, living-room window) "
                             "matching the script's time of day."
@@ -5624,9 +5625,15 @@ elif step == 3:
                     )
                 with tj_a2:
                     tj_custom_js = st.checkbox(
-                        "✨ AI Custom `.js` per Scene (Experimental)",
-                        value=False,
+                        "✨ AI Custom Motion Code per Scene (Auto-Verified)" if is_motion_style_s3 else "✨ AI Custom `.js` per Scene (Experimental)",
+                        value=bool(cfg.has_valid_gemini_key and is_motion_style_s3),
                         disabled=not bool(cfg.has_valid_gemini_key),
+                        help=(
+                            "Generates bespoke animated 2D/3D Canvas motion graphics code per scene with automatic "
+                            "pixel-motion verification & ±1ms frame-synced SFX (falls back to built-in motion templates if static)."
+                            if is_motion_style_s3
+                            else "Optional Gemini-generated custom Three.js scene script per clip."
+                        ),
                         key=f"s3_3js_customjs_{pid}",
                     )
                 with tj_a3:
