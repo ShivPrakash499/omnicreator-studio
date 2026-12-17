@@ -153,6 +153,7 @@ from backend.agent4_youtube_publisher import (
 from backend.multilang_dubbing import (
     DUB_LANGUAGE_PRESETS,
     GLOBAL_DUB_LANGUAGES,
+    generate_localized_thumbnails_for_dub_pack,
     generate_multilang_dub_pack,
     infer_default_channel_language,
     infer_primary_dub_code,
@@ -7479,6 +7480,7 @@ elif step == 4:
                             "agent3": a3,
                             "target_lang_codes": list(chosen_dub_langs),
                             "remux_regional_mp4": bool(dub_remux_mp4_s4),
+                            "generate_thumbnails": True,
                             "skip_existing": bool(dub_skip_existing_s4),
                             "bgm_duck_db": float(cfg.bgm_duck_db),
                             "enable_foley_sfx": True,
@@ -7549,14 +7551,14 @@ elif step == 4:
                     else ch_studio_lang_url
                 )
 
-                # Row 1: 1-Click ZIP download + YouTube Studio MLA Direct Link for selected channel/video
-                act_d1, act_d2 = st.columns(2)
+                # Row 1: 1-Click ZIP download + Generate Localized Thumbnails + YouTube Studio MLA Direct Link
+                act_d1, act_d2, act_d3 = st.columns([1.2, 1.0, 1.1])
                 with act_d1:
                     zip_raw_s4 = str(dub_manifest_s4.get("zip_path") or "").strip()
                     zip_p_s4 = Path(zip_raw_s4) if zip_raw_s4 else None
                     if zip_p_s4 is not None and zip_p_s4.is_file() and zip_p_s4.stat().st_size > 256:
                         st.download_button(
-                            f"⬇️ Download Complete Dub Pack ZIP ({len(ready_dubs_map)} langs · .m4a + .srt)",
+                            f"⬇️ Download Pack ZIP ({len(ready_dubs_map)} langs · .m4a + .srt + Thumbs)",
                             data=zip_p_s4.read_bytes(),
                             file_name=f"OMNI_DUB_PACK_{sanitize_slug(a1.topic, 28)}.zip",
                             mime="application/zip",
@@ -7566,8 +7568,26 @@ elif step == 4:
                     else:
                         st.caption("📦 Complete Dub Pack ZIP will appear once all selected languages finish.")
                 with act_d2:
+                    if st.button(
+                        f"🖼️ Generate / Refresh {len(ready_dubs_map)} Localized Thumbnails ($0)",
+                        use_container_width=True,
+                        disabled=is_dubbing_s4,
+                        key=f"s4_btn_gen_dub_thumbs_{pid}",
+                    ):
+                        with st.spinner(f"Rendering {len(ready_dubs_map)} crisp 1280×720 localized thumbnails..."):
+                            generate_localized_thumbnails_for_dub_pack(
+                                a1,
+                                a3,
+                                dub_manifest_s4,
+                                list(ready_dubs_map.keys()),
+                                force_regenerate=True,
+                                config=cfg,
+                            )
+                        st.toast("Localized thumbnails rendered & added to ZIP pack!", icon="🖼️")
+                        st.rerun()
+                with act_d3:
                     st.link_button(
-                        f"🎧 Upload .m4a Dubs in YouTube Studio ({target_ch_display})",
+                        f"🎧 Upload Dubs & Thumbs in Studio ({target_ch_display})",
                         url=studio_mla_url,
                         use_container_width=True,
                     )
@@ -7598,35 +7618,65 @@ elif step == 4:
                         else:
                             st.warning(f"⚠️ {push_res.get('message', 'Localization push could not complete.')}")
 
+                ready_thumb_items = [
+                    (lc, entry, Path(str(entry.get("thumbnail_path") or "").strip()))
+                    for lc, entry in ready_dubs_map.items()
+                    if str(entry.get("thumbnail_path") or "").strip()
+                    and Path(str(entry.get("thumbnail_path") or "").strip()).is_file()
+                ]
+                if ready_thumb_items:
+                    with st.expander(f"🖼️ Localized YouTube Thumbnails Gallery ({len(ready_thumb_items)} ready — upload in Studio's Thumbnail column)", expanded=False):
+                        t_cols = st.columns(3)
+                        for ti, (tlc, tentry, tp) in enumerate(ready_thumb_items):
+                            with t_cols[ti % 3]:
+                                st.image(str(tp), caption=f"{tentry.get('label', tlc)} · {tentry.get('thumbnail_headline', '')}", use_container_width=True)
+                                st.download_button(
+                                    f"⬇️ {tlc}_thumb.jpg",
+                                    data=tp.read_bytes(),
+                                    file_name=tp.name,
+                                    mime="image/jpeg",
+                                    use_container_width=True,
+                                    key=f"s4_dl_gal_thumb_{pid}_{tlc}",
+                                )
+
                 with st.expander(f"🎧 Preview & Download Individual Language Dubs ({len(ready_dubs_map)})", expanded=False):
                     for lcode, entry in ready_dubs_map.items():
+                        tr_badge = "⚠️ Fallback English" if entry.get("translated_by") == "source_passthrough_offline" else "✅ Translated"
                         st.markdown(
-                            f"**{entry.get('label', lcode)}** (`{entry.get('youtube_code', lcode)}` · {entry.get('duration_sec', 0)}s · `{entry.get('voice_engine', 'edge_tts')}`)"
+                            f"**{entry.get('label', lcode)}** (`{entry.get('youtube_code', lcode)}` · {entry.get('duration_sec', 0)}s · {tr_badge} · `{entry.get('voice_engine', 'edge_tts')}`)"
                         )
                         st.caption(f"**Title:** {entry.get('title', '')}")
                         m4a_raw = str(entry.get("m4a_path") or "").strip()
                         srt_raw = str(entry.get("srt_path") or "").strip()
+                        th_raw = str(entry.get("thumbnail_path") or "").strip()
                         rmp4_raw = str(entry.get("remux_mp4_path") or "").strip()
                         m4a_p = Path(m4a_raw) if m4a_raw else None
                         srt_p = Path(srt_raw) if srt_raw else None
+                        th_p = Path(th_raw) if th_raw else None
                         rmp4_p = Path(rmp4_raw) if rmp4_raw else None
                         has_m4a = bool(m4a_p is not None and m4a_p.is_file())
                         has_srt = bool(srt_p is not None and srt_p.is_file())
+                        has_th = bool(th_p is not None and th_p.is_file())
                         has_rmp4 = bool(rmp4_p is not None and rmp4_p.is_file())
+                        if has_th and th_p is not None:
+                            st.image(str(th_p), width=320)
                         if has_m4a and m4a_p is not None:
                             st.audio(m4a_p.read_bytes(), format="audio/mp4")
-                        dl_cols = st.columns(3 if has_rmp4 else 2)
-                        with dl_cols[0]:
+                        n_dl = 2 + (1 if has_th else 0) + (1 if has_rmp4 else 0)
+                        dl_cols = st.columns(n_dl)
+                        c_idx = 0
+                        with dl_cols[c_idx]:
                             if has_m4a and m4a_p is not None:
                                 st.download_button(
-                                    f"⬇️ {lcode}.m4a (YouTube MLA Audio)",
+                                    f"⬇️ {lcode}.m4a (Audio)",
                                     data=m4a_p.read_bytes(),
                                     file_name=m4a_p.name,
                                     mime="audio/mp4",
                                     use_container_width=True,
                                     key=f"s4_dl_m4a_{pid}_{lcode}",
                                 )
-                        with dl_cols[1]:
+                        c_idx += 1
+                        with dl_cols[c_idx]:
                             if has_srt and srt_p is not None:
                                 st.download_button(
                                     f"⬇️ {lcode}.srt (Captions)",
@@ -7636,10 +7686,22 @@ elif step == 4:
                                     use_container_width=True,
                                     key=f"s4_dl_srt_{pid}_{lcode}",
                                 )
-                        if has_rmp4 and rmp4_p is not None and len(dl_cols) >= 3:
-                            with dl_cols[2]:
+                        if has_th and th_p is not None:
+                            c_idx += 1
+                            with dl_cols[c_idx]:
                                 st.download_button(
-                                    f"⬇️ {lcode}.mp4 (Regional Video)",
+                                    f"⬇️ {lcode}_thumb.jpg",
+                                    data=th_p.read_bytes(),
+                                    file_name=th_p.name,
+                                    mime="image/jpeg",
+                                    use_container_width=True,
+                                    key=f"s4_dl_th_{pid}_{lcode}",
+                                )
+                        if has_rmp4 and rmp4_p is not None:
+                            c_idx += 1
+                            with dl_cols[c_idx]:
+                                st.download_button(
+                                    f"⬇️ {lcode}.mp4 (Video)",
                                     data=rmp4_p.read_bytes(),
                                     file_name=rmp4_p.name,
                                     mime="video/mp4",

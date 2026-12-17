@@ -31,9 +31,11 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import struct
 import subprocess
+import tempfile
 import threading
 import wave
 import zipfile
@@ -50,6 +52,7 @@ from backend.config import (
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_genai_client,
+    get_niche_profile,
     resolve_current_model,
 )
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output
@@ -307,6 +310,9 @@ def translate_project_for_dub_language(
         for sc in agent2.scenes
     ]
 
+    base_thumb_hl = (getattr(agent1, "thumbnail_headline", "") or base_title[:24]).strip()
+    base_thumb_badge = (getattr(agent1, "thumbnail_badge", "") or get_niche_profile(agent1.niche).get("badge_prefix", "EXPLAINED")).strip()
+
     fallback_res: Dict[str, Any] = {
         "lang_code": target_lang_code,
         "youtube_code": lang_info["youtube_code"],
@@ -315,6 +321,8 @@ def translate_project_for_dub_language(
         "title": base_title[:98],
         "description": base_desc[:4800],
         "short_hook": (agent1.short_hook_script or "").strip(),
+        "thumbnail_headline": base_thumb_hl[:28],
+        "thumbnail_badge": base_thumb_badge[:20],
         "scenes": {item["scene_index"]: item["text"] for item in scene_payload},
         "translated_by": "source_passthrough_offline",
     }
@@ -324,35 +332,53 @@ def translate_project_for_dub_language(
 
     prompt = (
         f"You are an elite YouTube Global Localization & Dubbing Script Director (MrBeast / Veritasium localization caliber).\n"
-        f"Translate the YouTube video metadata and scene-by-scene narration into **{lang_info['prompt_name']}** (`{target_lang_code}`).\n\n"
+        f"Translate the YouTube video metadata, viral thumbnail headline/badge, and scene-by-scene narration into **{lang_info['prompt_name']}** (`{target_lang_code}`).\n\n"
         f"CRITICAL DUBBING RULES:\n"
         f"1. Adapt naturally into authentic, high-retention spoken {lang_info['prompt_name']} — NOT robotic literal translation.\n"
         f"2. STRICT DURATION SYNC: Each scene in `scenes` has a `target_sec` duration. Keep each translated scene's spoken length "
         f"within ±8% of `target_sec` so the dubbed voice matches the exact visual scene cuts!\n"
         f"3. Preserve EVERY timestamp (`00:00`, `01:20`, etc.), brand/proper nouns, and `#Shorts` tag in `title` and `description`.\n"
         f"4. Keep `title` punchy, high-CTR, and strictly <= 95 characters.\n"
-        f"5. Return STRICT JSON ONLY (no markdown fences) with exact keys:\n"
-        f'   {{"title": "...", "description": "...", "short_hook": "...", "scenes": [{{"scene_index": 1, "text": "..."}}]}}\n\n'
+        f"5. Write `thumbnail_headline` as an ultra-punchy 2–4 word viral YouTube poster hook (<= 24 chars) and `thumbnail_badge` as 1–2 crisp words (<= 16 chars) strictly in {lang_info['prompt_name']}.\n"
+        f"6. Return STRICT VALID JSON ONLY (no markdown fences, escape any quotes properly) with exact keys:\n"
+        f'   {{"title": "...", "description": "...", "short_hook": "...", "thumbnail_headline": "...", "thumbnail_badge": "...", "scenes": [{{"scene_index": 1, "text": "..."}}]}}\n\n'
         f"SOURCE PAYLOAD:\n"
-        f"{json.dumps({'title': base_title, 'description': base_desc[:3200], 'short_hook': (agent1.short_hook_script or '')[:400], 'scenes': scene_payload}, ensure_ascii=False)}"
+        f"{json.dumps({'title': base_title, 'description': base_desc[:3200], 'short_hook': (agent1.short_hook_script or '')[:400], 'thumbnail_headline': base_thumb_hl, 'thumbnail_badge': base_thumb_badge, 'scenes': scene_payload}, ensure_ascii=False)}"
     )
 
-    try:
-        client = get_genai_client(cfg.gemini_api_key, location="global")
-        inter = call_interaction_with_fallback(
-            client,
-            models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
-            max_retries=1,
-            input=prompt,
-        )
-        raw_txt = (getattr(inter, "output_text", None) or "").strip()
-        m_json = re.search(r"\{[\s\S]*\}", raw_txt)
-        if m_json:
-            parsed = json.loads(m_json.group(0))
+    def _parse_loose_json(txt: str) -> Optional[Dict[str, Any]]:
+        clean = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", (txt or "").strip()).strip()
+        m_json = re.search(r"\{[\s\S]*\}", clean)
+        if not m_json:
+            return None
+        cand = m_json.group(0)
+        for attempt_txt in (cand, re.sub(r",\s*([}\]])", r"\1", cand)):
+            try:
+                obj = json.loads(attempt_txt)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                continue
+        return None
+
+    model_candidates = [resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"), "gemini-2.5-flash"]
+    for attempt_idx in range(2):
+        try:
+            client = get_genai_client(cfg.gemini_api_key, location="global")
+            inter = call_interaction_with_fallback(
+                client,
+                models=model_candidates if attempt_idx == 0 else list(reversed(model_candidates)),
+                max_retries=2,
+                input=prompt,
+            )
+            raw_txt = (getattr(inter, "output_text", None) or "").strip()
+            parsed = _parse_loose_json(raw_txt)
             if isinstance(parsed, dict):
                 tr_title = str(parsed.get("title") or "").strip()[:98]
                 tr_desc = str(parsed.get("description") or "").strip()[:4800]
                 tr_hook = str(parsed.get("short_hook") or "").strip()
+                tr_th_hl = str(parsed.get("thumbnail_headline") or "").strip()[:28]
+                tr_th_bd = str(parsed.get("thumbnail_badge") or "").strip()[:20]
                 tr_scenes_map: Dict[int, str] = {}
                 raw_sc = parsed.get("scenes")
                 if isinstance(raw_sc, list):
@@ -370,23 +396,26 @@ def translate_project_for_dub_language(
                             except ValueError:
                                 pass
 
-                merged_scenes = {
-                    item["scene_index"]: tr_scenes_map.get(item["scene_index"], item["text"])
-                    for item in scene_payload
-                }
-                return {
-                    "lang_code": target_lang_code,
-                    "youtube_code": lang_info["youtube_code"],
-                    "label": lang_info["label"],
-                    "native_name": lang_info["native_name"],
-                    "title": tr_title or fallback_res["title"],
-                    "description": tr_desc or fallback_res["description"],
-                    "short_hook": tr_hook or fallback_res["short_hook"],
-                    "scenes": merged_scenes,
-                    "translated_by": "gemini",
-                }
-    except Exception as exc:
-        logger.warning("Gemini translation for %s fell back to source text: %s", target_lang_code, exc)
+                if tr_scenes_map or (tr_title and tr_title.lower() != base_title.lower()):
+                    merged_scenes = {
+                        item["scene_index"]: tr_scenes_map.get(item["scene_index"], item["text"])
+                        for item in scene_payload
+                    }
+                    return {
+                        "lang_code": target_lang_code,
+                        "youtube_code": lang_info["youtube_code"],
+                        "label": lang_info["label"],
+                        "native_name": lang_info["native_name"],
+                        "title": tr_title or fallback_res["title"],
+                        "description": tr_desc or fallback_res["description"],
+                        "short_hook": tr_hook or fallback_res["short_hook"],
+                        "thumbnail_headline": tr_th_hl or fallback_res["thumbnail_headline"],
+                        "thumbnail_badge": tr_th_bd or fallback_res["thumbnail_badge"],
+                        "scenes": merged_scenes,
+                        "translated_by": "gemini",
+                    }
+        except Exception as exc:
+            logger.warning("Gemini translation attempt %d for %s failed: %s", attempt_idx + 1, target_lang_code, exc)
 
     return fallback_res
 
@@ -887,18 +916,294 @@ def remux_dub_onto_video(master_video_mp4: Path, dub_audio_m4a: Path, output_mp4
     return output_mp4
 
 
+def translate_thumbnail_copy_batch(
+    agent1: Agent1Output,
+    target_lang_codes: Sequence[str],
+    *,
+    config: Optional[OmniStudioConfig] = None,
+) -> Dict[str, Dict[str, str]]:
+    """
+    Translates punchy 2-4 word YouTube thumbnail headline + short corner badge + compact subline
+    for ALL requested languages in ONE single fast Gemini call (~2s).
+    """
+    cfg = config or OmniStudioConfig()
+    valid = [c for c in target_lang_codes if c in GLOBAL_DUB_LANGUAGES]
+    if not valid:
+        return {}
+
+    prof = get_niche_profile(agent1.niche)
+    src_hl = (getattr(agent1, "thumbnail_headline", "") or agent1.selected_title or agent1.topic or "EXPLAINED").strip()[:34]
+    src_badge = (getattr(agent1, "thumbnail_badge", "") or prof.get("badge_prefix", "EXPLAINED")).strip()[:24]
+    src_sub = (agent1.selected_title or agent1.topic or "").strip()[:46]
+
+    out: Dict[str, Dict[str, str]] = {
+        c: {"headline": src_hl, "badge": src_badge, "subline": src_sub}
+        for c in valid
+    }
+    if not getattr(cfg, "has_valid_gemini_key", False):
+        return out
+
+    lang_specs = [
+        {"code": c, "language": GLOBAL_DUB_LANGUAGES[c]["prompt_name"]}
+        for c in valid
+    ]
+    prompt = (
+        f"You are MrBeast's Global YouTube Thumbnail Localization Director.\n"
+        f"Translate this YouTube thumbnail's punchy poster text into EVERY listed language in native script.\n"
+        f"SOURCE:\n"
+        f"- Topic: {agent1.topic}\n"
+        f"- Headline (make it 2-4 HUGE punchy high-CTR words, strictly <= 24 chars): {src_hl}\n"
+        f"- Corner Badge (1-2 crisp words, strictly <= 18 chars): {src_badge}\n"
+        f"- Bottom Subline (concise 4-7 words, strictly <= 44 chars): {src_sub}\n\n"
+        f"TARGET LANGUAGES:\n{json.dumps(lang_specs, ensure_ascii=False)}\n\n"
+        f"Return STRICT JSON ONLY mapping each language `code` to "
+        f'`{{"headline": "...", "badge": "...", "subline": "..."}}` (no markdown fences).'
+    )
+
+    try:
+        client = get_genai_client(cfg.gemini_api_key, location="global")
+        inter = call_interaction_with_fallback(
+            client,
+            models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"), "gemini-2.5-flash"],
+            max_retries=2,
+            input=prompt,
+        )
+        raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", (getattr(inter, "output_text", None) or "").strip()).strip()
+        m_j = re.search(r"\{[\s\S]*\}", raw)
+        if m_j:
+            parsed = json.loads(re.sub(r",\s*([}\]])", r"\1", m_j.group(0)))
+            if isinstance(parsed, dict):
+                for c in valid:
+                    item = parsed.get(c)
+                    if isinstance(item, dict):
+                        hl = str(item.get("headline") or "").strip()[:30]
+                        bd = str(item.get("badge") or "").strip()[:22]
+                        sb = str(item.get("subline") or "").strip()[:48]
+                        if hl:
+                            out[c]["headline"] = hl
+                        if bd:
+                            out[c]["badge"] = bd
+                        if sb:
+                            out[c]["subline"] = sb
+    except Exception as exc:
+        logger.warning("Batch thumbnail copy translation fell back to per-language title: %s", exc)
+    return out
+
+
+def generate_localized_thumbnails_for_dub_pack(
+    agent1: Agent1Output,
+    agent3: Agent3Output,
+    manifest: Dict[str, Any],
+    target_lang_codes: Optional[Sequence[str]] = None,
+    *,
+    custom_base_image_path: Optional[Path] = None,
+    force_regenerate: bool = False,
+    config: Optional[OmniStudioConfig] = None,
+) -> Dict[str, Any]:
+    """
+    Renders crisp 1280x720 localized YouTube thumbnails (`dubs/{lcode}/thumb_{lcode}.jpg`, <500KB)
+    across ALL Latin & Indic scripts in ONE headless Chrome batch launch (~2s total for 12 languages,
+    $0 AI image credits!), updates `dub_manifest.json`, and refreshes `OMNI_GLOBAL_DUB_PACK.zip`!
+    """
+    from backend.threejs_video_engine import THREEJS_STUDIO_DIR, probe_threejs_runtime
+
+    cfg = config or OmniStudioConfig()
+    proj_dir = Path(agent3.project_dir)
+    dub_root = proj_dir / "dubs"
+    dub_root.mkdir(parents=True, exist_ok=True)
+    renders_dir = proj_dir / "renders"
+
+    langs_map = manifest.setdefault("languages", {})
+    codes = [
+        c for c in (target_lang_codes or list(langs_map.keys()))
+        if c in GLOBAL_DUB_LANGUAGES and c in langs_map
+    ]
+    if not codes:
+        return manifest
+
+    # Resolve best hero base image (Priority 1: custom clean upload; 2: _clean_base.png; 3: thumbnail_16x9.png with feathered left mask; 4: _thumb_backdrop.png)
+    base_img_path: Optional[Path] = None
+    mask_legacy_text = False
+    if custom_base_image_path is not None and Path(custom_base_image_path).is_file():
+        base_img_path = Path(custom_base_image_path)
+        mask_legacy_text = False
+    else:
+        t16_raw = str(agent3.thumbnail_16x9_path or "").strip()
+        t16_p = Path(t16_raw) if t16_raw else (renders_dir / "thumbnail_16x9.png")
+        clean_base_p = t16_p.with_name(f"{t16_p.stem}_clean_base.png")
+        if clean_base_p.is_file() and clean_base_p.stat().st_size > 2048:
+            base_img_path = clean_base_p
+            mask_legacy_text = False
+        elif t16_p.is_file() and t16_p.stat().st_size > 2048:
+            base_img_path = t16_p
+            mask_legacy_text = True
+        elif (renders_dir / "_thumb_backdrop.png").is_file():
+            base_img_path = renders_dir / "_thumb_backdrop.png"
+            mask_legacy_text = False
+
+    # Identify which languages need thumbnail generation & localized copy
+    need_render: List[str] = []
+    need_copy: List[str] = []
+    for c in codes:
+        entry = langs_map[c]
+        ex_th_s = str(entry.get("thumbnail_path") or "").strip()
+        ex_th_p = Path(ex_th_s) if ex_th_s else None
+        if not force_regenerate and ex_th_p is not None and ex_th_p.is_file() and ex_th_p.stat().st_size > 4096:
+            continue
+        need_render.append(c)
+        cur_hl = str(entry.get("thumbnail_headline") or "").strip()
+        # If missing or looks untranslated English on a non-English target, batch-translate!
+        if (
+            not cur_hl
+            or (
+                c != "en-US"
+                and cur_hl.lower() == (getattr(agent1, "thumbnail_headline", "") or "").strip().lower()
+            )
+        ):
+            need_copy.append(c)
+
+    if not need_render:
+        return manifest
+
+    batch_copy: Dict[str, Dict[str, str]] = {}
+    if need_copy:
+        batch_copy = translate_thumbnail_copy_batch(agent1, need_copy, config=cfg)
+
+    prof = get_niche_profile(agent1.niche)
+    accent_hex = str(prof.get("accent_hex") or "#00E5FF")
+    render_script = THREEJS_STUDIO_DIR / "render_thumbnails.mjs"
+    rt = probe_threejs_runtime()
+
+    def _clean_subline(raw_txt: str, max_len: int = 44) -> str:
+        s = re.sub(r"\s+", " ", (raw_txt or "").strip())
+        if len(s) <= max_len:
+            return s
+        # If there's a parenthetical / colon clause that fits cleanly before it, prefer the crisp main clause!
+        main_clause = re.split(r"\s*[\(\[:|—–-]\s*", s, maxsplit=1)[0].strip()
+        if 10 <= len(main_clause) <= max_len:
+            return main_clause
+        cut = s[:max_len].rsplit(" ", 1)[0].strip()
+        if "(" in cut and ")" not in cut:
+            cut = cut.split("(", 1)[0].strip()
+        return cut.rstrip(" ,;:-(")
+
+    batch_items: List[Dict[str, Any]] = []
+    for c in need_render:
+        entry = langs_map[c]
+        tr_c = batch_copy.get(c) or {}
+        # Prefer freshly translated batch copy -> saved entry copy -> compact localized video title
+        hl = (
+            tr_c.get("headline")
+            or str(entry.get("thumbnail_headline") or "").strip()
+            or _clean_subline(str(entry.get("title") or agent1.selected_title or agent1.topic), 26)
+        )
+        bd = (
+            tr_c.get("badge")
+            or str(entry.get("thumbnail_badge") or "").strip()
+            or str(prof.get("badge_prefix") or "EXPLAINED")
+        )
+        sub = _clean_subline(
+            tr_c.get("subline")
+            or str(entry.get("thumbnail_subline") or "").strip()
+            or str(entry.get("title") or "").strip(),
+            44,
+        )
+        entry["thumbnail_headline"] = hl
+        entry["thumbnail_badge"] = bd
+        entry["thumbnail_subline"] = sub
+        out_jpg = (dub_root / c) / f"thumb_{c}.jpg"
+        batch_items.append(
+            {
+                "lang_code": c,
+                "base_image_path": str(base_img_path) if base_img_path else "",
+                "mask_legacy_text": mask_legacy_text,
+                "headline": hl,
+                "badge": bd,
+                "subline": sub,
+                "accent_hex": accent_hex,
+                "output_path": str(out_jpg),
+            }
+        )
+
+    rendered_ok = False
+    if rt.get("ready") and render_script.is_file():
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
+            json.dump(batch_items, tf, ensure_ascii=False)
+            batch_file = Path(tf.name)
+        try:
+            env = dict(os.environ)
+            if rt.get("chrome_exe"):
+                env["PLAYWRIGHT_CHROME_PATH"] = rt["chrome_exe"]
+            res = subprocess.run(
+                [rt["node_exe"], str(render_script), "--batch", str(batch_file)],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=env,
+            )
+            if res.returncode == 0:
+                rendered_ok = True
+            else:
+                logger.warning("Chrome batch thumbnail render exited %d: %s", res.returncode, (res.stderr or "")[-400:])
+        except Exception as exc:
+            logger.warning("Chrome batch thumbnail render failed: %s", exc)
+        finally:
+            batch_file.unlink(missing_ok=True)
+
+    # PIL fallback if Chrome unavailable
+    if not rendered_ok:
+        try:
+            from PIL import Image
+            from render_engine.thumbnail_studio import _apply_high_ctr_typography_overlay, _build_local_fallback_backdrop
+
+            for it in batch_items:
+                out_jpg = Path(it["output_path"])
+                out_jpg.parent.mkdir(parents=True, exist_ok=True)
+                if it["base_image_path"] and Path(it["base_image_path"]).is_file():
+                    bg = Image.open(it["base_image_path"]).convert("RGBA").resize((1280, 720), Image.Resampling.LANCZOS)
+                else:
+                    bg = _build_local_fallback_backdrop(niche=agent1.niche, include_creator_avatar=False, creator_side="right", portrait_path=None).resize((1280, 720), Image.Resampling.LANCZOS)
+                comp = _apply_high_ctr_typography_overlay(
+                    bg,
+                    headline=it["headline"],
+                    badge_label=it["badge"],
+                    topic=it["subline"],
+                    niche=agent1.niche,
+                    include_creator_avatar=False,
+                    creator_side="right",
+                )
+                comp.convert("RGB").save(out_jpg, format="JPEG", quality=92, optimize=True)
+        except Exception as exc:
+            logger.warning("PIL fallback localized thumbnail render skipped: %s", exc)
+
+    for it in batch_items:
+        out_jpg = Path(it["output_path"])
+        if out_jpg.is_file() and out_jpg.stat().st_size > 2048:
+            langs_map[it["lang_code"]]["thumbnail_path"] = str(out_jpg)
+
+    manifest["updated_at"] = datetime.now(timezone.utc).isoformat()
+    (dub_root / "dub_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    zip_p = build_dub_pack_zip(dub_root, manifest)
+    manifest["zip_path"] = str(zip_p)
+    (dub_root / "dub_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
 def build_dub_pack_zip(dub_root_dir: Path, manifest: Dict[str, Any]) -> Path:
-    """Bundles all generated `.m4a` dub tracks, `.srt` captions, and `dub_manifest.json` into one ZIP."""
+    """Bundles all generated `.m4a` dub tracks, `.srt` captions, localized `.jpg` thumbnails & `dub_manifest.json` into one ZIP."""
     dub_root_dir = Path(dub_root_dir)
     zip_path = dub_root_dir / "OMNI_GLOBAL_DUB_PACK.zip"
     manifest_p = dub_root_dir / "dub_manifest.json"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        if manifest_p.exists():
+        if manifest_p.is_file():
             zf.write(manifest_p, arcname="dub_manifest.json")
         for lcode, entry in (manifest.get("languages") or {}).items():
-            for key in ("m4a_path", "srt_path"):
-                fp = Path(str(entry.get(key) or ""))
-                if fp.exists() and fp.is_file():
+            for key in ("m4a_path", "srt_path", "thumbnail_path"):
+                raw_p = str(entry.get(key) or "").strip()
+                if not raw_p:
+                    continue
+                fp = Path(raw_p)
+                if fp.is_file():
                     zf.write(fp, arcname=f"{lcode}/{fp.name}")
     return zip_path
 
@@ -927,6 +1232,7 @@ def generate_multilang_dub_pack(
     target_lang_codes: Sequence[str],
     *,
     remux_regional_mp4: bool = False,
+    generate_thumbnails: bool = True,
     skip_existing: bool = True,
     max_parallel_langs: int = 3,
     tts_concurrency: int = 8,
@@ -1083,14 +1389,25 @@ def generate_multilang_dub_pack(
     skipped_cnt = 0
     pending_codes: List[str] = []
 
-    # 4. Smart resume cache: skip already-generated valid dub packs (remuxing MP4 if newly requested)
+    # 4. Smart resume cache: skip already-generated valid dub packs (auto-retrying prior offline fallbacks when Gemini is ready!)
+    has_gemini = bool(getattr(cfg, "has_valid_gemini_key", False))
     for lcode in valid_codes:
         ex = (manifest.get("languages") or {}).get(lcode)
         ex_m4a_s = str((ex or {}).get("m4a_path") or "").strip()
         ex_srt_s = str((ex or {}).get("srt_path") or "").strip()
         ex_m4a = Path(ex_m4a_s) if ex_m4a_s else None
         ex_srt = Path(ex_srt_s) if ex_srt_s else None
-        if skip_existing and ex and ex_m4a is not None and ex_m4a.is_file() and ex_m4a.stat().st_size > 2048 and ex_srt is not None and ex_srt.is_file():
+        needs_retranslate = bool(has_gemini and ex and ex.get("translated_by") == "source_passthrough_offline")
+        if (
+            skip_existing
+            and not needs_retranslate
+            and ex
+            and ex_m4a is not None
+            and ex_m4a.is_file()
+            and ex_m4a.stat().st_size > 2048
+            and ex_srt is not None
+            and ex_srt.is_file()
+        ):
             if remux_regional_mp4 and master_video_p is not None and master_video_p.exists():
                 ex_mp4_s = str(ex.get("remux_mp4_path") or "").strip()
                 ex_mp4 = Path(ex_mp4_s) if ex_mp4_s else None
@@ -1171,6 +1488,8 @@ def generate_multilang_dub_pack(
             "title": tr["title"],
             "description": tr["description"],
             "short_hook": tr.get("short_hook", ""),
+            "thumbnail_headline": tr.get("thumbnail_headline", ""),
+            "thumbnail_badge": tr.get("thumbnail_badge", ""),
             "translated_by": tr["translated_by"],
             "voice_engine": voice_eng,
             "duration_sec": round(dub_dur_sec, 2),
@@ -1217,6 +1536,17 @@ def generate_multilang_dub_pack(
                         except Exception:
                             pass
 
+    if generate_thumbnails:
+        _report(97, f"Rendering {len(valid_codes)} localized 1280×720 YouTube thumbnails ($0)...")
+        generate_localized_thumbnails_for_dub_pack(
+            agent1,
+            agent3,
+            manifest,
+            valid_codes,
+            force_regenerate=not skip_existing,
+            config=cfg,
+        )
+
     zip_p = build_dub_pack_zip(dub_root, manifest)
     manifest["zip_path"] = str(zip_p)
     manifest["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -1224,7 +1554,7 @@ def generate_multilang_dub_pack(
 
     _report(
         100,
-        f"Generated {total_langs} global dub pack(s) (.m4a + .srt + localized titles/descriptions)!",
+        f"Generated {total_langs} global dub pack(s) (.m4a + .srt + localized thumbnails + metadata)!",
         status="done",
     )
     return manifest

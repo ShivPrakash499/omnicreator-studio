@@ -289,7 +289,10 @@ def _apply_high_ctr_typography_overlay(
         width=3,
     )
     strap_txt = topic.strip() if _contains_devanagari(topic) else topic.upper().strip()
-    f_strap = _fit_font(strap_txt, 40, 22)
+    strap_max_w = max(220, min(w - 44, strap_right) - text_x - 44)
+    f_strap = _fit_font(strap_txt, 36, 22)
+    while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > strap_max_w:
+        strap_txt = strap_txt[:-4].rstrip() + "..."
     draw2.text((text_x + 22, strap_y + 18), strap_txt, fill=(*acc_rgb, 255), font=f_strap)
     return canvas
 
@@ -566,6 +569,11 @@ def generate_high_ctr_thumbnail(
                         output_png_path, format="PNG", optimize=True
                     )
                     return output_png_path, f"faceless_native_hindi_{eng}"
+                try:
+                    clean_base_p = output_png_path.with_name(f"{output_png_path.stem}_clean_base.png")
+                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(clean_base_p, format="PNG", optimize=True)
+                except Exception:
+                    pass
                 final_pil = _apply_high_ctr_typography_overlay(
                     ai_pil,
                     headline=headline,
@@ -615,6 +623,11 @@ def generate_high_ctr_thumbnail(
                 if has_hindi_script:
                     ai_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
                     return output_png_path, f"real_photo_hindi_{eng}"
+                try:
+                    clean_base_p = output_png_path.with_name(f"{output_png_path.stem}_clean_base.png")
+                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(clean_base_p, format="PNG", optimize=True)
+                except Exception:
+                    pass
                 final_pil = _apply_high_ctr_typography_overlay(
                     ai_pil,
                     headline=headline,
@@ -667,6 +680,11 @@ def generate_high_ctr_thumbnail(
                         output_png_path, format="PNG", optimize=True
                     )
                     return output_png_path, f"ai_pro_avatar_hindi_{eng}"
+                try:
+                    clean_base_p = output_png_path.with_name(f"{output_png_path.stem}_clean_base.png")
+                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(clean_base_p, format="PNG", optimize=True)
+                except Exception:
+                    pass
                 final_pil = _apply_high_ctr_typography_overlay(
                     ai_pil,
                     headline=headline,

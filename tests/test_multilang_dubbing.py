@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import imageio_ffmpeg
+from PIL import Image
 
 from backend.agent4_youtube_publisher import YOUTUBE_SCOPES, push_youtube_localizations_and_captions
 from backend.config import SUPPORTED_LANGUAGES, OmniStudioConfig, get_language_voice_profile
@@ -117,6 +118,8 @@ class MultiLangDubbingTests(unittest.TestCase):
             encoding="utf-8",
         )
         master_mp4 = renders_dir / "OMNI_FINAL_16x9_1080p.mp4"
+        thumb_base = renders_dir / "thumbnail_16x9.png"
+        Image.new("RGB", (1280, 720), (14, 24, 42)).save(thumb_base, format="PNG")
         ff = imageio_ffmpeg.get_ffmpeg_exe()
         subprocess.run(
             [
@@ -184,7 +187,7 @@ class MultiLangDubbingTests(unittest.TestCase):
             project_dir=str(proj_dir),
             video_16x9_path=str(master_mp4),
             video_9x16_shorts_path="",
-            thumbnail_16x9_path="",
+            thumbnail_16x9_path=str(thumb_base),
             ass_subtitles_9x16_path="",
             bgm_stem_path=str(bgm_p),
             final_duration_sec=9.0,
@@ -208,6 +211,7 @@ class MultiLangDubbingTests(unittest.TestCase):
                 agent3=a3,
                 target_lang_codes=target_langs,
                 remux_regional_mp4=True,
+                generate_thumbnails=True,
                 offline_tts_only=True,
                 config=cfg,
                 db=self.db,
@@ -220,12 +224,16 @@ class MultiLangDubbingTests(unittest.TestCase):
             m4a_p = Path(entry["m4a_path"])
             srt_p = Path(entry["srt_path"])
             mp4_p = Path(entry["remux_mp4_path"])
+            th_p = Path(entry["thumbnail_path"])
             self.assertTrue(m4a_p.exists() and m4a_p.stat().st_size > 2048, f"Missing .m4a for {lc}")
             self.assertTrue(srt_p.exists() and "00:00:00,000 -->" in srt_p.read_text(encoding="utf-8"))
             self.assertTrue(mp4_p.exists() and mp4_p.stat().st_size > 8192, f"Missing remuxed .mp4 for {lc}")
+            self.assertTrue(th_p.is_file() and th_p.stat().st_size > 4096, f"Missing localized thumb for {lc}")
+            with Image.open(th_p) as im:
+                self.assertEqual(im.size, (1280, 720))
             self.assertAlmostEqual(float(entry["duration_sec"]), 9.0, delta=0.12)
 
-        # ZIP pack contains manifest + every .m4a & .srt
+        # ZIP pack contains manifest + every .m4a, .srt & localized thumb .jpg
         zip_p = Path(manifest["zip_path"])
         self.assertTrue(zip_p.exists())
         with zipfile.ZipFile(zip_p, "r") as zf:
@@ -234,15 +242,18 @@ class MultiLangDubbingTests(unittest.TestCase):
             for lc in target_langs:
                 self.assertIn(f"{lc}/dub_{lc}.m4a", names)
                 self.assertIn(f"{lc}/dub_{lc}.srt", names)
+                self.assertIn(f"{lc}/thumb_{lc}.jpg", names)
 
         # Manifest reloads cleanly from disk
         reloaded = load_project_dub_manifest(proj_dir)
         self.assertEqual(set(reloaded["languages"].keys()), set(target_langs))
 
-        # Smart skip_existing cache reuses existing dubs without re-translating or re-synthesizing!
+        # Smart skip_existing cache reuses existing dubs & thumbnails without re-translating or re-synthesizing!
         with (
+            patch.object(OmniStudioConfig, "has_valid_gemini_key", False),
             patch("backend.multilang_dubbing.translate_project_for_dub_language") as spy_tr,
             patch("backend.multilang_dubbing._batch_synthesize_language_voice_pcm") as spy_tts,
+            patch("backend.multilang_dubbing.translate_thumbnail_copy_batch") as spy_th_tr,
         ):
             manifest_cached = generate_multilang_dub_pack(
                 project_id="proj_dub_e2e",
@@ -251,6 +262,7 @@ class MultiLangDubbingTests(unittest.TestCase):
                 agent3=a3,
                 target_lang_codes=target_langs,
                 remux_regional_mp4=True,
+                generate_thumbnails=True,
                 skip_existing=True,
                 offline_tts_only=True,
                 config=cfg,
@@ -259,6 +271,7 @@ class MultiLangDubbingTests(unittest.TestCase):
             )
         spy_tr.assert_not_called()
         spy_tts.assert_not_called()
+        spy_th_tr.assert_not_called()
         self.assertEqual(set(manifest_cached["languages"].keys()), set(target_langs))
 
     def test_push_youtube_localizations_and_captions_api_and_403_graceful_fallback(self) -> None:
