@@ -446,6 +446,72 @@ def _add_crowd_street_ambience(buf: List[float], duration_sec: float, *, rng: ra
         buf[i] += 0.30 * env * swell * murmur[i]
 
 
+def _add_reference_channel_sfx_layer(
+    buf: List[float],
+    dur: float,
+    profile: str,
+    *,
+    rng: random.Random,
+) -> bool:
+    """Adds subtle signature UI / editorial motion-graphics SFX modeled on reference YouTube channels."""
+    p = (profile or "").strip().lower()
+    n_total = len(buf)
+    if p not in ("tech_ui", "finance_editorial", "science_lab", "geo_documentary") or n_total < SAMPLE_RATE:
+        return False
+
+    if p == "tech_ui":
+        # Fireship / ByteByteGo: crisp data-packet pops & UI node lock clicks
+        for beat_t in (0.18, min(dur - 0.4, dur * 0.36), min(dur - 0.3, dur * 0.68)):
+            idx0 = int(max(0.0, beat_t) * SAMPLE_RATE)
+            span = min(int(0.09 * SAMPLE_RATE), n_total - idx0)
+            f0 = rng.choice((880.0, 1046.5, 1318.5))
+            for j in range(max(0, span)):
+                t = j / float(SAMPLE_RATE)
+                env = math.exp(-t * 48.0)
+                buf[idx0 + j] += 0.28 * env * math.sin(2.0 * math.pi * (f0 + 420.0 * t) * t)
+        return True
+
+    if p == "finance_editorial":
+        # Plain Bagel / Whiteboard Finance: soft chart-tick markers & clean milestone bell
+        for beat_t in (0.22, min(dur - 0.45, dur * 0.52)):
+            idx0 = int(max(0.0, beat_t) * SAMPLE_RATE)
+            span = min(int(0.32 * SAMPLE_RATE), n_total - idx0)
+            f0 = 587.33 if beat_t < 1.0 else 880.0
+            for j in range(max(0, span)):
+                t = j / float(SAMPLE_RATE)
+                env = math.sin(min(1.0, t / 0.012) * math.pi * 0.5) * math.exp(-t * 9.5)
+                buf[idx0 + j] += 0.22 * env * (0.72 * math.sin(2.0 * math.pi * f0 * t) + 0.28 * math.sin(2.0 * math.pi * f0 * 2.0 * t))
+        return True
+
+    if p == "science_lab":
+        # 3Blue1Brown / Veritasium: gentle harmonic bloom + clean tactile snap
+        idx0 = int(min(0.24, dur * 0.1) * SAMPLE_RATE)
+        span = min(int(0.55 * SAMPLE_RATE), n_total - idx0)
+        for j in range(max(0, span)):
+            t = j / float(SAMPLE_RATE)
+            env = math.sin(min(1.0, t / 0.04) * math.pi * 0.5) * math.exp(-t * 4.8)
+            buf[idx0 + j] += 0.24 * env * (
+                0.55 * math.sin(2.0 * math.pi * 329.63 * t)
+                + 0.30 * math.sin(2.0 * math.pi * 493.88 * t)
+                + 0.15 * math.sin(2.0 * math.pi * 659.25 * t)
+            )
+        return True
+
+    if p == "geo_documentary":
+        # Wendover / PolyMatter: subtle map-zoom sweep & crisp dossier timeline ping
+        idx0 = int(min(0.20, dur * 0.1) * SAMPLE_RATE)
+        span = min(int(0.42 * SAMPLE_RATE), n_total - idx0)
+        for j in range(max(0, span)):
+            t = j / float(SAMPLE_RATE)
+            frac = j / float(max(1, span))
+            env = math.sin(math.pi * frac) * 0.24
+            freq = 190.0 + 360.0 * frac
+            buf[idx0 + j] += env * (0.7 * math.sin(2.0 * math.pi * freq * t) + 0.3 * rng.uniform(-0.35, 0.35))
+        return True
+
+    return False
+
+
 def synthesize_scene_foley_fallback(
     output_foley_wav: Path,
     *,
@@ -455,12 +521,14 @@ def synthesize_scene_foley_fallback(
     scene_index: int = 1,
     beat_phase: str = "",
     voiceover_text: str = "",
+    sfx_profile: str = "auto",
 ) -> Optional[Path]:
     """
     Synthesizes realistic, script-synced Hollywood cinema Foley & transition impacts when native
     Omni/Veo Foley is unavailable. Matches physical & documentary cues (helicopter rotor, teletype/radio,
     artillery/war boom, ticking suspense clock, crowd street ambience, arrows, chakra, thunder, fire,
-    rain, temple resonance, optics/tech whoosh) + beat-synced cinema risers & sub-bass hits.
+    rain, temple resonance, optics/tech whoosh) + beat-synced cinema risers & sub-bass hits +
+    optional reference-channel editorial SFX profiles (`tech_ui`, `finance_editorial`, `science_lab`, `geo_documentary`).
     """
     text = f"{sfx_cue or ''} {visual_prompt or ''} {voiceover_text or ''}".lower()
     phase_low = (beat_phase or "").lower()
@@ -469,6 +537,10 @@ def synthesize_scene_foley_fallback(
     buf = [0.0] * n_samples
     rng = random.Random(1009 + scene_index * 97)
     triggered = False
+
+    if sfx_profile and sfx_profile != "auto":
+        if _add_reference_channel_sfx_layer(buf, dur, sfx_profile, rng=rng):
+            triggered = True
 
     # Beat-synced Hollywood cinema impact on Hook, Climax, or Micro-Retention shifts
     if scene_index == 1 or any(tok in phase_low for tok in ("hook", "climax", "retention")):

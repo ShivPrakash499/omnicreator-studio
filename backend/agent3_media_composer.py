@@ -2559,7 +2559,14 @@ def run_agent3_media_pipeline(
                     active_foley = native_f
                     native_foley_cnt += 1
                 else:
+                    from backend.channel_blueprints import infer_sfx_profile_from_context
+
                     synth_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_cinema.wav"
+                    eff_sfx_prof = infer_sfx_profile_from_context(
+                        language_tone=agent1.language_tone,
+                        niche=agent1.niche,
+                        bgm_preset=bgm_preset,
+                    )
                     created_f = synthesize_scene_foley_fallback(
                         synth_f,
                         sfx_cue=sc.sfx_cue,
@@ -2568,6 +2575,7 @@ def run_agent3_media_pipeline(
                         scene_index=sc.scene_index,
                         beat_phase=sc.beat_phase,
                         voiceover_text=sc.voiceover_text,
+                        sfx_profile=eff_sfx_prof,
                     )
                     if created_f is not None:
                         active_foley = created_f

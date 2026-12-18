@@ -168,6 +168,7 @@ from backend.config import (
     DEFAULT_BGM_PRESET,
     DEFAULT_CINEMA_PRESET,
     FLOW_SANITIZER_VERSION,
+    SFX_AUDIO_PROFILES,
     SUPPORTED_LANGUAGES,
     SUPPORTED_NICHES,
     OmniStudioConfig,
@@ -176,10 +177,17 @@ from backend.config import (
     format_timestamp,
     get_flow_nano_banana_models,
     get_free_stock_api_keys,
+    get_language_voice_profile,
     get_nano_banana_model_chain,
     is_tutorial_video,
     sanitize_slug,
     sync_streamlit_secrets_to_env,
+)
+from backend.channel_blueprints import (
+    FLAGSHIP_CHANNEL_BLUEPRINTS,
+    infer_sfx_profile_from_context,
+    match_blueprint_for_channel,
+    seed_flagship_channel_blueprints,
 )
 from backend.channel_calendar import (
     compute_calendar_consistency_stats,
@@ -830,6 +838,8 @@ def _init_session_state() -> None:
         "omni_language": SUPPORTED_LANGUAGES[0],
         "omni_cinema_preset": DEFAULT_CINEMA_PRESET,
         "omni_bgm_preset": DEFAULT_BGM_PRESET,
+        "omni_sfx_profile": "auto",
+        "omni_active_todo_id": "",
         "omni_custom_bgm_path": None,
         "omni_target_minutes": 6.0,
         "omni_video_format": "long_and_short",
@@ -1063,12 +1073,89 @@ worker = get_worker_manager()
 restore_projects_from_gcs_once(db)
 cloud_sync_active = is_cloud_sync_enabled()
 
-# Hydrate all connected YouTube channels from SQLite / Streamlit Secrets / local files
+# Seed flagship channel blueprints idempotently (metadata & To-Do queues only on normal UI loads; zero image cost!)
+if not st.session_state.get("_flagship_blueprints_seeded"):
+    try:
+        seed_flagship_channel_blueprints(db, force_update_metadata=False, generate_art=False, config=cfg)
+    except Exception:
+        pass
+    st.session_state["_flagship_blueprints_seeded"] = True
+
+
+def _apply_channel_defaults_to_session(channel_id: str, channel_title: str, *, force: bool = False) -> None:
+    """Applies saved per-channel defaults (Niche, Reference Voice/Language, BGM Preset, SFX Profile, Length) to session state."""
+    if not force and st.session_state.get("agent1_output"):
+        return
+    prof = db.get_channel_profile(channel_id) or {}
+    bp = match_blueprint_for_channel(channel_id, channel_title) or {}
+    saved_niche = (prof.get("default_niche") or bp.get("default_niche") or "").strip()
+    saved_lang = (prof.get("default_language") or bp.get("default_language") or "").strip() or infer_default_channel_language(
+        channel_title, saved_niche
+    )
+    saved_bgm = (prof.get("default_bgm_preset") or bp.get("default_bgm_preset") or "").strip()
+    saved_sfx = (prof.get("default_sfx_profile") or bp.get("default_sfx_profile") or "auto").strip()
+    saved_min = float(prof.get("default_target_minutes") or bp.get("default_target_minutes") or 7.0)
+
+    if saved_niche in SUPPORTED_NICHES:
+        st.session_state["omni_niche"] = saved_niche
+    if saved_lang in SUPPORTED_LANGUAGES:
+        st.session_state["omni_language"] = saved_lang
+    if saved_bgm in BGM_SCORE_PRESETS:
+        st.session_state["omni_bgm_preset"] = saved_bgm
+    if saved_sfx in SFX_AUDIO_PROFILES:
+        st.session_state["omni_sfx_profile"] = saved_sfx
+    if 1.0 <= saved_min <= 12.0:
+        st.session_state["omni_target_minutes"] = saved_min
+    if force:
+        for _wk in ("input_niche_field", "input_lang_field", "input_bgm_preset_s1", "input_dur_field"):
+            st.session_state.pop(_wk, None)
+
+
+def _merge_connected_and_studio_channels(connected_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Combines OAuth-connected YouTube channels with configured local Studio Channel Profiles (e.g., The CORE ARC, Trading Titans)."""
+    merged = [dict(c) for c in (connected_list or [])]
+    seen_ids = {str(c.get("channel_id") or "").strip() for c in merged}
+    seen_bp_keys = set()
+    for c in merged:
+        bp_m = match_blueprint_for_channel(str(c.get("channel_id") or ""), str(c.get("channel_title") or ""))
+        if bp_m:
+            seen_bp_keys.add(bp_m["blueprint_key"])
+
+    for prof in db.list_channel_profiles():
+        pid_c = str(prof.get("channel_id") or "").strip()
+        ptitle = str(prof.get("channel_title") or "").strip() or pid_c
+        if not pid_c or pid_c in seen_ids:
+            continue
+        bp_p = match_blueprint_for_channel(pid_c, ptitle)
+        if bp_p and bp_p["blueprint_key"] in seen_bp_keys:
+            continue
+        merged.append(
+            {
+                "channel_id": pid_c,
+                "channel_title": ptitle,
+                "account_email": (prof.get("suggested_handle") or "").strip(),
+                "is_local_profile": True,
+                "suggested_name": (prof.get("suggested_name") or "").strip(),
+            }
+        )
+        seen_ids.add(pid_c)
+        if bp_p:
+            seen_bp_keys.add(bp_p["blueprint_key"])
+    return merged
+
+
+# Hydrate all connected YouTube channels + configured Studio Channel Profiles
 all_connected_channels = list_connected_youtube_channels(cfg, db)
-if all_connected_channels and not st.session_state.get("omni_channel_id"):
-    first_ch = all_connected_channels[0]
+all_studio_channels = _merge_connected_and_studio_channels(all_connected_channels)
+if all_studio_channels and not st.session_state.get("omni_channel_id"):
+    first_ch = all_studio_channels[0]
     st.session_state["omni_channel_id"] = first_ch.get("channel_id") or ""
     st.session_state["omni_channel_title"] = first_ch.get("channel_title") or "Connected YouTube Channel"
+    _apply_channel_defaults_to_session(
+        st.session_state["omni_channel_id"],
+        st.session_state["omni_channel_title"],
+        force=False,
+    )
 
 # Handle OAuth 2.0 callback `?code=...` cleanly if Google redirected back to Streamlit
 query_code = st.query_params.get("code")
@@ -1099,6 +1186,16 @@ if query_code and st.session_state.get("_oauth_last_code") != str(query_code):
         st.session_state["omni_playlist_title"] = "(No Playlist)"
         st.session_state["newly_connected_secret_toml"] = format_channel_streamlit_secret_toml(saved_ch)
         all_connected_channels = list_connected_youtube_channels(cfg, db)
+        try:
+            seed_flagship_channel_blueprints(db, force_update_metadata=False, generate_art=False, config=cfg)
+        except Exception:
+            pass
+        all_studio_channels = _merge_connected_and_studio_channels(all_connected_channels)
+        _apply_channel_defaults_to_session(
+            st.session_state["omni_channel_id"],
+            st.session_state["omni_channel_title"],
+            force=True,
+        )
         st.toast(msg_cb, icon="✅")
     else:
         st.toast(f"OAuth exchange note: {msg_cb}", icon="⚠️")
@@ -1107,13 +1204,17 @@ if query_code and st.session_state.get("_oauth_last_code") != str(query_code):
 def _format_channel_label(ch: Dict[str, Any], *, with_icon: bool = True) -> str:
     """Formats a clean, human-readable YouTube channel label with ZERO raw `UC...` GUID clutter."""
     ctitle = (ch.get("channel_title") or "Connected Channel").strip()
+    sug_name = (ch.get("suggested_name") or "").strip()
+    is_local = bool(ch.get("is_local_profile"))
     handle = (ch.get("account_email") or (ch.get("token_dict") or {}).get("connected_custom_url") or "").strip()
     if handle and not handle.startswith("@") and "@" not in handle:
         handle = f"@{handle}"
-    prefix = "📺 " if with_icon else ""
-    if handle and handle.lower() not in ctitle.lower():
-        return f"{prefix}{ctitle} ({handle})"
-    return f"{prefix}{ctitle}"
+    prefix = ("🧪 " if is_local else "📺 ") if with_icon else ""
+    base = f"{ctitle} → {sug_name}" if (sug_name and sug_name.lower() != ctitle.lower() and is_local) else ctitle
+    suffix = " · Local Profile" if is_local else ""
+    if handle and handle.lower() not in base.lower():
+        return f"{prefix}{base} ({handle}{suffix})"
+    return f"{prefix}{base}{suffix}"
 
 
 def _render_connect_channel_drawer(prefix: str, connected_channels: List[Dict[str, Any]]) -> None:
@@ -2886,6 +2987,36 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.session_state[k_w] = v_w
 
     prof = db.get_channel_profile(sel_cid) or {}
+    bp_brand = match_blueprint_for_channel(sel_cid, sel_title) or {}
+    sug_name_b = (prof.get("suggested_name") or bp_brand.get("suggested_name") or "").strip()
+    sug_handle_b = (prof.get("suggested_handle") or bp_brand.get("suggested_handle") or "").strip()
+    ref_chs_b = (prof.get("reference_channels") or bp_brand.get("reference_channels") or "").strip()
+    if sug_name_b:
+        alt_list = bp_brand.get("alt_names") or []
+        alt_txt = f" · Alternatives: `{'` / `'.join(alt_list)}`" if alt_list else ""
+        rpm_txt = f" · 🎯 {bp_brand.get('rpm_range')}" if bp_brand.get("rpm_range") else ""
+        reason_txt = bp_brand.get("rename_reason") or ""
+        with st.container(border=True):
+            rc_1, rc_2 = st.columns([2.2, 1.0])
+            with rc_1:
+                st.markdown(f"#### 🏷️ Recommended Brand Upgrade: **{sug_name_b}** (`{sug_handle_b}`){rpm_txt}")
+                st.caption(f"Reference Benchmarks: **{ref_chs_b or 'Top US Creators'}**{alt_txt}")
+                if reason_txt:
+                    st.markdown(f"<small>{reason_txt}</small>", unsafe_allow_html=True)
+            with rc_2:
+                studio_cust_url = (
+                    f"https://studio.youtube.com/channel/{sel_cid}/editing/profile"
+                    if sel_cid.startswith("UC")
+                    else "https://studio.youtube.com"
+                )
+                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+                st.link_button(
+                    "✏️ Rename Name & Handle in YouTube Studio",
+                    url=studio_cust_url,
+                    use_container_width=True,
+                )
+                st.caption("YouTube requires changing channel Name & @Handle inside Studio Customization; Bio, Banner & Keywords push below via API.")
+
     niche_opts = list(SUPPORTED_NICHES)
     cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
     if cur_niche_val not in niche_opts:
@@ -2893,6 +3024,14 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
     cur_lang_val = prof.get("default_language") or infer_default_channel_language(sel_title, cur_niche_val)
     if cur_lang_val not in SUPPORTED_LANGUAGES:
         cur_lang_val = SUPPORTED_LANGUAGES[0]
+    bgm_opts_ch = list(BGM_SCORE_PRESETS.keys())
+    cur_bgm_val = prof.get("default_bgm_preset") or bp_brand.get("default_bgm_preset") or DEFAULT_BGM_PRESET
+    if cur_bgm_val not in bgm_opts_ch:
+        cur_bgm_val = DEFAULT_BGM_PRESET
+    sfx_opts_ch = list(SFX_AUDIO_PROFILES.keys())
+    cur_sfx_val = prof.get("default_sfx_profile") or bp_brand.get("default_sfx_profile") or "auto"
+    if cur_sfx_val not in sfx_opts_ch:
+        cur_sfx_val = "auto"
     raw_saved_dubs = prof.get("default_dub_languages") or ""
     saved_dub_codes: List[str] = []
     if isinstance(raw_saved_dubs, str) and raw_saved_dubs.strip():
@@ -2904,8 +3043,10 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             saved_dub_codes = []
     st.session_state.setdefault(f"ch_niche_in_{sel_cid}", cur_niche_val)
     st.session_state.setdefault(f"ch_lang_in_{sel_cid}", cur_lang_val)
+    st.session_state.setdefault(f"ch_bgm_in_{sel_cid}", cur_bgm_val)
+    st.session_state.setdefault(f"ch_sfx_in_{sel_cid}", cur_sfx_val)
     st.session_state.setdefault(f"ch_dubs_in_{sel_cid}", saved_dub_codes)
-    st.session_state.setdefault(f"ch_ctry_in_{sel_cid}", prof.get("country") or "IN")
+    st.session_state.setdefault(f"ch_ctry_in_{sel_cid}", prof.get("country") or bp_brand.get("country") or "IN")
     st.session_state.setdefault(f"ch_desc_in_{sel_cid}", prof.get("description") or "")
     st.session_state.setdefault(f"ch_kw_in_{sel_cid}", prof.get("keywords") or "")
     saved_pic_p = Path(prof["profile_pic_path"]) if prof.get("profile_pic_path") else (brand_dir / "profile_pic.png")
@@ -3242,15 +3383,38 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
         ed_niche_ch = st.selectbox("🎯 Default Channel Niche:", options=niche_opts, key=f"ch_niche_in_{sel_cid}")
     with m_c2:
         ed_lang_ch = st.selectbox(
-            "🗣️ Primary Channel Language:",
+            "🗣️ Default Language & Reference Voiceover:",
             options=SUPPORTED_LANGUAGES,
-            help="Auto-selected whenever you create a new video for this channel (e.g. DharmaGatha -> Hindi, TopperLab -> Hinglish, Global -> English US).",
+            help="Auto-selected whenever you switch to this channel (drives exact US neural voice, cadence & tone).",
             key=f"ch_lang_in_{sel_cid}",
         )
     with m_c3:
         ed_country_ch = st.text_input("🌍 Country:", max_chars=8, key=f"ch_ctry_in_{sel_cid}")
     with m_c4:
         ed_wlong_ch = st.number_input("Long/Wk:", min_value=0, max_value=7, value=int(prof.get("weekly_long_goal") or 1), step=1, key=f"ch_wlong_in_{sel_cid}")
+
+    aud_c1, aud_c2 = st.columns([1.25, 1.25])
+    with aud_c1:
+        ed_bgm_ch = st.selectbox(
+            "🎼 Default Background Music (BGM) Preset:",
+            options=bgm_opts_ch,
+            help="Auto-selected in Step 1 & Step 3 whenever this channel is active.",
+            key=f"ch_bgm_in_{sel_cid}",
+        )
+    with aud_c2:
+        ed_sfx_ch = st.selectbox(
+            "🔊 Default Audio & SFX Profile:",
+            options=sfx_opts_ch,
+            format_func=lambda k: SFX_AUDIO_PROFILES.get(k, k),
+            help="Matches reference-channel UI clicks, editorial ticks, science blooms, or map radar cues.",
+            key=f"ch_sfx_in_{sel_cid}",
+        )
+
+    vp_preview_ch = get_language_voice_profile(ed_lang_ch)
+    st.caption(
+        f"🎙️ Active Default Voice: `{vp_preview_ch.get('edge_voice')}` (Rate `{vp_preview_ch.get('edge_rate', '+4%')}`) · "
+        f"🎬 Default Visual Engine: `2D/3D Code Motion Graphics Studio ($0)`"
+    )
 
     ed_dubs_ch = st.multiselect(
         "🌐 Default Multi-Language Dubbing Targets (MrBeast MLA · $0 Neural Voices):",
@@ -3276,7 +3440,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             st.rerun()
     with meta_b2:
         if st.button(
-            "🚀 Save Channel Niche, Language & Dubs" if auth_ok else "💾 Save Channel Niche, Language & Dubs",
+            "🚀 Save Channel Defaults (Voice, BGM, SFX, Niche & Dubs)" if auth_ok else "💾 Save Channel Defaults (Voice, BGM, SFX, Niche & Dubs)",
             use_container_width=True,
             key=f"ch_meta_upd_{sel_cid}",
         ):
@@ -3285,22 +3449,25 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 channel_title=sel_title,
                 default_niche=ed_niche_ch,
                 default_language=ed_lang_ch,
+                default_bgm_preset=ed_bgm_ch,
+                default_voice_id=str(vp_preview_ch.get("edge_voice") or ""),
+                default_voice_rate=str(vp_preview_ch.get("edge_rate") or "+4%"),
+                default_sfx_profile=ed_sfx_ch,
                 default_dub_languages=list(ed_dubs_ch),
                 country=ed_country_ch,
                 weekly_long_goal=int(ed_wlong_ch),
             )
-            if st.session_state.get("omni_channel_id") == sel_cid and not st.session_state.get("agent1_output"):
-                st.session_state["omni_language"] = ed_lang_ch
-                st.session_state["omni_niche"] = ed_niche_ch
+            if st.session_state.get("omni_channel_id") == sel_cid:
+                _apply_channel_defaults_to_session(sel_cid, sel_title, force=not bool(st.session_state.get("agent1_output")))
             if auth_ok:
                 with st.spinner("Updating Channel Country on YouTube..."):
                     ok_mc, msg_mc = update_youtube_channel_branding(cfg, db, channel_id=sel_cid, country=ed_country_ch)
                 if ok_mc:
-                    st.success(f"✅ Niche, Primary Language ({ed_lang_ch}) & {len(ed_dubs_ch)} Dub Target(s) saved + {msg_mc}")
+                    st.success(f"✅ Saved Default Voice/BGM/SFX, Niche & {len(ed_dubs_ch)} Dub Target(s) + {msg_mc}")
                 else:
                     st.warning(f"Saved locally (YouTube sync note: {msg_mc})")
             else:
-                st.success(f"✅ Saved Default Niche, Primary Language ({ed_lang_ch}) & {len(ed_dubs_ch)} Dub Target(s) locally!")
+                st.success(f"✅ Saved Default Voice, BGM, SFX, Niche & {len(ed_dubs_ch)} Dub Target(s) locally!")
 
     desc_hdr_c1, desc_hdr_c2, desc_hdr_c3 = st.columns([1.2, 0.9, 0.9])
     with desc_hdr_c1:
@@ -3639,6 +3806,244 @@ def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
                         st.rerun()
 
 
+def _launch_todo_item_into_step1(
+    sel_cid: str,
+    sel_title: str,
+    todo_row: Dict[str, Any],
+    *,
+    youtube_playlists: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Loads a channel To-Do item + all channel Voice/BGM/SFX/Niche/Playlist defaults straight into Step 1."""
+    tid = str(todo_row.get("id") or "")
+    if tid and todo_row.get("status") == "todo":
+        db.update_channel_todo_status(tid, "in_progress")
+    st.session_state["omni_active_todo_id"] = tid
+    st.session_state["omni_channel_id"] = sel_cid
+    st.session_state["omni_channel_title"] = sel_title
+    # Reset previous project draft so we cleanly create a new video for this To-Do title
+    st.session_state["omni_project_id"] = None
+    st.session_state["agent1_output"] = None
+    st.session_state["agent2_output"] = None
+    st.session_state["agent3_output"] = None
+    st.session_state["agent4_output"] = None
+
+    _apply_channel_defaults_to_session(sel_cid, sel_title, force=True)
+
+    title_txt = str(todo_row.get("title") or "").strip()
+    ctype = str(todo_row.get("content_type") or "long").strip().lower()
+    tgt_min = float(todo_row.get("target_minutes") or (0.75 if ctype == "short" else 7.0))
+    pl_name = str(todo_row.get("playlist_name") or "").strip()
+
+    st.session_state["omni_topic"] = title_txt
+    if ctype == "short":
+        st.session_state["omni_video_format"] = "short_only"
+        st.session_state["omni_short_seconds"] = max(15, min(90, int(round(tgt_min * 60.0 / 15.0) * 15) or 45))
+        st.session_state["omni_target_minutes"] = round(st.session_state["omni_short_seconds"] / 60.0, 2)
+    else:
+        st.session_state["omni_video_format"] = "long_and_short"
+        st.session_state["omni_target_minutes"] = max(1.0, min(8.0, tgt_min))
+
+    # Auto-match target YouTube Playlist ID if already created on the connected channel
+    if pl_name:
+        st.session_state["omni_playlist_title"] = pl_name
+        matched_pl_id = "NONE"
+        for pl in (youtube_playlists or []):
+            if str(pl.get("title") or "").strip().lower() == pl_name.lower():
+                matched_pl_id = str(pl.get("id") or "NONE")
+                break
+        st.session_state["omni_playlist_id"] = matched_pl_id
+
+    for _wk in (
+        "input_topic_field",
+        "input_niche_field",
+        "input_lang_field",
+        "input_bgm_preset_s1",
+        "input_video_format_field",
+        "input_short_sec_field",
+        "input_dur_field",
+    ):
+        st.session_state.pop(_wk, None)
+
+    st.session_state["omni_step"] = 1
+
+
+def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> None:
+    """Per-Channel Curated Playlists + Video To-Do Queue with 1-Click Step 1 Launcher & Channel Default Audio Stack."""
+    prof = db.get_channel_profile(sel_cid) or {}
+    bp = match_blueprint_for_channel(sel_cid, sel_title) or {}
+
+    # 1. Active Channel Default Audio & Style Stack summary
+    def_lang = (prof.get("default_language") or bp.get("default_language") or st.session_state.get("omni_language", "")).strip()
+    def_bgm = (prof.get("default_bgm_preset") or bp.get("default_bgm_preset") or DEFAULT_BGM_PRESET).strip()
+    def_sfx = (prof.get("default_sfx_profile") or bp.get("default_sfx_profile") or "auto").strip()
+    def_niche = (prof.get("default_niche") or bp.get("default_niche") or st.session_state.get("omni_niche", "")).strip()
+    ref_chs = (prof.get("reference_channels") or bp.get("reference_channels") or "").strip()
+    sug_name = (prof.get("suggested_name") or bp.get("suggested_name") or "").strip()
+    sug_handle = (prof.get("suggested_handle") or bp.get("suggested_handle") or "").strip()
+    vp = get_language_voice_profile(def_lang)
+
+    with st.container(border=True):
+        st.markdown(
+            f"#### 🎯 Active Channel Production Defaults — **{sel_title}**"
+            + (f" *(Recommended Brand: `{sug_name}` · `{sug_handle}`)*" if sug_name and sug_name.lower() != sel_title.lower() else "")
+        )
+        d_c1, d_c2, d_c3 = st.columns(3)
+        d_c1.caption(f"🧭 **Category:** {def_niche}\n\n🏆 **Benchmarks:** {ref_chs or 'Custom'}")
+        d_c2.caption(f"🗣️ **Voiceover:** `{vp.get('edge_voice')}` ({vp.get('edge_rate', '+4%')})\n\n🎬 **Visuals:** 2D/3D Code Motion Studio ($0)")
+        d_c3.caption(f"🎼 **BGM:** {def_bgm[:48]}\n\n🔊 **SFX:** {SFX_AUDIO_PROFILES.get(def_sfx, def_sfx)[:48]}")
+
+    # 2. Curated YouTube Playlists for this Channel
+    raw_pls = prof.get("default_playlists_json") or ""
+    curated_pls: List[Dict[str, str]] = []
+    if isinstance(raw_pls, str) and raw_pls.strip():
+        try:
+            parsed_pls = json.loads(raw_pls)
+            if isinstance(parsed_pls, list):
+                curated_pls = [p for p in parsed_pls if isinstance(p, dict) and p.get("title")]
+        except Exception:
+            curated_pls = []
+    if not curated_pls and bp.get("playlists"):
+        curated_pls = list(bp["playlists"])
+
+    yt_playlists = list_user_youtube_playlists(cfg, db, channel_id=sel_cid) if (auth_ok and sel_cid.startswith("UC")) else []
+    yt_pl_names_low = {str(p.get("title") or "").strip().lower() for p in yt_playlists}
+
+    if curated_pls:
+        pl_h1, pl_h2 = st.columns([1.8, 1.0])
+        with pl_h1:
+            st.markdown(f"#### 📂 Recommended Channel Playlists ({len(curated_pls)})")
+        with pl_h2:
+            missing_yt_pls = [p for p in curated_pls if p["title"].strip().lower() not in yt_pl_names_low]
+            if auth_ok and sel_cid.startswith("UC") and missing_yt_pls:
+                if st.button(
+                    f"➕ Create {len(missing_yt_pls)} Missing Playlist(s) on YouTube",
+                    use_container_width=True,
+                    key=f"todo_create_yt_pls_{sel_cid}",
+                ):
+                    created_n = 0
+                    for pl_spec in missing_yt_pls:
+                        c_pl, _ = create_youtube_playlist(
+                            pl_spec["title"],
+                            description=pl_spec.get("description", ""),
+                            privacy_status="public",
+                            channel_id=sel_cid,
+                            config=cfg,
+                            db=db,
+                        )
+                        if c_pl:
+                            created_n += 1
+                    st.success(f"✅ Created {created_n}/{len(missing_yt_pls)} playlist(s) on YouTube!")
+                    st.rerun()
+            elif not auth_ok:
+                st.caption("Connect this channel's OAuth to create playlists directly on YouTube.")
+
+        pl_cols = st.columns(min(4, max(1, len(curated_pls))))
+        for idx_p, pl_spec in enumerate(curated_pls):
+            with pl_cols[idx_p % len(pl_cols)]:
+                with st.container(border=True):
+                    on_yt = pl_spec["title"].strip().lower() in yt_pl_names_low
+                    st.markdown(f"**📂 {pl_spec['title']}**" + (" ✅" if on_yt else ""))
+                    st.caption(pl_spec.get("description", "")[:110])
+
+    # 3. Video To-Do Queue
+    all_todos = db.list_channel_todos(sel_cid)
+    todo_cnt = sum(1 for t in all_todos if t.get("status") == "todo")
+    inprog_cnt = sum(1 for t in all_todos if t.get("status") == "in_progress")
+    done_cnt = sum(1 for t in all_todos if t.get("status") == "done")
+
+    st.markdown(f"#### 📋 Video To-Do Queue ({todo_cnt} To-Do · {inprog_cnt} In Progress · {done_cnt} Done)")
+    all_pl_names = sorted({str(t.get("playlist_name") or "(General)").strip() for t in all_todos})
+    f_c1, f_c2 = st.columns([1.4, 1.0])
+    with f_c1:
+        filter_pl = st.selectbox(
+            "Filter by Playlist:",
+            options=["All Playlists"] + all_pl_names,
+            index=0,
+            key=f"todo_filt_pl_{sel_cid}",
+        )
+    with f_c2:
+        filter_st = st.selectbox(
+            "Filter by Status:",
+            options=["all", "todo", "in_progress", "done", "skipped"],
+            index=0,
+            format_func=lambda s: {
+                "all": "All Statuses",
+                "todo": "📝 To-Do Only",
+                "in_progress": "⚡ In Progress",
+                "done": "✅ Done",
+                "skipped": "⏭️ Skipped",
+            }.get(s, s),
+            key=f"todo_filt_st_{sel_cid}",
+        )
+
+    filtered_todos = [
+        t for t in all_todos
+        if (filter_pl == "All Playlists" or (t.get("playlist_name") or "(General)").strip() == filter_pl)
+        and (filter_st == "all" or t.get("status") == filter_st)
+    ]
+
+    if not filtered_todos:
+        st.info("No To-Do videos match this filter. Add a custom title below!")
+    else:
+        status_opts = ["todo", "in_progress", "done", "skipped"]
+        status_labels = {"todo": "📝 To-Do", "in_progress": "⚡ Active", "done": "✅ Done", "skipped": "⏭️ Skip"}
+        for t in filtered_todos:
+            tid = str(t["id"])
+            is_short_t = (t.get("content_type") == "short")
+            fmt_badge = "📱 Short (45s)" if is_short_t else f"📺 Long ({float(t.get('target_minutes') or 7.0):.1f}m)"
+            with st.container(border=True):
+                tc1, tc2, tc3 = st.columns([2.5, 0.85, 0.95])
+                with tc1:
+                    st.markdown(f"**{t['title']}**")
+                    st.caption(
+                        f"📂 `{t.get('playlist_name') or 'General'}` · {fmt_badge}"
+                        + (f" · 💡 {t.get('notes')}" if t.get("notes") else "")
+                    )
+                with tc2:
+                    cur_s = t.get("status") if t.get("status") in status_opts else "todo"
+                    new_s = st.selectbox(
+                        "Status",
+                        options=status_opts,
+                        index=status_opts.index(cur_s),
+                        format_func=lambda s: status_labels.get(s, s),
+                        label_visibility="collapsed",
+                        key=f"todo_st_{tid}",
+                    )
+                    if new_s != cur_s:
+                        db.update_channel_todo_status(tid, new_s)
+                        st.rerun()
+                with tc3:
+                    if st.button("🎬 Create → Step 1", type="primary", use_container_width=True, key=f"todo_go_{tid}"):
+                        _launch_todo_item_into_step1(sel_cid, sel_title, t, youtube_playlists=yt_playlists)
+                        st.rerun()
+
+    # 4. Add Custom Video To-Do Item
+    with st.expander("➕ Add Custom Video Title to This Channel's To-Do Queue", expanded=False):
+        nt1, nt2, nt3 = st.columns([1.8, 1.0, 0.8])
+        with nt1:
+            new_todo_title = st.text_input("Video Title / Topic:", placeholder="e.g., How Cloudflare Stops DDoS Attacks (Visualized)", key=f"todo_add_title_{sel_cid}")
+        with nt2:
+            pl_suggest_opts = [p["title"] for p in curated_pls] + ["General"]
+            new_todo_pl = st.selectbox("Playlist:", options=pl_suggest_opts, key=f"todo_add_pl_{sel_cid}")
+        with nt3:
+            new_todo_fmt = st.selectbox("Format:", options=["long", "short"], format_func=lambda f: "📺 Long (7m)" if f == "long" else "📱 Short (45s)", key=f"todo_add_fmt_{sel_cid}")
+        new_todo_notes = st.text_input("Visual / Hook Notes (optional):", placeholder="Key animated diagrams or hook angle...", key=f"todo_add_notes_{sel_cid}")
+        if st.button("➕ Add to Channel To-Do Queue", use_container_width=True, key=f"todo_add_btn_{sel_cid}"):
+            if new_todo_title.strip():
+                db.upsert_channel_todo(
+                    channel_id=sel_cid,
+                    playlist_name=new_todo_pl,
+                    title=new_todo_title.strip(),
+                    content_type=new_todo_fmt,
+                    target_minutes=0.75 if new_todo_fmt == "short" else float(prof.get("default_target_minutes") or 7.0),
+                    priority_order=len(all_todos) + 1,
+                    status="todo",
+                    notes=new_todo_notes.strip(),
+                )
+                st.success(f"✅ Added '{new_todo_title.strip()}' to {sel_title}'s To-Do Queue!")
+                st.rerun()
+
+
 # ==============================================================================
 # PRE-STEP (STEP 0) — CHANNEL, BRANDING & STRATEGY CALENDAR
 # ==============================================================================
@@ -3652,13 +4057,13 @@ if step == 0:
 
     selected_ch_auth_ok = True
     with st.container(border=True):
-        if all_connected_channels:
+        if all_studio_channels:
             ch_labels: List[str] = []
             ch_by_label: Dict[str, Optional[Dict[str, Any]]] = {}
             default_ch_idx = 0
             cur_cid = st.session_state.get("omni_channel_id", "")
 
-            for i, ch in enumerate(all_connected_channels):
+            for i, ch in enumerate(all_studio_channels):
                 cid = ch.get("channel_id") or ""
                 base_lbl = _format_channel_label(ch, with_icon=True)
                 lbl = base_lbl
@@ -3692,21 +4097,18 @@ if step == 0:
                         st.session_state["omni_channel_title"] = new_ctitle
                         st.session_state["omni_playlist_id"] = "NONE"
                         st.session_state["omni_playlist_title"] = "(No Playlist)"
-                        # Apply saved per-channel Primary Language & Niche profile (or smart channel default)
-                        ch_prof_sw = db.get_channel_profile(new_cid) or {}
-                        saved_ch_niche = (ch_prof_sw.get("default_niche") or "").strip()
-                        saved_ch_lang = (ch_prof_sw.get("default_language") or "").strip() or infer_default_channel_language(
-                            new_ctitle, saved_ch_niche
+                        _apply_channel_defaults_to_session(
+                            new_cid,
+                            new_ctitle,
+                            force=not bool(st.session_state.get("agent1_output")),
                         )
-                        if not st.session_state.get("agent1_output"):
-                            if saved_ch_lang in SUPPORTED_LANGUAGES:
-                                st.session_state["omni_language"] = saved_ch_lang
-                            if saved_ch_niche in SUPPORTED_NICHES:
-                                st.session_state["omni_niche"] = saved_ch_niche
-                        # Smart auto-suggest Religious & Devotional niche/BGM if channel looks devotional
+                        # Smart auto-suggest Religious & Devotional BGM if channel looks devotional without explicit preset
                         low_c = new_ctitle.lower()
-                        if any(k in low_c for k in ("shyam", "bhakti", "dharm", "katha", "ram", "krishna", "shiv", "devotion", "spirit", "relig", "temple", "sanatan", "gita")):
-                            if not saved_ch_niche and "Religious & Devotional" in SUPPORTED_NICHES:
+                        ch_prof_sw = db.get_channel_profile(new_cid) or {}
+                        if not (ch_prof_sw.get("default_bgm_preset") or "").strip() and any(
+                            k in low_c for k in ("shyam", "bhakti", "dharm", "katha", "ram", "krishna", "shiv", "devotion", "spirit", "relig", "temple", "sanatan", "gita")
+                        ):
+                            if "Religious & Devotional" in SUPPORTED_NICHES:
                                 st.session_state["omni_niche"] = "Religious & Devotional"
                             for b_k in BGM_SCORE_PRESETS.keys():
                                 if "Indian Devotional" in b_k:
@@ -3719,13 +4121,16 @@ if step == 0:
                     st.session_state["omni_playlist_title"] = "(No Playlist)"
 
             sel_cid = st.session_state.get("omni_channel_id", "")
+            is_local_ch_profile = bool(sel_cid and not sel_cid.startswith("UC"))
             sel_creds = None
-            if sel_cid:
+            if sel_cid and not is_local_ch_profile:
                 sel_creds, _ = get_valid_youtube_credentials(cfg, db, channel_id=sel_cid)
                 selected_ch_auth_ok = sel_creds is not None
+            elif is_local_ch_profile:
+                selected_ch_auth_ok = False
 
             with pl_col:
-                if sel_cid:
+                if sel_cid and selected_ch_auth_ok:
                     playlists = list_user_youtube_playlists(cfg, db, channel_id=sel_cid)
                     pl_map: Dict[str, str] = {"(No Playlist)": "NONE"}
                     for pl in playlists:
@@ -3745,12 +4150,31 @@ if step == 0:
                     )
                     st.session_state["omni_playlist_id"] = pl_map[picked_pl_lbl]
                     st.session_state["omni_playlist_title"] = picked_pl_lbl.replace("📂 ", "")
+                elif sel_cid and is_local_ch_profile:
+                    prof_lpl = db.get_channel_profile(sel_cid) or {}
+                    try:
+                        loc_pls = [p["title"] for p in json.loads(prof_lpl.get("default_playlists_json") or "[]") if isinstance(p, dict) and p.get("title")]
+                    except Exception:
+                        loc_pls = []
+                    picked_lpl = st.selectbox(
+                        f"📂 Planned Channel Playlists ({len(loc_pls)} ready):",
+                        options=["(No Playlist)"] + [f"📂 {t}" for t in loc_pls],
+                        index=0,
+                        key=f"prestep_local_pl_sel_{sel_cid}",
+                    )
+                    st.session_state["omni_playlist_id"] = "NONE"
+                    st.session_state["omni_playlist_title"] = picked_lpl.replace("📂 ", "")
                 else:
                     st.selectbox("📂 Target Playlist:", options=["(Connect/Select Channel First)"], disabled=True, key="prestep_pl_disabled")
 
             if sel_cid:
                 if selected_ch_auth_ok:
-                    st.success(f"✅ **{st.session_state.get('omni_channel_title')}** is connected and ready for direct publishing.")
+                    st.success(f"✅ **{st.session_state.get('omni_channel_title')}** is connected and ready for direct publishing (channel defaults auto-applied).")
+                elif is_local_ch_profile:
+                    st.info(
+                        f"🧪 **{st.session_state.get('omni_channel_title')}** is loaded with full Branding, Playlists, Video To-Do Queue, and Default Voice/BGM/SFX! "
+                        f"You can create videos immediately — connect Google OAuth below whenever you want 1-click direct YouTube uploads."
+                    )
                 else:
                     st.warning(
                         f"⚠️ **{st.session_state.get('omni_channel_title')} needs quick reconnection** — "
@@ -3798,15 +4222,18 @@ if step == 0:
     cur_ch_id_s0 = st.session_state.get("omni_channel_id", "")
     cur_ch_title_s0 = st.session_state.get("omni_channel_title", "Connected Channel")
     if cur_ch_id_s0:
-        ch_tab0, ch_tab1, ch_tab2 = st.tabs([
+        ch_tab_todo, ch_tab1, ch_tab0, ch_tab2 = st.tabs([
+            "📋 Video To-Do Queue & Playlists",
+            "🎨 Channel Branding (Name, Pic, Banner, Bio & Defaults)",
             "📊 Channel Stats & Videos",
-            "🎨 Channel Branding (Pic, Banner, Bio & Keywords)",
-            "📅 Monthly Strategy Calendar (Weekly 1 Long + 10 Shorts)",
+            "📅 Monthly Strategy Calendar",
         ])
-        with ch_tab0:
-            _render_channel_stats_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok, all_connected_channels)
+        with ch_tab_todo:
+            _render_channel_todo_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok)
         with ch_tab1:
             _render_channel_branding_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok)
+        with ch_tab0:
+            _render_channel_stats_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok, all_connected_channels)
         with ch_tab2:
             _render_channel_calendar_tab(cur_ch_id_s0, cur_ch_title_s0)
 
@@ -3953,6 +4380,35 @@ elif step == 1:
             '<h2 class="omni-section-h2">Topic, Titles &amp; Storyboard Plan<span class="accent-dot">.</span></h2>',
             unsafe_allow_html=True,
         )
+
+        # Quick-Pick Bar from Selected Channel's Video To-Do Queue!
+        s1_active_cid = st.session_state.get("omni_channel_id", "")
+        s1_active_ctitle = st.session_state.get("omni_channel_title", "")
+        if s1_active_cid:
+            s1_pending_todos = [
+                t for t in db.list_channel_todos(s1_active_cid)
+                if t.get("status") in ("todo", "in_progress")
+            ]
+            if s1_pending_todos:
+                with st.container(border=True):
+                    qt_c1, qt_c2 = st.columns([2.1, 0.9])
+                    with qt_c1:
+                        todo_opt_map = {
+                            f"{'📱' if t.get('content_type') == 'short' else '📺'} [{t.get('playlist_name') or 'General'}] {t['title']}": t
+                            for t in s1_pending_todos
+                        }
+                        picked_qt_lbl = st.selectbox(
+                            f"📋 Pick Next Video from {s1_active_ctitle}'s To-Do Queue ({len(s1_pending_todos)} planned):",
+                            options=list(todo_opt_map.keys()),
+                            index=0,
+                            key=f"s1_quick_todo_sel_{s1_active_cid}",
+                        )
+                    with qt_c2:
+                        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                        if st.button("⚡ Load Topic & Channel Defaults", use_container_width=True, key=f"s1_quick_todo_load_{s1_active_cid}"):
+                            _launch_todo_item_into_step1(s1_active_cid, s1_active_ctitle, todo_opt_map[picked_qt_lbl])
+                            st.toast(f"Loaded '{todo_opt_map[picked_qt_lbl]['title'][:42]}' + {s1_active_ctitle} audio defaults!", icon="📋")
+                            st.rerun()
 
         with st.container(border=True):
             fmt_options = ["long_and_short", "short_only"]

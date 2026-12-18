@@ -176,18 +176,47 @@ class OmniDatabase:
                 CREATE TABLE IF NOT EXISTS channel_profiles (
                     channel_id TEXT PRIMARY KEY,
                     channel_title TEXT DEFAULT '',
+                    suggested_name TEXT DEFAULT '',
+                    suggested_handle TEXT DEFAULT '',
+                    reference_channels TEXT DEFAULT '',
                     description TEXT DEFAULT '',
                     keywords TEXT DEFAULT '',
                     country TEXT DEFAULT 'IN',
                     default_niche TEXT DEFAULT '',
                     default_language TEXT DEFAULT '',
                     default_dub_languages TEXT DEFAULT '',
+                    default_bgm_preset TEXT DEFAULT '',
+                    default_voice_id TEXT DEFAULT '',
+                    default_voice_rate TEXT DEFAULT '+4%',
+                    default_sfx_profile TEXT DEFAULT 'auto',
+                    default_video_engine TEXT DEFAULT 'code_motion_studio',
+                    default_target_minutes REAL DEFAULT 7.0,
+                    default_playlists_json TEXT DEFAULT '[]',
                     profile_pic_path TEXT DEFAULT '',
                     banner_path TEXT DEFAULT '',
                     weekly_long_goal INTEGER DEFAULT 1,
                     weekly_shorts_goal INTEGER DEFAULT 10,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS channel_todo_items (
+                    id TEXT PRIMARY KEY,
+                    channel_id TEXT NOT NULL,
+                    playlist_name TEXT DEFAULT '',
+                    title TEXT NOT NULL,
+                    content_type TEXT DEFAULT 'long',
+                    target_minutes REAL DEFAULT 7.0,
+                    priority_order INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'todo',
+                    project_id TEXT DEFAULT '',
+                    youtube_video_id TEXT DEFAULT '',
+                    notes TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_todo_channel
+                    ON channel_todo_items(channel_id, status, priority_order);
 
                 CREATE TABLE IF NOT EXISTS channel_calendar_slots (
                     id TEXT PRIMARY KEY,
@@ -243,6 +272,16 @@ class OmniDatabase:
             for col_name, col_def in (
                 ("default_language", "TEXT DEFAULT ''"),
                 ("default_dub_languages", "TEXT DEFAULT ''"),
+                ("suggested_name", "TEXT DEFAULT ''"),
+                ("suggested_handle", "TEXT DEFAULT ''"),
+                ("reference_channels", "TEXT DEFAULT ''"),
+                ("default_bgm_preset", "TEXT DEFAULT ''"),
+                ("default_voice_id", "TEXT DEFAULT ''"),
+                ("default_voice_rate", "TEXT DEFAULT '+4%'"),
+                ("default_sfx_profile", "TEXT DEFAULT 'auto'"),
+                ("default_video_engine", "TEXT DEFAULT 'code_motion_studio'"),
+                ("default_target_minutes", "REAL DEFAULT 7.0"),
+                ("default_playlists_json", "TEXT DEFAULT '[]'"),
             ):
                 if col_name in cp_cols:
                     continue
@@ -1061,6 +1100,13 @@ class OmniDatabase:
             row = conn.execute("SELECT * FROM channel_profiles WHERE channel_id = ?", (cid,)).fetchone()
             return dict(row) if row else None
 
+    def list_channel_profiles(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM channel_profiles ORDER BY updated_at DESC, channel_title ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def upsert_channel_profile(self, channel_id: str, **fields: Any) -> Dict[str, Any]:
         cid = (channel_id or "").strip()
         if not cid:
@@ -1072,15 +1118,30 @@ class OmniDatabase:
             dubs_str = json.dumps([str(x).strip() for x in raw_dubs if str(x).strip()])
         else:
             dubs_str = str(raw_dubs or "")
+        raw_pls = fields.get("default_playlists_json", existing.get("default_playlists_json", "[]"))
+        if isinstance(raw_pls, (list, tuple, dict)):
+            pls_str = json.dumps(raw_pls, ensure_ascii=False)
+        else:
+            pls_str = str(raw_pls or "[]")
         rec = {
             "channel_id": cid,
             "channel_title": str(fields.get("channel_title", existing.get("channel_title", "")) or ""),
+            "suggested_name": str(fields.get("suggested_name", existing.get("suggested_name", "")) or ""),
+            "suggested_handle": str(fields.get("suggested_handle", existing.get("suggested_handle", "")) or ""),
+            "reference_channels": str(fields.get("reference_channels", existing.get("reference_channels", "")) or ""),
             "description": str(fields.get("description", existing.get("description", "")) or ""),
             "keywords": str(fields.get("keywords", existing.get("keywords", "")) or ""),
             "country": str(fields.get("country", existing.get("country", "IN")) or "IN"),
             "default_niche": str(fields.get("default_niche", existing.get("default_niche", "")) or ""),
             "default_language": str(fields.get("default_language", existing.get("default_language", "")) or ""),
             "default_dub_languages": dubs_str,
+            "default_bgm_preset": str(fields.get("default_bgm_preset", existing.get("default_bgm_preset", "")) or ""),
+            "default_voice_id": str(fields.get("default_voice_id", existing.get("default_voice_id", "")) or ""),
+            "default_voice_rate": str(fields.get("default_voice_rate", existing.get("default_voice_rate", "+4%")) or "+4%"),
+            "default_sfx_profile": str(fields.get("default_sfx_profile", existing.get("default_sfx_profile", "auto")) or "auto"),
+            "default_video_engine": str(fields.get("default_video_engine", existing.get("default_video_engine", "code_motion_studio")) or "code_motion_studio"),
+            "default_target_minutes": float(fields.get("default_target_minutes", existing.get("default_target_minutes", 7.0)) or 7.0),
+            "default_playlists_json": pls_str,
             "profile_pic_path": str(fields.get("profile_pic_path", existing.get("profile_pic_path", "")) or ""),
             "banner_path": str(fields.get("banner_path", existing.get("banner_path", "")) or ""),
             "weekly_long_goal": max(0, int(fields.get("weekly_long_goal", existing.get("weekly_long_goal", 1)) or 1)),
@@ -1091,19 +1152,32 @@ class OmniDatabase:
             conn.execute(
                 """
                 INSERT INTO channel_profiles (
-                    channel_id, channel_title, description, keywords, country,
+                    channel_id, channel_title, suggested_name, suggested_handle, reference_channels,
+                    description, keywords, country,
                     default_niche, default_language, default_dub_languages,
-                    profile_pic_path, banner_path,
+                    default_bgm_preset, default_voice_id, default_voice_rate,
+                    default_sfx_profile, default_video_engine, default_target_minutes,
+                    default_playlists_json, profile_pic_path, banner_path,
                     weekly_long_goal, weekly_shorts_goal, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(channel_id) DO UPDATE SET
                     channel_title=excluded.channel_title,
+                    suggested_name=excluded.suggested_name,
+                    suggested_handle=excluded.suggested_handle,
+                    reference_channels=excluded.reference_channels,
                     description=excluded.description,
                     keywords=excluded.keywords,
                     country=excluded.country,
                     default_niche=excluded.default_niche,
                     default_language=excluded.default_language,
                     default_dub_languages=excluded.default_dub_languages,
+                    default_bgm_preset=excluded.default_bgm_preset,
+                    default_voice_id=excluded.default_voice_id,
+                    default_voice_rate=excluded.default_voice_rate,
+                    default_sfx_profile=excluded.default_sfx_profile,
+                    default_video_engine=excluded.default_video_engine,
+                    default_target_minutes=excluded.default_target_minutes,
+                    default_playlists_json=excluded.default_playlists_json,
                     profile_pic_path=excluded.profile_pic_path,
                     banner_path=excluded.banner_path,
                     weekly_long_goal=excluded.weekly_long_goal,
@@ -1113,12 +1187,22 @@ class OmniDatabase:
                 (
                     rec["channel_id"],
                     rec["channel_title"],
+                    rec["suggested_name"],
+                    rec["suggested_handle"],
+                    rec["reference_channels"],
                     rec["description"],
                     rec["keywords"],
                     rec["country"],
                     rec["default_niche"],
                     rec["default_language"],
                     rec["default_dub_languages"],
+                    rec["default_bgm_preset"],
+                    rec["default_voice_id"],
+                    rec["default_voice_rate"],
+                    rec["default_sfx_profile"],
+                    rec["default_video_engine"],
+                    rec["default_target_minutes"],
+                    rec["default_playlists_json"],
                     rec["profile_pic_path"],
                     rec["banner_path"],
                     rec["weekly_long_goal"],
@@ -1127,6 +1211,126 @@ class OmniDatabase:
                 ),
             )
         return rec
+
+    # ------------------------------------------------------------------
+    # Channel Video To-Do Queue & Playlists
+    # ------------------------------------------------------------------
+    def list_channel_todos(
+        self,
+        channel_id: str,
+        *,
+        status: Optional[str] = None,
+        playlist_name: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        cid = (channel_id or "").strip()
+        if not cid:
+            return []
+        clauses = ["channel_id = ?"]
+        vals: List[Any] = [cid]
+        if status and status.strip().lower() != "all":
+            clauses.append("status = ?")
+            vals.append(status.strip().lower())
+        if playlist_name and playlist_name.strip().lower() != "all":
+            clauses.append("playlist_name = ?")
+            vals.append(playlist_name.strip())
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM channel_todo_items
+                WHERE {' AND '.join(clauses)}
+                ORDER BY priority_order ASC, created_at ASC
+                """,
+                tuple(vals),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_channel_todo(
+        self,
+        *,
+        todo_id: Optional[str] = None,
+        channel_id: str,
+        playlist_name: str = "",
+        title: str,
+        content_type: str = "long",
+        target_minutes: float = 7.0,
+        priority_order: int = 0,
+        status: str = "todo",
+        project_id: str = "",
+        youtube_video_id: str = "",
+        notes: str = "",
+    ) -> str:
+        tid = (todo_id or "").strip() or f"todo_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        norm_type = "short" if (content_type or "").strip().lower() == "short" else "long"
+        norm_status = (status or "todo").strip().lower()
+        if norm_status not in ("todo", "in_progress", "done", "skipped"):
+            norm_status = "todo"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_todo_items (
+                    id, channel_id, playlist_name, title, content_type,
+                    target_minutes, priority_order, status, project_id,
+                    youtube_video_id, notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    playlist_name=excluded.playlist_name,
+                    title=excluded.title,
+                    content_type=excluded.content_type,
+                    target_minutes=excluded.target_minutes,
+                    priority_order=excluded.priority_order,
+                    status=excluded.status,
+                    project_id=excluded.project_id,
+                    youtube_video_id=excluded.youtube_video_id,
+                    notes=excluded.notes,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    tid,
+                    channel_id.strip(),
+                    (playlist_name or "").strip(),
+                    (title or "").strip(),
+                    norm_type,
+                    float(target_minutes or (0.75 if norm_type == "short" else 7.0)),
+                    int(priority_order or 0),
+                    norm_status,
+                    (project_id or "").strip(),
+                    (youtube_video_id or "").strip(),
+                    (notes or "").strip(),
+                    now,
+                    now,
+                ),
+            )
+        return tid
+
+    def update_channel_todo_status(
+        self,
+        todo_id: str,
+        status: str,
+        *,
+        project_id: Optional[str] = None,
+        youtube_video_id: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> bool:
+        norm_status = (status or "todo").strip().lower()
+        if norm_status not in ("todo", "in_progress", "done", "skipped"):
+            raise ValueError(f"Unsupported todo status: {status}")
+        now = _utc_now()
+        sets = ["status = ?", "updated_at = ?"]
+        vals: List[Any] = [norm_status, now]
+        for col, v in (("project_id", project_id), ("youtube_video_id", youtube_video_id), ("notes", notes)):
+            if v is not None:
+                sets.append(f"{col} = ?")
+                vals.append(str(v).strip())
+        vals.append(todo_id.strip())
+        with self._connect() as conn:
+            cur = conn.execute(f"UPDATE channel_todo_items SET {', '.join(sets)} WHERE id = ?", tuple(vals))
+            return cur.rowcount > 0
+
+    def delete_channel_todo(self, todo_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM channel_todo_items WHERE id = ?", (todo_id.strip(),))
+            return cur.rowcount > 0
 
     def list_channel_calendar_slots(self, channel_id: str, month_key: str) -> List[Dict[str, Any]]:
         cid = (channel_id or "").strip()

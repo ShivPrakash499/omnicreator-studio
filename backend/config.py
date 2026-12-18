@@ -155,6 +155,10 @@ SUPPORTED_LANGUAGES: List[str] = [
     "Hinglish (Spirited Indian Mentor)",
     "Hindi (Expressive Storytelling)",
     "English (Global Dynamic)",
+    "English (US · Tech & System Design — Fireship/ByteByteGo)",
+    "English (US · Finance & Macro — Plain Bagel/Money & Macro)",
+    "English (US · Science & Physics — 3Blue1Brown/Veritasium)",
+    "English (US · Geopolitics & Essays — Wendover/PolyMatter)",
     "Spanish - LATAM (Español Latino)",
     "Spanish - Spain (Español)",
     "Portuguese - Brazil (Português BR)",
@@ -167,6 +171,14 @@ SUPPORTED_LANGUAGES: List[str] = [
     "Bengali (বাংলা Storytelling)",
     "Marathi (मराठी Storytelling)",
 ]
+
+SFX_AUDIO_PROFILES: Dict[str, str] = {
+    "auto": "🤖 Auto-Match Scene & Topic (Default)",
+    "tech_ui": "💻 Tech & System Design UI (Packet Clicks · Node Locks · Crisp Whooshes — Fireship/ByteByteGo)",
+    "finance_editorial": "💼 Finance & Macro Editorial (Chart Ticks · Whiteboard Sweeps · Milestone Chimes — Plain Bagel)",
+    "science_lab": "🔬 Physics & 3D Lab (Circuit Snaps · EM Field Blooms · Optics Shimmer — 3Blue1Brown/Veritasium)",
+    "geo_documentary": "🗺️ Geopolitics & Map Essay (Radar Sweeps · Timeline Ticks · Dossier Transitions — Wendover)",
+}
 
 NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {
     "Education": {
@@ -492,6 +504,21 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "Gripping investigative thriller documentary score at 96 BPM, crisp subtle clockwork ticking percussion, "
         "deep atmospheric sub-bass pulse, tense muted cello and dark piano motifs building continuous curiosity, "
         "strictly instrumental, no vocals"
+    ),
+    "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)": (
+        "Ultra-clean modern software architecture explainer score at 112 BPM, subtle glassy synth arpeggio, "
+        "crisp muted electronic hi-hat and minimal kick pulse, airy dark-mode lo-fi studio chords, "
+        "energetic yet unobtrusive tech documentary atmosphere, strictly instrumental, no vocals"
+    ),
+    "🔬 Curious Science & Piano Wonder (3Blue1Brown / Veritasium Style)": (
+        "Warm inquisitive mathematical and physics explainer soundtrack at 98 BPM inspired by 3Blue1Brown and Veritasium, "
+        "delicate felt acoustic piano arpeggios, soft resonant cello harmonics, subtle crystalline wonder swells, "
+        "thoughtful and inspiring aha-moment ambience, strictly instrumental, no vocals"
+    ),
+    "🗺️ Geopolitics & Business Essay (Wendover / PolyMatter Editorial Pulse)": (
+        "Sleek investigative video-essay score at 102 BPM inspired by Wendover Productions and PolyMatter, "
+        "taut muted marimba and pizzicato string eighth-note drive, subtle analytical cello swells, crisp clockwork "
+        "editorial precision, authoritative modern geopolitics and logistics atmosphere, strictly instrumental, no vocals"
     ),
     "🚀 Sci-Fi & Future Tech (Blade Runner Synth, Arpeggio & Deep Bass)": (
         "Futuristic Blade Runner style cyber-documentary soundtrack at 104 BPM, warm analog Vangelis-inspired synth "
@@ -1698,6 +1725,68 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
                 "edge_fallback": v_fb,
                 "style_prompt": st_prompt,
             }
+    # Reference-channel US English creator narrator profiles (live-verified Edge-TTS voices & pacing!)
+    if "fireship" in low or "bytebytego" in low or "system design" in low:
+        return {
+            "language_code": "en-US",
+            "youtube_code": "en",
+            "gemini_voice": "Fenrir",
+            "chirp3_voice": "en-US-Chirp3-HD-Fenrir",
+            "edge_voice": "en-US-AndrewMultilingualNeural",
+            "edge_fallback": "en-US-EricNeural",
+            "edge_rate": "+8%",
+            "edge_pitch": "+0Hz",
+            "style_prompt": (
+                "Razor-sharp, fast-paced American software engineering explainer inspired by Fireship and ByteByteGo. "
+                "Confident, witty, crystal-clear enunciation on technical acronyms (API, SQL, LLM, Kafka), tight rhythmic "
+                "pacing with zero filler."
+            ),
+        }
+    if "plain bagel" in low or "money & macro" in low or "finance & macro" in low:
+        return {
+            "language_code": "en-US",
+            "youtube_code": "en",
+            "gemini_voice": "Charon",
+            "chirp3_voice": "en-US-Chirp3-HD-Charon",
+            "edge_voice": "en-US-BrianMultilingualNeural",
+            "edge_fallback": "en-US-ChristopherNeural",
+            "edge_rate": "+2%",
+            "edge_pitch": "-1Hz",
+            "style_prompt": (
+                "Calm, trustworthy, analytical North American personal-finance educator inspired by The Plain Bagel "
+                "and Money & Macro. Sincere, measured cadence, crisp emphasis on dollar figures and percentages, zero hype."
+            ),
+        }
+    if "3blue1brown" in low or "veritasium" in low or "science & physics" in low:
+        return {
+            "language_code": "en-US",
+            "youtube_code": "en",
+            "gemini_voice": "Orus",
+            "chirp3_voice": "en-US-Chirp3-HD-Orus",
+            "edge_voice": "en-US-GuyNeural",
+            "edge_fallback": "en-US-AndrewNeural",
+            "edge_rate": "+4%",
+            "edge_pitch": "+0Hz",
+            "style_prompt": (
+                "Warm, deeply curious STEM educator inspired by 3Blue1Brown, Branch Education, and Veritasium. "
+                "Inviting wonder, thoughtful micro-pauses before intuitive breakthroughs, crystal-clear physical analogies."
+            ),
+        }
+    if "wendover" in low or "polymatter" in low or "geopolitics & essays" in low:
+        return {
+            "language_code": "en-US",
+            "youtube_code": "en",
+            "gemini_voice": "Charon",
+            "chirp3_voice": "en-US-Chirp3-HD-Charon",
+            "edge_voice": "en-US-ChristopherNeural",
+            "edge_fallback": "en-US-SteffanNeural",
+            "edge_rate": "+3%",
+            "edge_pitch": "-2Hz",
+            "style_prompt": (
+                "Authoritative, crisp American documentary video essayist inspired by Wendover Productions, PolyMatter, "
+                "and RealLifeLore. Steady editorial cadence, sharp geographic and economic inflection, engaging investigative flow."
+            ),
+        }
     return {
         "language_code": "en-US",
         "youtube_code": "en",
@@ -1705,6 +1794,8 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
         "chirp3_voice": "en-US-Chirp3-HD-Charon",
         "edge_voice": "en-US-GuyNeural",
         "edge_fallback": "en-US-AndrewMultilingualNeural",
+        "edge_rate": "+4%",
+        "edge_pitch": "-1Hz",
         "style_prompt": (
             "Dynamic, crisp, high-retention global US YouTube documentary host (Veritasium / Kurzgesagt pacing) "
             "with warm authoritative articulation, punchy curiosity hooks, and expressive pauses."

@@ -340,8 +340,10 @@ def synthesize_scene_voiceover(
         mp3_tmp = output_wav_path.with_suffix(".edge.mp3")
 
         async def _synth_edge(voice_name: str) -> None:
-            comm = edge_tts.Communicate(text=plain_text, voice=voice_name, rate="+8%", pitch="-2Hz")
-            await comm.save(str(mp3_tmp))
+            e_rate = str(vprof.get("edge_rate") or "+6%")
+            e_pitch = str(vprof.get("edge_pitch") or "-1Hz")
+            comm = edge_tts.Communicate(text=plain_text, voice=voice_name, rate=e_rate, pitch=e_pitch)
+            await asyncio.wait_for(comm.save(str(mp3_tmp)), timeout=20.0)
 
         for v_name in (vprof["edge_voice"], vprof["edge_fallback"]):
             try:
@@ -576,6 +578,18 @@ def _synthesize_hollywood_script_synced_score(
             "mahabharat", "hanuman", "temple", "spirit", "myth", "vedic", "gita", "bansuri", "tanpura",
         )
     )
+    is_tech_lofi = (not is_devotional) and any(
+        k in low_t for k in ("bytebytego", "fireship", "reducible", "system design", "lo-fi pulse", "kafka", "microservice", "kubernetes", "sql index")
+    )
+    is_science_wonder = (not is_devotional and not is_tech_lofi) and any(
+        k in low_t for k in ("3blue1brown", "veritasium", "branch education", "piano wonder", "physics", "transistor", "quantum", "optics", "electromagnetic", "relativity")
+    )
+    is_finance_doc = (not is_devotional and not is_tech_lofi and not is_science_wonder) and any(
+        k in low_t for k in ("plain bagel", "money & macro", "whiteboard finance", "executive finance", "roth ira", "401(k)", "mortgage", "federal reserve", "compound", "investing", "finance")
+    )
+    is_geo_essay = (not is_devotional and not is_tech_lofi and not is_science_wonder and not is_finance_doc) and any(
+        k in low_t for k in ("wendover", "polymatter", "reallifelore", "geopolitics & business essay", "editorial pulse", "supply chain", "logistics", "high-speed rail", "chokepoint")
+    )
     is_edu_tech = (not is_devotional) and any(
         k in low_t
         for k in ("education", "science", "physics", "math", "topper", "tech", "ai", "space", "finance", "gadget", "startup")
@@ -625,11 +639,43 @@ def _synthesize_hollywood_script_synced_score(
         kernel = np.ones(win, dtype=np.float32) / float(win)
         intensity = np.convolve(intensity, kernel, mode="same").astype(np.float32)
 
+    drum_weight = 0.30
+    tick_weight = 0.17
+    brass_weight = 0.25
+    ost_weight = 0.22
     if is_devotional:
         bpm = 96.0
         roots = np.array([73.42, 73.42, 55.00, 65.41], dtype=np.float32)
         melody = np.array([293.66, 329.63, 369.99, 440.00, 493.88, 587.33, 659.25], dtype=np.float32)
         is_minor = False
+    elif is_tech_lofi:
+        # ByteByteGo / Fireship / Reducible: crisp 112 BPM glassy arpeggio + clean muted beat
+        bpm = 112.0
+        roots = np.array([58.27, 65.41, 73.42, 65.41], dtype=np.float32)
+        melody = np.array([293.66, 349.23, 392.00, 440.00, 523.25, 587.33, 698.46], dtype=np.float32)
+        is_minor = True
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.16, 0.20, 0.16, 0.30
+    elif is_science_wonder:
+        # 3Blue1Brown / Veritasium / Branch Education: warm 98 BPM felt-piano wonder & subtle cello air
+        bpm = 98.0
+        roots = np.array([65.41, 73.42, 55.00, 61.74], dtype=np.float32)
+        melody = np.array([261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25], dtype=np.float32)
+        is_minor = False
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.08, 0.07, 0.20, 0.32
+    elif is_finance_doc:
+        # Plain Bagel / Money & Macro / Whiteboard Finance: calm 100 BPM editorial piano & light pulse
+        bpm = 100.0
+        roots = np.array([55.00, 65.41, 73.42, 61.74], dtype=np.float32)
+        melody = np.array([220.00, 261.63, 293.66, 329.63, 392.00, 440.00, 523.25], dtype=np.float32)
+        is_minor = False
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.11, 0.13, 0.18, 0.28
+    elif is_geo_essay:
+        # Wendover Productions / PolyMatter / RealLifeLore: taut 102 BPM marimba/pizzicato investigative pulse
+        bpm = 102.0
+        roots = np.array([65.41, 58.27, 51.91, 61.74], dtype=np.float32)
+        melody = np.array([261.63, 293.66, 311.13, 392.00, 415.30, 523.25, 587.33], dtype=np.float32)
+        is_minor = True
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.18, 0.21, 0.20, 0.29
     elif is_edu_tech:
         bpm = 116.0
         roots = np.array([55.00, 65.41, 73.42, 49.00], dtype=np.float32)
@@ -718,11 +764,11 @@ def _synthesize_hollywood_script_synced_score(
 
     mix = (
         0.34 * sub_bass * (0.75 + 0.35 * intensity)
-        + 0.25 * brass_pad * (0.70 + 0.40 * intensity)
-        + 0.22 * ostinato * (0.55 + 0.55 * intensity)
+        + brass_weight * brass_pad * (0.70 + 0.40 * intensity)
+        + ost_weight * ostinato * (0.55 + 0.55 * intensity)
         + 0.14 * lead_air * (0.50 + 0.50 * intensity)
-        + 0.30 * taiko_drums * np.clip((intensity - 0.52) * 1.9, 0.20, 1.15)
-        + 0.17 * cinema_ticks * np.clip((intensity - 0.42) * 1.6, 0.25, 1.05)
+        + drum_weight * taiko_drums * np.clip((intensity - 0.52) * 1.9, 0.20, 1.15)
+        + tick_weight * cinema_ticks * np.clip((intensity - 0.42) * 1.6, 0.25, 1.05)
         + 0.12 * cymbal_air * np.clip((intensity - 0.45) * 1.4, 0.22, 1.0)
     )
 
