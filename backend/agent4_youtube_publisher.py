@@ -543,7 +543,7 @@ def fetch_authenticated_channel_info(creds: Credentials) -> Dict[str, str]:
     try:
         resp = requests.get(
             "https://www.googleapis.com/youtube/v3/channels",
-            params={"part": "snippet,statistics", "mine": "true"},
+            params={"part": "snippet,statistics,brandingSettings", "mine": "true"},
             headers={"Authorization": f"Bearer {creds.token}"},
             timeout=10.0,
         )
@@ -552,15 +552,81 @@ def fetch_authenticated_channel_info(creds: Credentials) -> Dict[str, str]:
             if items:
                 ch = items[0]
                 snip = ch.get("snippet", {})
+                thumbs = snip.get("thumbnails") or {}
+                av_url = (
+                    (thumbs.get("high") or {}).get("url")
+                    or (thumbs.get("medium") or {}).get("url")
+                    or (thumbs.get("default") or {}).get("url")
+                    or ""
+                )
+                ban_url = ((ch.get("brandingSettings") or {}).get("image") or {}).get("bannerExternalUrl") or ""
                 return {
                     "channel_id": ch.get("id", ""),
-                    "channel_title": snip.get("title", ""),
-                    "custom_url": snip.get("customUrl", ""),
+                    "channel_title": (snip.get("title") or "").strip(),
+                    "custom_url": (snip.get("customUrl") or "").strip(),
                     "subscribers": ch.get("statistics", {}).get("subscriberCount", "0"),
+                    "avatar_url": av_url,
+                    "banner_url": ban_url,
                 }
     except Exception as exc:
         logger.debug("Channel lookup failed: %s", exc)
     return {}
+
+
+def sync_connected_youtube_channels_metadata(
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Fetches live channel title, @handle (`customUrl`), avatar URL, and banner URL from YouTube
+    Data API v3 for every OAuth-connected channel and updates SQLite `oauth_tokens` + `channel_profiles`
+    so channel renames / handle updates done in YouTube Studio appear immediately across Omni Studio.
+    """
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    updated_list: List[Dict[str, Any]] = []
+    for ch in list_connected_youtube_channels(cfg, database):
+        cid = (ch.get("channel_id") or "").strip()
+        if not cid:
+            continue
+        creds, rec = get_valid_youtube_credentials(cfg, database, channel_id=cid)
+        if not creds or not rec:
+            continue
+        info = fetch_authenticated_channel_info(creds)
+        live_title = (info.get("channel_title") or "").strip()
+        live_handle = (info.get("custom_url") or "").strip()
+        if not live_title:
+            continue
+        tok_d = dict(rec.get("token_dict") or {})
+        tok_d["connected_channel_id"] = cid
+        tok_d["connected_channel_title"] = live_title
+        if live_handle:
+            tok_d["connected_custom_url"] = live_handle
+        provider_key = rec.get("provider") or f"youtube:{cid}"
+        database.save_oauth_token(
+            provider_key,
+            tok_d,
+            account_email=live_handle or rec.get("account_email", ""),
+            channel_id=cid,
+            channel_title=live_title,
+            scopes=tok_d.get("scopes") or YOUTUBE_SCOPES,
+        )
+        prof = database.get_channel_profile(cid)
+        if prof is not None:
+            upd_fields: Dict[str, Any] = {"channel_title": live_title}
+            if live_handle:
+                upd_fields["suggested_handle"] = live_handle
+            database.upsert_channel_profile(cid, **upd_fields)
+        updated_list.append(
+            {
+                "channel_id": cid,
+                "channel_title": live_title,
+                "custom_url": live_handle,
+                "avatar_url": info.get("avatar_url", ""),
+                "banner_url": info.get("banner_url", ""),
+            }
+        )
+    return updated_list
 
 
 def list_user_youtube_playlists(

@@ -148,6 +148,7 @@ from backend.agent4_youtube_publisher import (
     list_user_youtube_playlists,
     push_youtube_localizations_and_captions,
     run_agent4_youtube_publish,
+    sync_connected_youtube_channels_metadata,
     update_youtube_channel_branding,
 )
 from backend.multilang_dubbing import (
@@ -1144,18 +1145,32 @@ def _merge_connected_and_studio_channels(connected_list: List[Dict[str, Any]]) -
     return merged
 
 
+# Sync live YouTube channel names & @handles once per session so renames in YouTube Studio appear immediately!
+if not st.session_state.get("_yt_channels_live_synced"):
+    try:
+        sync_connected_youtube_channels_metadata(cfg, db)
+    except Exception:
+        pass
+    st.session_state["_yt_channels_live_synced"] = True
+
 # Hydrate all connected YouTube channels + configured Studio Channel Profiles
 all_connected_channels = list_connected_youtube_channels(cfg, db)
 all_studio_channels = _merge_connected_and_studio_channels(all_connected_channels)
-if all_studio_channels and not st.session_state.get("omni_channel_id"):
-    first_ch = all_studio_channels[0]
-    st.session_state["omni_channel_id"] = first_ch.get("channel_id") or ""
-    st.session_state["omni_channel_title"] = first_ch.get("channel_title") or "Connected YouTube Channel"
-    _apply_channel_defaults_to_session(
-        st.session_state["omni_channel_id"],
-        st.session_state["omni_channel_title"],
-        force=False,
-    )
+if all_studio_channels:
+    cur_sel_cid = st.session_state.get("omni_channel_id") or ""
+    matched_cur_ch = next((c for c in all_studio_channels if (c.get("channel_id") or "") == cur_sel_cid), None)
+    if matched_cur_ch:
+        # Always keep session display title synced with the live channel title!
+        st.session_state["omni_channel_title"] = matched_cur_ch.get("channel_title") or st.session_state.get("omni_channel_title", "")
+    elif not cur_sel_cid:
+        first_ch = all_studio_channels[0]
+        st.session_state["omni_channel_id"] = first_ch.get("channel_id") or ""
+        st.session_state["omni_channel_title"] = first_ch.get("channel_title") or "Connected YouTube Channel"
+        _apply_channel_defaults_to_session(
+            st.session_state["omni_channel_id"],
+            st.session_state["omni_channel_title"],
+            force=False,
+        )
 
 # Handle OAuth 2.0 callback `?code=...` cleanly if Google redirected back to Streamlit
 query_code = st.query_params.get("code")
@@ -2996,26 +3011,30 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
         alt_txt = f" · Alternatives: `{'` / `'.join(alt_list)}`" if alt_list else ""
         rpm_txt = f" · 🎯 {bp_brand.get('rpm_range')}" if bp_brand.get("rpm_range") else ""
         reason_txt = bp_brand.get("rename_reason") or ""
+        already_renamed = sel_title.strip().lower() == sug_name_b.strip().lower()
         with st.container(border=True):
             rc_1, rc_2 = st.columns([2.2, 1.0])
             with rc_1:
-                st.markdown(f"#### 🏷️ Recommended Brand Upgrade: **{sug_name_b}** (`{sug_handle_b}`){rpm_txt}")
-                st.caption(f"Reference Benchmarks: **{ref_chs_b or 'Top US Creators'}**{alt_txt}")
-                if reason_txt:
-                    st.markdown(f"<small>{reason_txt}</small>", unsafe_allow_html=True)
+                if already_renamed:
+                    st.markdown(f"#### ✅ Active US Brand Identity: **{sel_title}** (`{sug_handle_b}`){rpm_txt}")
+                    st.caption(f"Reference Benchmarks: **{ref_chs_b or 'Top US Creators'}**")
+                else:
+                    st.markdown(f"#### 🏷️ Recommended Brand Upgrade: **{sug_name_b}** (`{sug_handle_b}`){rpm_txt}")
+                    st.caption(f"Reference Benchmarks: **{ref_chs_b or 'Top US Creators'}**{alt_txt}")
+                    if reason_txt:
+                        st.markdown(f"<small>{reason_txt}</small>", unsafe_allow_html=True)
             with rc_2:
                 studio_cust_url = (
                     f"https://studio.youtube.com/channel/{sel_cid}/editing/profile"
                     if sel_cid.startswith("UC")
                     else "https://studio.youtube.com"
                 )
-                st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+                st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
                 st.link_button(
-                    "✏️ Rename Name & Handle in YouTube Studio",
+                    "🌐 Open YouTube Studio Branding" if already_renamed else "✏️ Rename Name & Handle in YouTube Studio",
                     url=studio_cust_url,
                     use_container_width=True,
                 )
-                st.caption("YouTube requires changing channel Name & @Handle inside Studio Customization; Bio, Banner & Keywords push below via API.")
 
     niche_opts = list(SUPPORTED_NICHES)
     cur_niche_val = prof.get("default_niche") or st.session_state.get("omni_niche", niche_opts[0])
@@ -4080,7 +4099,7 @@ if step == 0:
             ch_labels.append(offline_lbl)
             ch_by_label[offline_lbl] = None
 
-            ch_col, pl_col = st.columns([1.25, 1.0])
+            ch_col, pl_col, sync_col = st.columns([1.25, 0.95, 0.55])
             with ch_col:
                 picked_ch_lbl = st.selectbox(
                     "📺 Target YouTube Channel:",
@@ -4166,6 +4185,23 @@ if step == 0:
                     st.session_state["omni_playlist_title"] = picked_lpl.replace("📂 ", "")
                 else:
                     st.selectbox("📂 Target Playlist:", options=["(Connect/Select Channel First)"], disabled=True, key="prestep_pl_disabled")
+
+            with sync_col:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "🔄 Sync YouTube",
+                    use_container_width=True,
+                    help="Pulls updated Channel Names, @Handles, Profile Pictures & Stats live from YouTube.",
+                    key="prestep_sync_yt_meta_btn",
+                ):
+                    with st.spinner("Syncing live channel names & branding from YouTube..."):
+                        synced_chs = sync_connected_youtube_channels_metadata(cfg, db)
+                        st.session_state["ch_stats_cache"] = {}
+                        st.session_state.pop("ch_overview_cache", None)
+                        st.session_state.pop("prestep_channel_sel", None)
+                        st.session_state["_yt_channels_live_synced"] = True
+                    st.toast(f"Synced {len(synced_chs)} YouTube channel(s) live!", icon="🔄")
+                    st.rerun()
 
             if sel_cid:
                 if selected_ch_auth_ok:
