@@ -40,6 +40,51 @@ from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec
 logger = logging.getLogger("omni_studio.agent2")
 
 
+def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
+    """
+    Returns channel-authentic narration cadence, pause placement, and crisp on-screen label rules
+    matching the 4 flagship reference styles (ByteByteGo, The Plain Bagel, 3Blue1Brown, Wendover).
+    """
+    blob = f"{agent1.niche} {agent1.topic} {agent1.language_tone} {agent1.selected_title}".lower()
+    if any(k in blob for k in ("bytebytego", "fireship", "reducible", "system design", "ai & future tech", "coding", "stripe", "kafka", "redis", "kubernetes", "sql", "microservice", "llm", "api", "payment")):
+        return (
+            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — BYTEBYTEGO / FIRESHIP (SYSTEM DESIGN & TECH):\n"
+            "  - Cadence: Calm, confident senior software engineer at ~150 WPM. Write crisp 11-16 word declarative sentences.\n"
+            "  - Structure: Use clean Limitation -> Mechanism pivots ('A simple retry fails because... Instead, Stripe attaches an idempotency key.'). Avoid hype filler or repetitive rhetorical questions.\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` right after short numbered headers ('One, Idempotency Keys. <break time=\"0.45s\"/> ...') and right before architecture/formula takeaways.\n"
+            "  - Concrete Anchors: Include real engineering terms, payloads, metrics, or modular formulas ('10,000 TPS', 'HTTP 409', 'UUID v4', 'Reliability = Key + Lock + Ledger') so motion graphics render crisp labeled boxes, code snippets, and equations.\n"
+            "  - `on_screen_callout`: Strictly 2-4 crisp whiteboard words (e.g., 'Idempotency Key', 'Double-Charge Trap', 'Distributed Lock').\n\n"
+        )
+    if any(k in blob for k in ("plain bagel", "money & macro", "whiteboard finance", "personal finance", "finance", "roth ira", "401(k)", "mortgage", "tax", "compound", "federal reserve", "inflation", "etf", "stock")):
+        return (
+            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — THE PLAIN BAGEL / MONEY & MACRO (FINANCE & MACRO):\n"
+            "  - Cadence: Calm, trustworthy, analytical North American finance educator at ~145 WPM. Zero hype or get-rich-quick exaggeration.\n"
+            "  - Structure: Ground every concept in exact dollar figures, percentages, and side-by-side tradeoffs ('At 7% annually, $500 a month compounds to $1.04 million over 36 years.').\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before surprising math revelations, tax-bracket transitions, or fee-drag totals.\n"
+            "  - Concrete Anchors: Embed crisp numbers and formulas ('22% Marginal Rate', 'FV = PMT * ((1+r)^n - 1)/r', '0.75% Expense Drag') so charts and waterfall breakdowns stay quantitative.\n"
+            "  - `on_screen_callout`: Strictly 2-4 crisp executive words (e.g., 'Tax-Free Growth', '22% Bracket Cliff', 'Compound Curve').\n\n"
+        )
+    if any(k in blob for k in ("3blue1brown", "veritasium", "branch education", "science & space", "education", "tutorials", "physics", "quantum", "transistor", "circuit", "electric", "satellite", "gps", "fiber optic", "relativity", "math")):
+        return (
+            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — 3BLUE1BROWN / VERITASIUM / BRANCH EDUCATION (SCIENCE & STEM):\n"
+            "  - Cadence: Warm, deeply curious STEM explainer at ~145 WPM. Build physical intuition FIRST, then reveal the mathematical or physical law.\n"
+            "  - Structure: Contrast naive intuition against reality ('Most people assume electrons race down the wire. In reality, energy flows through the surrounding field.').\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before aha-moment insights and key equations.\n"
+            "  - Concrete Anchors: Name real physical quantities, scales, and formulas ('0.1 mm/s Drift', 'S = (1/mu0)(E x B)', '38 Microseconds/Day') so the 3D/blackboard animation visualizes genuine physics.\n"
+            "  - `on_screen_callout`: Strictly 2-4 crisp blackboard words (e.g., 'Poynting Vector', 'Silicon Gate', 'Time Dilation').\n\n"
+        )
+    if any(k in blob for k in ("wendover", "polymatter", "reallifelore", "history & geopolitics", "business & case", "geopolitics", "supply chain", "logistics", "chokepoint", "rail", "nvidia", "tsmc", "airline", "shipping", "semiconductor")):
+        return (
+            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — WENDOVER PRODUCTIONS / POLYMATTER / REALLIFELORE (GEOPOLITICS & LOGISTICS):\n"
+            "  - Cadence: Authoritative, incisive video-essay narrator at ~148 WPM. Crisp cause-and-effect chains connecting geography, economics, and engineering.\n"
+            "  - Structure: Lead with a striking scale contrast or logistical paradox, then trace the route/cost step-by-step across regions.\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` on geographic pivots, corridor bottlenecks, and cost-multiplier reveals.\n"
+            "  - Concrete Anchors: Include real regions, corridors, tonnage, distances, and dollar costs ('21% Global Oil', 'Strait of Malacca', '$1.2B per Mile', '90% Advanced Chips').\n"
+            "  - `on_screen_callout`: Strictly 2-4 crisp cartographic words (e.g., 'Malacca Bottleneck', '10x Rail Cost', 'TSMC Supply Web').\n\n"
+        )
+    return ""
+
+
 def _compute_chapters_markdown(scenes: List[SceneClipSpec]) -> str:
     seen_labels: List[str] = []
     lines: List[str] = []
@@ -306,6 +351,7 @@ def run_agent2_scene_scripting(
                 for b in agent1.storyboard_beats
                 if (b.retention_device or "").strip()
             )
+            channel_craft_block = _channel_narration_craft_guide(agent1)
             prompt = (
                 f"You are Agent 2 — an Award-Winning Film Director & Vocal Scriptwriter inside OMNI STUDIO.\n"
                 f"Topic: {agent1.topic} | Niche: {agent1.niche} | Language & Tone: {agent1.language_tone}\n"
@@ -325,12 +371,13 @@ def run_agent2_scene_scripting(
                 f"Opening Hook Direction: {agent1.hook_script_0_45s}\n"
                 f"Climax Misconception Reveal: {agent1.climax_misconception_aha}\n"
                 f"Chapter Retention Hooks (weave these curiosity loops & pattern interrupts naturally into the corresponding chapter's narration & visuals):\n{retention_hooks_summary}\n\n"
+                f"{channel_craft_block}"
                 f"{char_bible_block}"
                 f"{prev_story_block}"
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
                 f"into breathtaking, filmable, high-retention {'9:16 VERTICAL YOUTUBE SHORT cinema (fast 4-7 second cuts, centered vertical portrait framing, zero filler)' if is_short_only else 'cinema (8-12 seconds each)'}:\n"
-                f"1. `voiceover_text`: Natural, punchy, non-repetitive narration ({vo_lang_rule}; {'~12-17 spoken words per 5-6s vertical Short scene so it feels electric and complete inside the Short' if is_short_only else '~18-26 spoken words per 10s scene so it aligns tightly with 8-12s cuts'}).\n"
-                f"2. `ssml_voice_cues`: Same narration enhanced with {ssml_style_desc} and `<break time=\"0.4s\"/>` dramatic pauses before reveals.\n"
+                f"1. `voiceover_text`: Natural, punchy, human-paced non-repetitive narration ({vo_lang_rule}; {'~12-17 spoken words per 5-6s vertical Short scene so it feels electric and complete inside the Short' if is_short_only else '~18-26 spoken words per 10s scene matching ~150 WPM with natural visual-settle breathing room'}).\n"
+                f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, formulas, or diagram pivots.\n"
                 f"3. `visual_prompt_veo_omni` (CRITICAL — STRICT ZERO-DEFECT CINEMA FORMULA FOR GEMINI OMNI 1.2 FLASH & VEO 3.1):\n"
                 f"   Every single scene prompt MUST be 55-95 words of PURE ASCII ENGLISH (NEVER mix Hindi/Devanagari or foreign words inside `visual_prompt_veo_omni`!) containing ALL FIVE layers:\n"
                 f"   (a) PURE FRAMING & PERSPECTIVE (strictly alternate consecutive scenes: Wide Aerial Establishing -> Low-Angle Forward Tracking -> Intimate Macro Close-Up -> Smooth Circular Orbital View -> High Bird's-Eye Overhead -> Graceful Slow-Motion Close-Up -> Foreground Parallax Reveal -> Horizon Pull-Back). NEVER write film hardware or rig names ('ARRI', 'Panavision', 'RED', 'Kodak', 'Steadicam', 'gimbal', 'dolly', 'crane', 'drone', 'tripod', 'Camera') — AI video models literally draw physical video cameras in the middle of the scene when you name them!\n"

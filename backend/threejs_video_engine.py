@@ -63,6 +63,9 @@ THREEJS_STYLE_PRESETS: Dict[str, Dict[str, Any]] = {
 TUTORIAL_NON_ROBLOX_STYLES: Tuple[str, ...] = ("topperslab_edu_3d", "motion_canvas_2d", "pixel_explainer_3d")
 MOTION_CANVAS_STYLES: Tuple[str, ...] = ("topperslab_edu_3d", "motion_canvas_2d")
 _MOTION_VARIANTS: Tuple[str, ...] = (
+    "bytebytego_architecture",
+    "finance_waterfall_math",
+    "geopolitics_map_essay",
     "circuit_poynting_field",
     "myth_vs_truth",
     "particle_zoom_cutaway",
@@ -77,14 +80,50 @@ _MOTION_VARIANTS: Tuple[str, ...] = (
     "vector_equation_lab",
 )
 _MOTION_CYCLE: Tuple[str, ...] = (
+    "bytebytego_architecture",
+    "data_comparison_race",
+    "finance_waterfall_math",
+    "geopolitics_map_essay",
     "system_architecture_flow",
     "myth_vs_truth",
     "particle_zoom_cutaway",
-    "data_comparison_race",
-    "finance_growth_curve",
-    "circuit_poynting_field",
-    "ac_oscillation_cycle",
 )
+
+
+def infer_channel_visual_theme(agent1: Agent1Output) -> str:
+    """Maps a project's niche, language profile & topic to one of the 4 reference-channel visual themes."""
+    blob = f"{agent1.niche or ''} {agent1.language_tone or ''} {agent1.topic or ''}".lower()
+    if any(k in blob for k in ("fireship", "bytebytego", "system design", "ai & future tech", "stripe", "kafka", "sql", "redis", "llm", "chatgpt", "microservice", "kubernetes", "api", "database", "coding", "software", "programming")):
+        return "bytebytego_tech"
+    if any(k in blob for k in ("plain bagel", "money & macro", "whiteboard finance", "finance & investing", "roth ira", "401(k)", "mortgage", "federal reserve", "compound", "tax bracket", "investing", "s&p 500", "stock", "inflation", "hsa")):
+        return "plain_bagel_finance"
+    if any(k in blob for k in ("wendover", "polymatter", "reallifelore", "history & geopolitics", "geopolitics", "high-speed rail", "panama canal", "chokepoint", "supply chain", "asml", "nvidia monopoly", "boeing", "undersea cable", "shipping", "business & startups")):
+        return "wendover_geo"
+    return "blue3brown_science"
+
+
+def _validate_canvas_js_syntax(js_code: str) -> Tuple[bool, str]:
+    """Fast (<60ms) local Node check confirming AI-generated JS compiles cleanly inside `new Function('spec','helpers', code)`."""
+    node_exe = _find_node_executable()
+    if not node_exe:
+        return True, ""
+    try:
+        res = subprocess.run(
+            [
+                node_exe,
+                "-e",
+                "const fs=require('fs');const code=fs.readFileSync(0,'utf8');new Function('spec','helpers',code);",
+            ],
+            input=js_code,
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+        if res.returncode == 0:
+            return True, ""
+        return False, (res.stderr or res.stdout or "SyntaxError").strip()[:280]
+    except Exception as exc:
+        return True, str(exc)
 _EDU_VARIANTS = (
     "tutorial_pipeline_3d",
     "optics_mirror_lens",
@@ -395,10 +434,30 @@ def _infer_motion_variant_and_data(
         elif "mirror" in full_blob or "lens" in full_blob:
             equation = "1/f = 1/v + 1/u"
 
+    # Extract crisp bullets directly from spoken narration so every diagram box & bullet panel shows real topic content!
+    raw_vo = re.sub(r"<[^>]+>", " ", (scene.voiceover_text or "").strip())
+    raw_vo = re.sub(r"\s+", " ", raw_vo).strip()
+    vo_clauses = [c.strip(" ,;:-") for c in re.split(r"[.!?]+|,\s+(?=and |but |so |while |where )", raw_vo) if len(c.strip()) >= 12]
+    bullets = [c[:62] for c in vo_clauses[:3]] or [
+        (clean_ch or "Step 1: Input enters pipeline")[:60],
+        (raw_callout or "Step 2: Core engine processes")[:60],
+        "Step 3: Verified high-speed output",
+    ]
+
+    ch_theme = infer_channel_visual_theme(agent1)
+    if ch_theme == "bytebytego_tech" and mv in ("system_architecture_flow", "particle_zoom_cutaway", "myth_vs_truth"):
+        mv = "bytebytego_architecture" if prev_motion_variant != "bytebytego_architecture" else "data_comparison_race"
+    elif ch_theme == "plain_bagel_finance" and mv in ("system_architecture_flow", "finance_growth_curve"):
+        mv = "finance_waterfall_math" if prev_motion_variant != "finance_waterfall_math" else "data_comparison_race"
+    elif ch_theme == "wendover_geo" and mv not in ("data_comparison_race", "myth_vs_truth"):
+        mv = "geopolitics_map_essay" if prev_motion_variant != "geopolitics_map_essay" else "data_comparison_race"
+
     motion_data: Dict[str, Any] = {
+        "theme": ch_theme,
         "headline": headline,
         "subline": subline,
         "equation": equation,
+        "bullets": bullets,
         "myth_text": (clean_ch or "OLD ASSUMPTION").upper()[:32],
         "truth_text": (raw_callout or "REAL MECHANISM").upper()[:32],
     }
@@ -454,6 +513,8 @@ def _heuristic_scene_blueprint(
 
         return {
             "style_id": style_id,
+            "scene_index": idx,
+            "channel_visual_theme": infer_channel_visual_theme(agent1),
             "set_variant": set_variant,
             "motion_variant": motion_variant,
             "motion_data": motion_data,
@@ -495,6 +556,8 @@ def _heuristic_scene_blueprint(
     )
     return {
         "style_id": "motion_canvas_2d",
+        "scene_index": idx,
+        "channel_visual_theme": infer_channel_visual_theme(agent1),
         "set_variant": "tutorial_pipeline_3d",
         "motion_variant": motion_variant,
         "motion_data": motion_data,
@@ -684,7 +747,10 @@ def plan_threejs_scene_blueprint(
         logger.debug("AI 3D blueprint enrichment fell back to heuristic: %s", exc)
 
     if is_tutorial_no_roblox:
+        ch_theme = infer_channel_visual_theme(agent1)
         bp["style_id"] = style_id
+        bp["scene_index"] = int(scene.scene_index)
+        bp["channel_visual_theme"] = ch_theme
         bp["show_presenter"] = False
         bp["no_roblox_characters"] = True
         bp["characters"] = []
@@ -693,37 +759,63 @@ def plan_threejs_scene_blueprint(
         try:
             client = get_genai_client(cfg.gemini_api_key, location="global")
             if is_motion_canvas:
+                ch_theme = bp.get("channel_visual_theme") or infer_channel_visual_theme(agent1)
+                theme_guides = {
+                    "bytebytego_tech": (
+                        "CHANNEL VISUAL IDENTITY: **ByteByteGo / Fireship / Reducible**.\n"
+                        "- ALWAYS start with `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech')` (crisp BRIGHT clean whiteboard `#F8FAFC` with subtle dot grid — NEVER a dark black void!).\n"
+                        "- Draw crisp, clean rounded architecture boxes with `helpers.drawDiagramBox(...)`, animated labeled arrows with `helpers.drawLabeledArrow(...)` (use `crossedOut: true` for naive/broken paths!), live API/SQL/JSON trace cards with `helpers.drawCodeCard(...)`, staggered step explanations with `helpers.drawBulletPanel(...)`, and a modular equation at the bottom with `helpers.drawFormulaCard(...)`.\n"
+                        "- Keep node labels crisp (2–5 words), bold dark ink (`#0f172a`), vivid blue/emerald/purple/red accents, ZERO text overflow!"
+                    ),
+                    "plain_bagel_finance": (
+                        "CHANNEL VISUAL IDENTITY: **The Plain Bagel / Money & Macro / Whiteboard Finance**.\n"
+                        "- ALWAYS start with `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance')` (editorial midnight-navy `#091423` with institutional emerald `#10b981` & gold `#f59e0b`).\n"
+                        "- Draw animated compound curves, tax-bracket waterfall bars, bold dollar counters (`helpers.drawMetricPill`), side-by-side comparison boxes (`helpers.drawDiagramBox`), step-by-step takeaways (`helpers.drawBulletPanel`), and clear financial formulas (`helpers.drawFormulaCard`, e.g., `FV = PMT × ((1+r)^n - 1)/r`)."
+                    ),
+                    "blue3brown_science": (
+                        "CHANNEL VISUAL IDENTITY: **3Blue1Brown / Branch Education / Veritasium**.\n"
+                        "- ALWAYS start with `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science')` (deep physics blackboard `#070f20` with glowing cyan `#38bdf8`, warm gold `#facc15`, coral `#fb7185`).\n"
+                        "- Draw animated physics apparatus, electromagnetic waves, glowing vectors, zoom cutaways, mathematical equations (`helpers.drawFormulaCard`, e.g., `S = (1/μ₀)(E × B)`), and progressive callout cards (`helpers.drawDiagramBox` / `helpers.drawBulletPanel`)."
+                    ),
+                    "wendover_geo": (
+                        "CHANNEL VISUAL IDENTITY: **Wendover Productions / PolyMatter / RealLifeLore**.\n"
+                        "- ALWAYS start with `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo')` (matte dark cartographic slate `#0e1624` with warm amber `#f59e0b`, teal `#14b8a6`, crimson `#ef4444`).\n"
+                        "- Use `helpers.drawWorldMapStage(...)` for maps/trade corridors/chokepoints, animated comparison bars & timelines, `helpers.drawMetricPill(...)` for GDP/cost multipliers (`10× COST`), and `helpers.drawBulletPanel(...)` for concise documentary insights."
+                    ),
+                }
                 js_prompt = (
-                    f"Write a JavaScript function body for `function(spec, helpers)` that returns a smooth, high-motion "
-                    f"HTML5 Canvas 2D renderer `function(ctx, W, H, t, u) {{ ... }}` (where `t` is seconds and `u` is 0..1 progress) "
-                    f"in the exact visual quality of Veritasium / 3Blue1Brown / ByteByteGo / Kurzgesagt.\n"
-                    f"STRICT RULES:\n"
-                    f"1. ZERO Roblox characters, ZERO teachers, ZERO humans, ZERO faces — 100% pure animated motion graphics!\n"
-                    f"2. CONTINUOUS MOTION from u=0 to u=1: draw elements progressively using `helpers.prog(u, a, b)` + `helpers.easeOutCubic` / `helpers.easeOutBack`, "
-                    f"animate glowing particles/curves/gauges/waves continuously with `t`, and NEVER leave the canvas static!\n"
-                    f"3. Work cleanly on BOTH 16:9 Landscape (`W > H`) and 9:16 Portrait (`H > W`) by drawing onto a responsive virtual layout or scaling from 1920x1080.\n"
-                    f"4. Schedule 4-6 crisp animation-synced sound effects at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` "
-                    f"(allowed sfxName values: 'whoosh', 'pop', 'switch_snap', 'spark_burst', 'stamp_slam', 'tick', 'chime', 'power_bloom', 'hum_swell') "
-                    f"at the EXACT normalized timestamps `uPos` where visual reveals/impacts happen!\n"
-                    f"Available helpers:\n"
+                    f"Write a crash-proof JavaScript function body for `function(spec, helpers)` that returns a smooth, high-density "
+                    f"HTML5 Canvas 2D renderer `function(ctx, W, H, t, u) {{ ... }}` (where `t` is seconds and `u` is 0..1 progress).\n\n"
+                    f"{theme_guides.get(ch_theme, theme_guides['bytebytego_tech'])}\n\n"
+                    f"CRITICAL LAYOUT, READABILITY & RELIABILITY RULES (ZERO BLANK FRAMES!):\n"
+                    f"1. ALWAYS scale cleanly from virtual 1920×1080 inside your returned function:\n"
+                    f"   `ctx.save(); ctx.scale(W / 1920, H / 1080); ... your 1920x1080 drawing ...; ctx.restore();`\n"
+                    f"2. NEVER START BLANK: Call `helpers.drawTitleBanner(ctx, 1920, title, sub, helpers.prog(u, 0, 0.05), '{ch_theme}', '{int(scene.scene_index):02d}')` AND begin drawing the primary visual element by `u = 0.04` so frame 1 is ALREADY vivid and legible!\n"
+                    f"3. FILL 80%+ OF THE 1920×1080 CANVAS cleanly (use multi-column or 2-row balanced layouts between `y=170` and `y=990`; leave `y=1000..1080` uncluttered for subtitles). For horizontal flow rows, use at most 3 wide boxes (`w=440`, `x=80, 740, 1400`) so arrows have ~220px breathing room and labels never touch box headers; place `drawFormulaCard` ALONE centered on its own bottom row (never place side MetricPills on the same `y` as `drawFormulaCard`), and NEVER draw arrows behind or across text panels!\n"
+                    f"4. ADDITIVE CLAUSE-SYNCED MOTION: Build the diagram step-by-step across `u = 0.04 -> 0.85` using `helpers.prog(u, a, b)` so each new box, arrow, metric, code line, or formula pops in sync with the narration! Keep packets/curves/pulses moving smoothly with `t`.\n"
+                    f"5. ZERO ROBLOX CHARACTERS, ZERO HUMANS, ZERO FACES. Pure high-craft motion graphics, diagrams, text, numbers, code & formulas!\n"
+                    f"6. Schedule 4-6 crisp SFX cues at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` "
+                    f"(allowed sfxName: 'whoosh', 'pop', 'switch_snap', 'spark_burst', 'stamp_slam', 'tick', 'chime', 'power_bloom', 'hum_swell').\n\n"
+                    f"BUILT-IN CRASH-PROOF HELPERS (PREFER THESE — THEY HANDLE TEXT WRAPPING, SHADOWS & SPRING MOTION!):\n"
                     f"- `helpers.clamp(v, a, b)`, `helpers.lerp(a, b, t)`, `helpers.prog(u, a, b)`\n"
                     f"- `helpers.easeOutCubic(x)`, `helpers.easeInOutCubic(x)`, `helpers.easeOutBack(x)`, `helpers.easeOutElastic(x)`\n"
-                    f"- `helpers.drawStudioBackdrop(ctx, W, H, t, accentHex)`\n"
-                    f"- `helpers.drawRoundedRect(ctx, x, y, w, h, r)`\n"
-                    f"- `helpers.drawGlowCircle(ctx, x, y, r, colorHex, alpha, glowR)`\n"
-                    f"- `helpers.drawArrowHead(ctx, x, y, angle, size, colorHex)`\n"
-                    f"- `helpers.evalCubic(p0, p1, p2, p3, t)`\n"
-                    f"- `helpers.drawFlowCurve(ctx, p0, p1, p2, p3, t, progress, opts)`\n"
-                    f"- `helpers.drawParticleBurst(ctx, x, y, progress, color1, color2, count)`\n"
-                    f"- `helpers.drawBattery(ctx, cx, cy, scale, label)`\n"
-                    f"- `helpers.drawLightBulb(ctx, cx, cy, lit, scale, t)`\n"
-                    f"- `helpers.drawServerNode(ctx, cx, cy, w, h, title, sub, accentHex, active, t)`\n"
-                    f"- `helpers.drawStampBadge(ctx, cx, cy, text, colorHex, progress, rot)`\n"
-                    f"- `helpers.emitSfx(uPos, sfxName, gain, true)`\n\n"
-                    f"Topic: {agent1.topic} ({agent1.niche})\n"
-                    f"Scene {scene.scene_index} ({scene.chapter_label}): {scene.voiceover_text[:320]}\n"
-                    f"Visual direction: {scene.visual_prompt_veo_omni[:260]}\n"
-                    f"Return ONLY raw JavaScript statements ending with `return function(ctx, W, H, t, u) {{ ... }};` (no markdown fences, no outer function signature)."
+                    f"- `helpers.getTheme('{ch_theme}')`, `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, '{ch_theme}')`\n"
+                    f"- `helpers.drawTitleBanner(ctx, 1920, title, subtitle, progress, '{ch_theme}', '{int(scene.scene_index):02d}')`\n"
+                    f"- `helpers.drawDiagramBox(ctx, x, y, w, h, title, ['line1', 'line2'], accentColor, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawLabeledArrow(ctx, x1, y1, x2, y2, 'LABEL', color, progress, t, '{ch_theme}', {{ curveOffset: 0, crossedOut: false }})`\n"
+                    f"- `helpers.drawFormulaCard(ctx, cx, cy, 'A + B = C', 'short caption', color, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawCodeCard(ctx, x, y, w, h, 'TITLE', ['line 1', 'line 2'], activeIdx, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawBulletPanel(ctx, x, y, w, h, 'HEADING', ['pt 1', 'pt 2', 'pt 3'], color, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawMetricPill(ctx, cx, cy, '$1,000,000', 'LABEL', color, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, '{ch_theme}')`\n"
+                    f"- `helpers.drawRoundedRect(ctx, x, y, w, h, r)`, `helpers.drawGlowCircle(ctx, x, y, r, color, alpha, glowR)`, `helpers.drawFlowCurve(...)`, `helpers.drawParticleBurst(...)`, `helpers.drawBattery(...)`, `helpers.drawLightBulb(...)`, `helpers.drawStampBadge(...)`\n\n"
+                    f"SCENE CONTENT TO VISUALIZE:\n"
+                    f"- Topic: {agent1.topic} ({agent1.niche})\n"
+                    f"- Scene #{scene.scene_index} Chapter: {scene.chapter_label}\n"
+                    f"- On-Screen Callout: {scene.on_screen_callout}\n"
+                    f"- Exact Spoken Narration: {scene.voiceover_text[:420]}\n"
+                    f"- Visual Direction: {scene.visual_prompt_veo_omni[:320]}\n\n"
+                    f"Return ONLY valid raw JavaScript statements ending with `return function(ctx, W, H, t, u) {{ ... }};` (NO markdown fences, NO outer function wrapper)."
                 )
             elif is_tutorial_no_roblox:
                 js_prompt = (
@@ -761,7 +853,33 @@ def plan_threejs_scene_blueprint(
             js_code = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", js_code).strip()
             if "return" in js_code and len(js_code) > 80:
                 if is_motion_canvas:
-                    bp["custom_canvas_js"] = js_code
+                    syn_ok, syn_err = _validate_canvas_js_syntax(js_code)
+                    if not syn_ok:
+                        # 1 automatic fast syntax-repair retry so custom JS rarely ever falls back!
+                        fix_prompt = (
+                            f"Fix this JavaScript syntax error ({syn_err}) in the Canvas 2D function body below. "
+                            f"Return ONLY the corrected raw JavaScript body ending with `return function(ctx, W, H, t, u) {{ ... }};` "
+                            f"(no markdown fences):\n\n{js_code}"
+                        )
+                        try:
+                            inter_fix = call_interaction_with_fallback(
+                                client,
+                                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                                max_retries=1,
+                                input=fix_prompt,
+                            )
+                            fixed_code = re.sub(
+                                r"^```[a-zA-Z]*\s*|\s*```$",
+                                "",
+                                (getattr(inter_fix, "output_text", None) or "").strip(),
+                            ).strip()
+                            if fixed_code and _validate_canvas_js_syntax(fixed_code)[0]:
+                                js_code = fixed_code
+                                syn_ok = True
+                        except Exception:
+                            pass
+                    if syn_ok:
+                        bp["custom_canvas_js"] = js_code
                 else:
                     bp["custom_scene_js"] = js_code
         except Exception as exc:

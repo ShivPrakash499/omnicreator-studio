@@ -278,7 +278,7 @@
         if (spec.custom_canvas_js && String(spec.custom_canvas_js).trim()) {
           try {
             const sfxCollector = [];
-            const helpers = createMotionHelpers(sfxCollector, sceneDuration);
+            const helpers = createMotionHelpers(sfxCollector, sceneDuration, spec.channel_visual_theme || 'blue3brown_science');
             const factory = new Function('spec', 'helpers', String(spec.custom_canvas_js));
             const candidate = factory(spec, helpers);
             if (typeof candidate === 'function') {

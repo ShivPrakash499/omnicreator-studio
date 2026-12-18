@@ -5869,14 +5869,19 @@ elif step == 3:
                 st.markdown("#### 🎞️ Animation FX, Nano Banana Thumbnail & Final Assembly")
                 zc_o1, zc_o2, zc_o3 = st.columns([1.2, 1.0, 1.0])
                 with zc_o1:
+                    zc_tts_opts = ["gemini_tts", "edge_tts", "kokoro_local"] if cfg.has_valid_gemini_key else ["edge_tts", "kokoro_local"]
                     zc_tts_choice = st.selectbox(
-                        "🗣️ Voiceover Engine ($0):",
-                        options=["edge_tts", "kokoro_local"],
+                        "🗣️ Voiceover Engine:",
+                        options=zc_tts_opts,
                         index=0,
                         format_func=lambda v: (
-                            "🗣️ Edge-TTS Neural (Hindi / Hinglish / English — $0, CPU)"
-                            if v == "edge_tts"
-                            else "🎙️ Kokoro-82M Local CPU (English via flow-mcp — $0)"
+                            "✨ Gemini 3.8 Expressive Human Voice (Natural Pauses & Emotion · Recommended)"
+                            if v == "gemini_tts"
+                            else (
+                                "🗣️ Pause-Aware Edge-TTS Neural (Hindi / Hinglish / English · $0 CPU)"
+                                if v == "edge_tts"
+                                else "🎙️ Kokoro-82M Local CPU (English via flow-mcp · $0)"
+                            )
                         ),
                         key=f"s3_zc_tts_{pid}",
                     )
@@ -5961,7 +5966,7 @@ elif step == 3:
                             "avatar_thumbnail_mode": avatar_thumb_mode,
                             "include_avatar_in_video": include_avatar_video,
                             "creator_side": creator_side,
-                            "prefer_fast_local_tts": True,
+                            "prefer_fast_local_tts": (zc_tts_choice != "gemini_tts"),
                             "use_ai_thumbnail": bool(zc_use_ai_thumb),
                             "tts_engine_preference": zc_tts_choice,
                             "use_lyria_bgm": bool(zc_use_lyria),
@@ -6147,6 +6152,27 @@ elif step == 3:
                         key=f"s3_3js_lyria_{pid}",
                     )
 
+                tj_tts_opts = ["gemini_tts", "edge_tts", "kokoro_local"] if cfg.has_valid_gemini_key else ["edge_tts", "kokoro_local"]
+                tj_tts_choice = st.selectbox(
+                    "🎙️ Narration Voice Engine (Human Pauses & Reference Channel Cadence):",
+                    options=tj_tts_opts,
+                    index=0,
+                    format_func=lambda v: (
+                        "✨ Gemini 3.8 Expressive Human Voice (Natural Pauses & Emotion · Recommended)"
+                        if v == "gemini_tts"
+                        else (
+                            "🗣️ Pause-Aware Edge-TTS Neural (Hindi / Hinglish / English · $0 CPU)"
+                            if v == "edge_tts"
+                            else "🎙️ Kokoro-82M Local CPU (English via flow-mcp · $0)"
+                        )
+                    ),
+                    help=(
+                        "Gemini 3.8 Expressive Voice natively performs human breath & visual-settle pauses (<short pause>/<long pause>) "
+                        "matching ByteByteGo / Plain Bagel / 3Blue1Brown / Wendover cadence. Pause-Aware Edge-TTS is $0 local with real spliced pauses."
+                    ),
+                    key=f"s3_3js_tts_{pid}",
+                )
+
                 tb1, tb2 = st.columns(2)
                 with tb1:
                     btn_3js_demo = st.button(
@@ -6279,9 +6305,9 @@ elif step == 3:
                                 "avatar_thumbnail_mode": avatar_thumb_mode,
                                 "include_avatar_in_video": include_avatar_video,
                                 "creator_side": creator_side,
-                                "prefer_fast_local_tts": True,
+                                "prefer_fast_local_tts": (tj_tts_choice != "gemini_tts"),
                                 "use_ai_thumbnail": True,
-                                "tts_engine_preference": st.session_state.get(f"s3_zc_tts_{pid}", "edge_tts"),
+                                "tts_engine_preference": tj_tts_choice,
                                 "use_lyria_bgm": bool(tj_use_lyria),
                                 "zero_cost_auto_stock_missing": False,
                                 "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),

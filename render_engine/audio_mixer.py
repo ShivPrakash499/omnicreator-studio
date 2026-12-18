@@ -78,10 +78,245 @@ def _convert_any_audio_to_wav24k(src_path: Path, dst_wav: Path) -> Path:
 def _strip_ssml_for_plain_tts(text: str) -> str:
     txt = re.sub(r"[,।]\s*<break\s+time=['\"][^'\"]+['\"]\s*/>", ", ", text)
     txt = re.sub(r"<break\s+time=['\"][^'\"]+['\"]\s*/>", ", ", txt)
+    txt = re.sub(r"<(?:short\s+|long\s+)?pause>", ", ", txt, flags=re.IGNORECASE)
     txt = re.sub(r"<[^>]+>", " ", txt)
     txt = re.sub(r"\[[^\]]+\]", " ", txt)
     txt = re.sub(r"\s+([,।.!?])", r"\1", txt)
     return re.sub(r"\s+", " ", txt).strip()
+
+
+def _select_best_vocal_source(voiceover_text: str, ssml_voice_cues: str) -> Tuple[str, str]:
+    """
+    Returns `(raw_source_with_cues, plain_text)` ensuring `ssml_voice_cues` is only used when
+    its spoken words faithfully align with `voiceover_text` (preventing cue-drift or double speech).
+    """
+    raw_vo = (voiceover_text or "").strip()
+    raw_ssml = (ssml_voice_cues or "").strip()
+    clean_vo = _strip_ssml_for_plain_tts(raw_vo)
+    clean_ssml = _strip_ssml_for_plain_tts(raw_ssml)
+    if clean_vo and (not clean_ssml or abs(len(clean_ssml.split()) - len(clean_vo.split())) > max(3, int(len(clean_vo.split()) * 0.22))):
+        return raw_vo, clean_vo
+    best_raw = raw_ssml or raw_vo
+    best_plain = clean_ssml or clean_vo or raw_vo
+    return best_raw, best_plain
+
+
+def _parse_break_seconds(raw_val: str) -> float:
+    s = (raw_val or "").strip().lower()
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*(ms|s)?$", s)
+    if not m:
+        return 0.40
+    val = float(m.group(1))
+    unit = m.group(2) or "s"
+    sec = val / 1000.0 if unit == "ms" else val
+    return max(0.15, min(1.25, sec))
+
+
+def _prepare_gemini_expressive_transcript(voiceover_text: str, ssml_voice_cues: str = "") -> str:
+    """
+    Converts scene narration + SSML `<break time="..."/>` cues into an expressive Gemini 3.8 TTS
+    transcript using official inline `<short pause>` / `<pause>` / `<long pause>` tags while
+    strictly stripping `[stage direction]` brackets and never prepending style prefixes.
+    """
+    raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
+    if not raw_src:
+        return plain_text
+
+    # Remove bracketed stage directions (e.g. "[Authoritative documentary tone]") so they are NEVER spoken!
+    txt = re.sub(r"\[[^\]]+\]", " ", raw_src)
+
+    def _break_to_tag(match: re.Match[str]) -> str:
+        sec = _parse_break_seconds(match.group(1))
+        if sec <= 0.48:
+            return " <short pause> "
+        if sec <= 0.80:
+            return " <pause> "
+        return " <long pause> "
+
+    txt = re.sub(r"<break\s+time=['\"]([^'\"]+)['\"]\s*/?>", _break_to_tag, txt, flags=re.IGNORECASE)
+    # Normalize any already-present inline pause tags and strip all other XML tags
+    txt = re.sub(r"<(short\s+pause|long\s+pause|pause)>", lambda m: f" __OMNI_{m.group(1).upper().replace(' ', '_')}__ ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = (
+        txt.replace("__OMNI_SHORT_PAUSE__", "<short pause>")
+        .replace("__OMNI_LONG_PAUSE__", "<long pause>")
+        .replace("__OMNI_PAUSE__", "<pause>")
+    )
+    txt = re.sub(r"\s+([,।.!?:;])", r"\1", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    # Collapse consecutive pause tags and strip leading/trailing tags
+    txt = re.sub(r"(?:<(?:short |long )?pause>\s*){2,}", "<pause> ", txt)
+    txt = re.sub(r"^(?:<(?:short |long )?pause>\s*)+", "", txt)
+    txt = re.sub(r"(?:\s*<(?:short |long )?pause>)+$", "", txt).strip()
+
+    # If the author did not include explicit break cues, gently inject natural human breath pauses
+    # after short chapter/topic openers (ByteByteGo style) and major sentence pivots (max 2 per scene).
+    if "<short pause>" not in txt and "<pause>" not in txt and "<long pause>" not in txt:
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", txt) if s.strip()]
+        if len(sentences) >= 2:
+            rebuilt: List[str] = []
+            pauses_added = 0
+            for idx_s, sent in enumerate(sentences):
+                rebuilt.append(sent)
+                if idx_s < len(sentences) - 1 and pauses_added < 2:
+                    wc = len(sent.split())
+                    if idx_s == 0 and wc <= 8:
+                        rebuilt.append("<short pause>")
+                        pauses_added += 1
+                    elif idx_s == 0 and len(sentences) >= 2 and wc >= 6:
+                        rebuilt.append("<short pause>")
+                        pauses_added += 1
+                    elif idx_s == len(sentences) - 2 and len(sentences) >= 3:
+                        rebuilt.append("<short pause>")
+                        pauses_added += 1
+            txt = " ".join(rebuilt)
+        else:
+            # Single long sentence with em-dash or colon pivot
+            m_pivot = re.match(r"^([^:—–]{12,90}[:—–])\s+(.{18,})$", txt)
+            if m_pivot:
+                txt = f"{m_pivot.group(1)} <short pause> {m_pivot.group(2)}"
+
+    return txt or plain_text
+
+
+def _parse_pause_segments(voiceover_text: str, ssml_voice_cues: str = "", max_segments: int = 4) -> List[Tuple[str, float]]:
+    """
+    Splits scene narration into ordered `(spoken_text, pause_after_sec)` segments so Edge-TTS
+    preserves genuine human visual-settle pauses instead of rushing through sentences flatly.
+    """
+    raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
+    if not raw_src:
+        return [(plain_text, 0.0)] if plain_text else []
+
+    cleaned = re.sub(r"\[[^\]]+\]", " ", raw_src)
+    token_re = re.compile(
+        r"(<break\s+time=['\"]([^'\"]+)['\"]\s*/?>|<(short\s+pause|long\s+pause|pause)>)",
+        flags=re.IGNORECASE,
+    )
+    segments: List[Tuple[str, float]] = []
+    cursor = 0
+    for m in token_re.finditer(cleaned):
+        chunk = _strip_ssml_for_plain_tts(cleaned[cursor : m.start()])
+        if m.group(2):
+            p_sec = _parse_break_seconds(m.group(2))
+        else:
+            tag_low = (m.group(3) or "pause").lower()
+            p_sec = 0.34 if "short" in tag_low else (0.78 if "long" in tag_low else 0.52)
+        if chunk:
+            segments.append((chunk, p_sec))
+        elif segments:
+            prev_txt, prev_p = segments[-1]
+            segments[-1] = (prev_txt, min(1.15, max(prev_p, p_sec)))
+        cursor = m.end()
+    tail = _strip_ssml_for_plain_tts(cleaned[cursor:])
+    if tail:
+        segments.append((tail, 0.0))
+
+    # If no explicit breaks were present, synthesize natural sentence-boundary breath pauses
+    if len(segments) <= 1 and plain_text:
+        sents = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", plain_text) if s.strip()]
+        if len(sents) >= 2:
+            segments = []
+            for idx_s, s_txt in enumerate(sents):
+                if idx_s == len(sents) - 1:
+                    segments.append((s_txt, 0.0))
+                else:
+                    wc = len(s_txt.split())
+                    p_sec = 0.38 if (idx_s == 0 and wc <= 7) else 0.24
+                    segments.append((s_txt, p_sec))
+        else:
+            m_piv = re.match(r"^([^:—–]{12,85}[:—–])\s+(.{18,})$", plain_text)
+            if m_piv:
+                segments = [(m_piv.group(1).strip(), 0.28), (m_piv.group(2).strip(), 0.0)]
+            else:
+                segments = [(plain_text, 0.0)]
+
+    # Cap total sub-segments to keep Edge-TTS latency low while keeping the most impactful pauses
+    while len(segments) > max_segments:
+        # Merge the pair with the smallest pause between them
+        best_i = min(range(len(segments) - 1), key=lambda i: segments[i][1])
+        merged_txt = f"{segments[best_i][0]} {segments[best_i + 1][0]}".strip()
+        merged_pause = segments[best_i + 1][1]
+        segments[best_i : best_i + 2] = [(merged_txt, merged_pause)]
+
+    # Never keep trailing silence inside the last spoken segment
+    if segments:
+        segments[-1] = (segments[-1][0], 0.0)
+    return segments
+
+
+def _synthesize_pause_aware_edge_tts(
+    segments: List[Tuple[str, float]],
+    output_wav_path: Path,
+    *,
+    voice_candidates: Tuple[str, ...],
+    edge_rate: str,
+    edge_pitch: str,
+) -> Optional[Tuple[float, str]]:
+    """
+    Synthesizes segmented Edge-TTS phrases and splices exact clean PCM silence pauses with
+    10ms micro-fades between phrases so local $0 voices have natural human cadence & breathing room.
+    """
+    import edge_tts
+
+    sr = 24000
+    fade_samples = int(0.010 * sr)
+
+    async def _render_all_chunks(voice_name: str) -> Optional[bytearray]:
+        combined = bytearray()
+        for seg_idx, (seg_txt, pause_sec) in enumerate(segments):
+            if not seg_txt.strip():
+                continue
+            mp3_seg = output_wav_path.with_suffix(f".edge_{seg_idx}.mp3")
+            wav_seg = output_wav_path.with_suffix(f".edge_{seg_idx}.wav")
+            try:
+                comm = edge_tts.Communicate(text=seg_txt, voice=voice_name, rate=edge_rate, pitch=edge_pitch)
+                await asyncio.wait_for(comm.save(str(mp3_seg)), timeout=20.0)
+                if not mp3_seg.exists() or mp3_seg.stat().st_size <= 256:
+                    return None
+                _convert_any_audio_to_wav24k(mp3_seg, wav_seg)
+                _trim_wav_edge_silence(wav_seg, lead_keep_sec=0.04, tail_keep_sec=0.06)
+                with wave.open(str(wav_seg), "rb") as wf_s:
+                    raw = wf_s.readframes(wf_s.getnframes())
+                if len(raw) >= 4:
+                    n_s = len(raw) // 2
+                    arr = np.frombuffer(raw[: n_s * 2], dtype=np.int16).astype(np.float32)
+                    f_len = min(fade_samples, max(1, n_s // 6))
+                    if f_len > 1:
+                        ramp = np.linspace(0.0, 1.0, f_len, dtype=np.float32)
+                        arr[:f_len] *= ramp
+                        arr[-f_len:] *= ramp[::-1]
+                    combined.extend(np.clip(arr, -32767, 32767).astype(np.int16).tobytes())
+                    if pause_sec > 0.05 and seg_idx < len(segments) - 1:
+                        p_frames = int(round(max(0.14, min(1.15, pause_sec)) * sr))
+                        combined.extend(b"\x00\x00" * p_frames)
+            finally:
+                mp3_seg.unlink(missing_ok=True)
+                wav_seg.unlink(missing_ok=True)
+        return combined if len(combined) > int(0.4 * sr) * 2 else None
+
+    for v_name in voice_candidates:
+        if not v_name:
+            continue
+        try:
+            loop = asyncio.new_event_loop()
+            try:
+                pcm_buf = loop.run_until_complete(_render_all_chunks(v_name))
+            finally:
+                loop.close()
+            if pcm_buf:
+                with wave.open(str(output_wav_path), "wb") as wf_out:
+                    wf_out.setnchannels(1)
+                    wf_out.setsampwidth(2)
+                    wf_out.setframerate(sr)
+                    wf_out.writeframes(pcm_buf)
+                dur = _trim_wav_edge_silence(output_wav_path, lead_keep_sec=0.06, tail_keep_sec=0.18)
+                if dur > 0.5:
+                    return dur, f"edge_tts({v_name})"
+        except Exception as exc:
+            logger.debug("Pause-aware Edge-TTS voice %s failed (%s); trying fallback.", v_name, exc)
+            continue
+    return None
 
 
 def _trim_wav_edge_silence(wav_path: Path, *, lead_keep_sec: float = 0.08, tail_keep_sec: float = 0.20) -> float:
@@ -149,25 +384,25 @@ def synthesize_scene_voiceover(
     vprof = get_language_voice_profile(language_tone)
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
 
-    clean_vo = _strip_ssml_for_plain_tts(voiceover_text or "")
-    clean_ssml = _strip_ssml_for_plain_tts(ssml_voice_cues or "")
-    # Prefer clean_ssml only when it faithfully matches voiceover_text (avoid extra/duplicated cue drift)
-    if clean_vo and (not clean_ssml or abs(len(clean_ssml.split()) - len(clean_vo.split())) > max(3, int(len(clean_vo.split()) * 0.2))):
-        plain_text = clean_vo
-    else:
-        plain_text = clean_ssml or clean_vo or (voiceover_text or "").strip()
+    raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
+    expressive_text = _prepare_gemini_expressive_transcript(voiceover_text, ssml_voice_cues)
+    pause_segments = _parse_pause_segments(voiceover_text, ssml_voice_cues)
+    planned_pause_sec = sum(p for _, p in pause_segments)
 
     word_count = max(1, len(plain_text.split()))
-    # Normal Indian dramatic narration is 0.28-0.44 s/word; double-spoken TTS is ~0.75-0.95 s/word.
-    max_sane_dur = max(6.5, word_count * 0.56 + 2.2)
+    # Calm ~150 WPM expressive narration is ~0.36-0.46 s/word plus deliberate pauses; double-spoken glitches are >2x.
+    max_sane_dur = max(7.5, word_count * 0.62 + planned_pause_sec + 2.8)
 
-    # Content-verified cache (v2_verbatim invalidates legacy pre-fix WAVs that had style-prefix repetition!)
+    # Content-verified cache (v3_expressive invalidates legacy flat/unpaused WAVs automatically!)
     sig_file = output_wav_path.with_suffix(".sig")
     eff_tts_pref = (tts_engine_preference or "auto").strip().lower()
-    use_local_only = bool(prefer_fast_local_tts or eff_tts_pref in ("edge_tts", "kokoro_local"))
+    use_local_only = bool(
+        (prefer_fast_local_tts and eff_tts_pref != "gemini_tts")
+        or eff_tts_pref in ("edge_tts", "kokoro_local")
+    )
     pref_tag = f"|{eff_tts_pref}" if eff_tts_pref != "auto" else ""
     voice_sig = hashlib.sha1(
-        f"v2_verbatim|{plain_text}|{language_tone}|{use_local_only}{pref_tag}".encode("utf-8", errors="ignore")
+        f"v3_expressive|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
@@ -218,11 +453,12 @@ def synthesize_scene_voiceover(
             for attempt, m_try in enumerate(vertex_models, start=1):
                 try:
                     client = get_genai_client(cfg.gemini_api_key)
-                    # CRITICAL: Gemini 3.8 TTS treats `contents` strictly as a verbatim transcript.
-                    # Never prepend "Speak naturally in this style (...):" or the model can stutter/repeat the sentence twice!
+                    # CRITICAL: Gemini 3.8 TTS treats `contents` strictly as a verbatim transcript and natively
+                    # performs official inline `<short pause>`, `<pause>`, `<long pause>` tags with human prosody.
+                    # Never prepend "Speak naturally..." or pass `system_instruction` on Vertex AI (returns 400)!
                     resp = client.models.generate_content(
                         model=m_try,
-                        contents=plain_text,
+                        contents=expressive_text,
                         config=genai_types.GenerateContentConfig(
                             response_modalities=["AUDIO"],
                             speech_config=genai_types.SpeechConfig(
@@ -282,7 +518,7 @@ def synthesize_scene_voiceover(
                             "content": [
                                 {
                                     "type": "text",
-                                    "text": plain_text,
+                                    "text": expressive_text,
                                     "annotations": [
                                         {
                                             "type": "speech_metadata",
@@ -333,33 +569,20 @@ def synthesize_scene_voiceover(
         except Exception as exc:
             logger.debug("Kokoro local CPU TTS skipped (%s); falling back to Edge-TTS.", exc)
 
-    # 3. High-clarity local Edge-TTS (`hi-IN-MadhurNeural` / `en-IN-PrabhatNeural`)
+    # 3. High-clarity Pause-Aware local Edge-TTS (preserves real visual-settle pauses between phrases!)
     try:
-        import edge_tts
-
-        mp3_tmp = output_wav_path.with_suffix(".edge.mp3")
-
-        async def _synth_edge(voice_name: str) -> None:
-            e_rate = str(vprof.get("edge_rate") or "+6%")
-            e_pitch = str(vprof.get("edge_pitch") or "-1Hz")
-            comm = edge_tts.Communicate(text=plain_text, voice=voice_name, rate=e_rate, pitch=e_pitch)
-            await asyncio.wait_for(comm.save(str(mp3_tmp)), timeout=20.0)
-
-        for v_name in (vprof["edge_voice"], vprof["edge_fallback"]):
-            try:
-                loop = asyncio.new_event_loop()
-                try:
-                    loop.run_until_complete(_synth_edge(v_name))
-                finally:
-                    loop.close()
-                if mp3_tmp.exists() and mp3_tmp.stat().st_size > 256:
-                    _convert_any_audio_to_wav24k(mp3_tmp, output_wav_path)
-                    mp3_tmp.unlink(missing_ok=True)
-                    dur = _trim_wav_edge_silence(output_wav_path)
-                    if dur > 0.5:
-                        return _finalize_cached(dur, f"edge_tts({v_name})")
-            except Exception:
-                continue
+        e_rate = str(vprof.get("edge_rate") or "+4%")
+        e_pitch = str(vprof.get("edge_pitch") or "-1Hz")
+        edge_res = _synthesize_pause_aware_edge_tts(
+            pause_segments or [(plain_text, 0.0)],
+            output_wav_path,
+            voice_candidates=(vprof["edge_voice"], vprof["edge_fallback"]),
+            edge_rate=e_rate,
+            edge_pitch=e_pitch,
+        )
+        if edge_res is not None:
+            dur, eng_lbl = edge_res
+            return _finalize_cached(dur, eng_lbl)
     except Exception as exc:
         logger.debug("Edge-TTS fallback skipped: %s", exc)
 

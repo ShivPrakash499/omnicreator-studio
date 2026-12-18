@@ -382,7 +382,600 @@ export function drawStampBadge(ctx, cx, cy, text, color = '#ef4444', progress = 
   ctx.restore();
 }
 
-export function createMotionHelpers(sfxCollector, durationSec) {
+export const CHANNEL_THEMES = {
+  bytebytego_tech: {
+    id: 'bytebytego_tech',
+    isLight: true,
+    bgTop: '#f8fafc',
+    bgMid: '#f1f5f9',
+    bgBot: '#e2e8f0',
+    gridDot: 'rgba(100, 116, 139, 0.22)',
+    cardBg: '#ffffff',
+    cardBorder: '#cbd5e1',
+    cardShadow: 'rgba(15, 23, 42, 0.10)',
+    textPrimary: '#0f172a',
+    textSecondary: '#475569',
+    accent: '#2563eb',
+    secondary: '#059669',
+    amber: '#d97706',
+    purple: '#7c3aed',
+    danger: '#dc2626',
+    pillBg: '#eff6ff',
+    codeBg: '#0f172a',
+    codeText: '#e2e8f0',
+  },
+  plain_bagel_finance: {
+    id: 'plain_bagel_finance',
+    isLight: false,
+    bgTop: '#0d1b2e',
+    bgMid: '#091423',
+    bgBot: '#050c17',
+    gridDot: 'rgba(148, 163, 184, 0.14)',
+    cardBg: 'rgba(15, 29, 49, 0.94)',
+    cardBorder: 'rgba(52, 211, 153, 0.35)',
+    cardShadow: 'rgba(0, 0, 0, 0.38)',
+    textPrimary: '#f8fafc',
+    textSecondary: '#94a3b8',
+    accent: '#10b981',
+    secondary: '#f59e0b',
+    amber: '#fbbf24',
+    purple: '#38bdf8',
+    danger: '#f43f5e',
+    pillBg: 'rgba(16, 185, 129, 0.16)',
+    codeBg: '#07101d',
+    codeText: '#d1fae5',
+  },
+  blue3brown_science: {
+    id: 'blue3brown_science',
+    isLight: false,
+    bgTop: '#0b162d',
+    bgMid: '#070f20',
+    bgBot: '#040812',
+    gridDot: 'rgba(56, 189, 248, 0.15)',
+    cardBg: 'rgba(11, 22, 46, 0.92)',
+    cardBorder: 'rgba(56, 189, 248, 0.42)',
+    cardShadow: 'rgba(0, 0, 0, 0.45)',
+    textPrimary: '#f8fafc',
+    textSecondary: '#cbd5e1',
+    accent: '#38bdf8',
+    secondary: '#facc15',
+    amber: '#fbbf24',
+    purple: '#c084fc',
+    danger: '#fb7185',
+    pillBg: 'rgba(56, 189, 248, 0.16)',
+    codeBg: '#050a16',
+    codeText: '#e0f2fe',
+  },
+  wendover_geo: {
+    id: 'wendover_geo',
+    isLight: false,
+    bgTop: '#131d2d',
+    bgMid: '#0e1624',
+    bgBot: '#080e18',
+    gridDot: 'rgba(245, 158, 11, 0.13)',
+    cardBg: 'rgba(17, 26, 42, 0.94)',
+    cardBorder: 'rgba(245, 158, 11, 0.38)',
+    cardShadow: 'rgba(0, 0, 0, 0.42)',
+    textPrimary: '#f8fafc',
+    textSecondary: '#94a3b8',
+    accent: '#f59e0b',
+    secondary: '#14b8a6',
+    amber: '#fbbf24',
+    purple: '#60a5fa',
+    danger: '#ef4444',
+    pillBg: 'rgba(245, 158, 11, 0.15)',
+    codeBg: '#09101c',
+    codeText: '#fef3c7',
+  },
+};
+
+export function getTheme(themeId) {
+  if (themeId && typeof themeId === 'object' && themeId.bgTop) return themeId;
+  return CHANNEL_THEMES[String(themeId || '')] || CHANNEL_THEMES.blue3brown_science;
+}
+
+export function wrapTextLines(ctx, text, maxWidth, maxLines = 3) {
+  const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const cand = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(cand).width <= maxWidth || !cur) {
+      cur = cand;
+    } else {
+      lines.push(cur);
+      cur = w;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  return lines.slice(0, maxLines);
+}
+
+export function drawChannelBackdrop(ctx, W, H, t, themeId = 'bytebytego_tech') {
+  const th = getTheme(themeId);
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, th.bgTop);
+  bg.addColorStop(0.55, th.bgMid);
+  bg.addColorStop(1, th.bgBot);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  const spacing = th.isLight ? 44 : 58;
+  const ox = th.isLight ? 0 : (t * 10) % spacing;
+  const oy = th.isLight ? 0 : (t * 6) % spacing;
+  ctx.fillStyle = th.gridDot;
+  for (let x = -spacing + ox; x < W + spacing; x += spacing) {
+    for (let y = -spacing + oy; y < H + spacing; y += spacing) {
+      ctx.beginPath();
+      ctx.arc(x, y, th.isLight ? 1.6 : 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (!th.isLight) {
+    const g1 = ctx.createRadialGradient(W * 0.24 + Math.sin(t * 0.5) * 40, H * 0.26, 12, W * 0.24, H * 0.26, Math.max(W, H) * 0.36);
+    g1.addColorStop(0, th.accent + '22');
+    g1.addColorStop(1, th.accent + '00');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, W, H);
+  }
+  ctx.restore();
+}
+
+export function drawTitleBanner(ctx, W, title, subtitle = '', progress = 1.0, themeId = 'bytebytego_tech', badgeNum = '') {
+  const th = getTheme(themeId);
+  const p = easeOutCubic(clamp(progress));
+  if (p <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha = p;
+  const slideY = lerp(-24, 0, p);
+  ctx.translate(0, slideY);
+
+  const barH = subtitle ? 112 : 84;
+  ctx.fillStyle = th.isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(10, 20, 38, 0.90)';
+  ctx.strokeStyle = th.isLight ? '#cbd5e1' : th.accent + '55';
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = th.cardShadow;
+  ctx.shadowBlur = 18;
+  drawRoundedRect(ctx, 64, 34, W - 128, barH, 20);
+  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Left color accent rail
+  ctx.fillStyle = th.accent;
+  drawRoundedRect(ctx, 64, 34, 12, barH, [20, 0, 0, 20]);
+  ctx.fill();
+
+  let tx = 104;
+  if (badgeNum) {
+    ctx.fillStyle = th.accent;
+    drawRoundedRect(ctx, tx, 34 + (barH - 48) / 2, 54, 48, 12);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 26px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(badgeNum), tx + 27, 34 + barH / 2 + 1);
+    tx += 72;
+  }
+
+  ctx.fillStyle = th.textPrimary;
+  ctx.font = '900 38px "SF Pro Display", Inter, -apple-system, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(String(title || '').slice(0, 48), tx, subtitle ? 72 : 34 + barH / 2 + 1, W - tx - 110);
+
+  if (subtitle) {
+    ctx.fillStyle = th.textSecondary;
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText(String(subtitle).slice(0, 72), tx, 114, W - tx - 110);
+  }
+  ctx.restore();
+}
+
+export function drawDiagramBox(ctx, x, y, w, h, title, lines = [], accentColor = null, progress = 1.0, themeId = 'bytebytego_tech') {
+  const th = getTheme(themeId);
+  const p = clamp(progress);
+  if (p <= 0.01) return;
+  const s = easeOutBack(p);
+  const col = accentColor || th.accent;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  ctx.save();
+  ctx.globalAlpha = clamp(p * 1.4);
+  ctx.translate(cx, cy);
+  ctx.scale(s, s);
+  ctx.translate(-cx, -cy);
+
+  ctx.shadowColor = th.cardShadow;
+  ctx.shadowBlur = th.isLight ? 24 : 28;
+  ctx.shadowOffsetY = 8;
+  ctx.fillStyle = th.cardBg;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = th.isLight ? 3.5 : 3.0;
+  drawRoundedRect(ctx, x, y, w, h, 20);
+  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+
+  // Crisp colored header strip
+  const hdrH = Math.min(54, Math.max(42, h * 0.28));
+  ctx.fillStyle = th.isLight ? (col + '18') : (col + '28');
+  drawRoundedRect(ctx, x + 2, y + 2, w - 4, hdrH, [18, 18, 4, 4]);
+  ctx.fill();
+
+  // Status dot + bold title
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.arc(x + 24, y + hdrH / 2 + 1, 6.5, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = th.isLight ? col : '#f8fafc';
+  ctx.font = '900 24px "SF Pro Display", Inter, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(String(title || '').slice(0, 28), x + 42, y + hdrH / 2 + 1, w - 58);
+
+  // Body lines (auto-wrapped cleanly inside box!)
+  const arr = Array.isArray(lines) ? lines : (lines ? [String(lines)] : []);
+  if (arr.length > 0) {
+    ctx.fillStyle = th.textPrimary;
+    ctx.font = '600 20px "SF Pro Display", Inter, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    let curY = y + hdrH + 18;
+    const maxY = y + h - 22;
+    for (const rawLine of arr) {
+      if (curY > maxY) break;
+      const wrapped = wrapTextLines(ctx, String(rawLine), w - 40, 2);
+      for (const wl of wrapped) {
+        if (curY > maxY) break;
+        ctx.fillText(wl, x + 22, curY, w - 44);
+        curY += 28;
+      }
+      curY += 4;
+    }
+  }
+  ctx.restore();
+}
+
+export function drawLabeledArrow(ctx, x1, y1, x2, y2, label = '', color = null, progress = 1.0, t = 0, themeId = 'bytebytego_tech', opts = {}) {
+  const th = getTheme(themeId);
+  const p = easeOutCubic(clamp(progress));
+  if (p <= 0.01) return;
+  const col = color || th.accent;
+  const curveY = Number(opts.curveOffset || 0);
+  const crossed = Boolean(opts.crossedOut);
+  const dashed = Boolean(opts.dashed);
+
+  const mx = (x1 + x2) / 2;
+  const my = (y1 + y2) / 2 + curveY;
+  const p0 = [x1, y1], p1 = [mx, my], p2 = [mx, my], p3 = [x2, y2];
+
+  ctx.save();
+  ctx.strokeStyle = crossed ? th.danger : col;
+  ctx.lineWidth = Number(opts.lineWidth || 5);
+  ctx.lineCap = 'round';
+  if (dashed || crossed) ctx.setLineDash([12, 8]);
+  ctx.beginPath();
+  const steps = 28;
+  const maxS = Math.max(1, Math.floor(steps * p));
+  for (let s = 0; s <= maxS; s++) {
+    const pt = evalCubic(p0, p1, p2, p3, s / steps);
+    if (s === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const endPt = evalCubic(p0, p1, p2, p3, p);
+  drawArrowHead(ctx, endPt.x, endPt.y, endPt.ang, 15, crossed ? th.danger : col);
+
+  // Moving data packet dot along active arrow
+  if (!crossed && p > 0.35) {
+    const dotU = ((t * (opts.speed || 0.72)) % 1.0) * p;
+    const dotPt = evalCubic(p0, p1, p2, p3, dotU);
+    drawGlowCircle(ctx, dotPt.x, dotPt.y, 6, col, 0.95, 18);
+  }
+
+  // Crisp pill label (lifted cleanly above horizontal arrows so it never collides with adjacent boxes!) or red X stamp
+  const midPt = evalCubic(p0, p1, p2, p3, 0.5);
+  if (crossed && p > 0.5) {
+    ctx.fillStyle = th.danger;
+    ctx.beginPath(); ctx.arc(midPt.x, midPt.y, 22, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(midPt.x - 9, midPt.y - 9); ctx.lineTo(midPt.x + 9, midPt.y + 9);
+    ctx.moveTo(midPt.x + 9, midPt.y - 9); ctx.lineTo(midPt.x - 9, midPt.y + 9);
+    ctx.stroke();
+  } else if (label && p > 0.35) {
+    const isMostlyHoriz = Math.abs(y2 - y1) < 42 && Math.abs(curveY) < 14;
+    const lblY = isMostlyHoriz ? midPt.y - 30 : midPt.y;
+    const txt = String(label).trim().slice(0, 30);
+    ctx.font = '800 16px "JetBrains Mono", monospace';
+    const tw = ctx.measureText(txt).width;
+    const pw = Math.min(280, tw + 24);
+    ctx.fillStyle = th.isLight ? '#ffffff' : '#0f172a';
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.2;
+    drawRoundedRect(ctx, midPt.x - pw / 2, lblY - 16, pw, 32, 16);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = th.isLight ? col : '#f8fafc';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, midPt.x, lblY + 1, pw - 16);
+  }
+  ctx.restore();
+}
+
+export function drawFormulaCard(ctx, cx, cy, formulaText, caption = '', accentColor = null, progress = 1.0, themeId = 'bytebytego_tech') {
+  const th = getTheme(themeId);
+  const p = clamp(progress);
+  if (p <= 0.01) return;
+  const s = easeOutBack(p);
+  const col = accentColor || th.amber;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(s, s);
+  ctx.globalAlpha = clamp(p * 1.5);
+
+  const txt = String(formulaText || '').slice(0, 48);
+  let fSize = 34;
+  ctx.font = `900 ${fSize}px "JetBrains Mono", monospace`;
+  while (fSize > 20 && ctx.measureText(txt).width > 1280) {
+    fSize -= 2;
+    ctx.font = `900 ${fSize}px "JetBrains Mono", monospace`;
+  }
+  const tw = ctx.measureText(txt).width;
+  const bw = Math.max(520, Math.min(1440, tw + 96));
+  const bh = caption ? 104 : 78;
+
+  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 24;
+  ctx.fillStyle = th.isLight ? '#ffffff' : 'rgba(10, 21, 42, 0.96)';
+  ctx.strokeStyle = col; ctx.lineWidth = 3.5;
+  drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, 20);
+  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = th.isLight ? '#0f172a' : '#fde047';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(txt, 0, caption ? -12 : 2, bw - 48);
+
+  if (caption) {
+    ctx.fillStyle = th.textSecondary;
+    ctx.font = '700 18px "SF Pro Display", Inter, sans-serif';
+    ctx.fillText(String(caption).slice(0, 66), 0, 28, bw - 48);
+  }
+  ctx.restore();
+}
+
+export function drawCodeCard(ctx, x, y, w, h, title, codeLines = [], activeLineIdx = -1, progress = 1.0, themeId = 'bytebytego_tech') {
+  const th = getTheme(themeId);
+  const p = clamp(progress);
+  if (p <= 0.01) return;
+  const s = easeOutCubic(p);
+
+  ctx.save();
+  ctx.globalAlpha = s;
+  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 24;
+  ctx.fillStyle = th.codeBg;
+  ctx.strokeStyle = th.accent + 'aa'; ctx.lineWidth = 2.5;
+  drawRoundedRect(ctx, x, y, w, h, 18);
+  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Window header + macOS dots
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  drawRoundedRect(ctx, x + 2, y + 2, w - 4, 42, [16, 16, 0, 0]);
+  ctx.fill();
+  ['#ef4444', '#f59e0b', '#10b981'].forEach((c, i) => {
+    ctx.fillStyle = c;
+    ctx.beginPath(); ctx.arc(x + 24 + i * 20, y + 23, 6, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '700 17px "JetBrains Mono", monospace';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(String(title || 'API PAYLOAD').slice(0, 34), x + 92, y + 23, w - 110);
+
+  const lines = Array.isArray(codeLines) ? codeLines : [];
+  let ly = y + 60;
+  const lineH = Math.min(34, Math.max(24, (h - 74) / Math.max(1, lines.length)));
+  lines.forEach((ln, idx) => {
+    if (ly + 16 > y + h) return;
+    if (idx === activeLineIdx) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.20)';
+      drawRoundedRect(ctx, x + 12, ly - 4, w - 24, lineH, 8);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#64748b';
+    ctx.font = '700 17px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(idx + 1), x + 40, ly + lineH * 0.42);
+
+    ctx.fillStyle = idx === activeLineIdx ? '#38bdf8' : th.codeText;
+    ctx.textAlign = 'left';
+    ctx.fillText(String(ln).slice(0, 56), x + 54, ly + lineH * 0.42, w - 70);
+    ly += lineH;
+  });
+  ctx.restore();
+}
+
+export function drawBulletPanel(ctx, x, y, w, h, heading, bullets = [], accentColor = null, progress = 1.0, themeId = 'bytebytego_tech') {
+  const th = getTheme(themeId);
+  const col = accentColor || th.accent;
+  const p = clamp(progress);
+  if (p <= 0.01) return;
+
+  ctx.save();
+  ctx.globalAlpha = easeOutCubic(clamp(p * 2.0));
+  ctx.fillStyle = th.cardBg;
+  ctx.strokeStyle = th.isLight ? '#cbd5e1' : col + '55';
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 18;
+  drawRoundedRect(ctx, x, y, w, h, 20);
+  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = col;
+  ctx.font = '900 24px "SF Pro Display", Inter, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillText(String(heading || 'KEY POINTS').slice(0, 34), x + 26, y + 22, w - 52);
+
+  const items = Array.isArray(bullets) ? bullets : [];
+  let by = y + 64;
+  const compact = items.length >= 3 || h < 270;
+  const fPx = compact ? 19 : 21;
+  const lineH = compact ? 25 : 28;
+  const stepSpan = 1.0 / Math.max(1, items.length);
+  items.forEach((bTxt, idx) => {
+    const bp = easeOutCubic(prog(p, idx * stepSpan * 0.72, idx * stepSpan * 0.72 + 0.25));
+    if (bp <= 0.01 || by > y + h - 26) return;
+    ctx.save();
+    ctx.globalAlpha = bp;
+    ctx.translate(lerp(-18, 0, bp), 0);
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x + 36, by + 12, 11.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 14px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(idx + 1), x + 36, by + 13);
+
+    ctx.fillStyle = th.textPrimary;
+    ctx.font = `600 ${fPx}px "SF Pro Display", Inter, sans-serif`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    const wls = wrapTextLines(ctx, String(bTxt), Math.max(120, w - 92), 4);
+    for (const wl of wls) {
+      if (by + lineH * 0.7 > y + h - 14) break;
+      ctx.fillText(wl, x + 62, by, w - 82);
+      by += lineH;
+    }
+    by += compact ? 10 : 14;
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+export function drawMetricPill(ctx, cx, cy, value, label, accentColor = null, progress = 1.0, themeId = 'bytebytego_tech') {
+  const th = getTheme(themeId);
+  const col = accentColor || th.accent;
+  const p = clamp(progress);
+  if (p <= 0.01) return;
+  const s = easeOutBack(p);
+  const valStr = String(value || '').trim().slice(0, 24);
+  const lblStr = String(label || '').trim().slice(0, 38);
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(s, s);
+
+  let valPx = 36;
+  ctx.font = `900 ${valPx}px "JetBrains Mono", monospace`;
+  let valW = ctx.measureText(valStr).width;
+  while (valPx > 22 && valW > 380) {
+    valPx -= 2;
+    ctx.font = `900 ${valPx}px "JetBrains Mono", monospace`;
+    valW = ctx.measureText(valStr).width;
+  }
+  ctx.font = '700 16px "SF Pro Display", Inter, sans-serif';
+  const lblW = ctx.measureText(lblStr).width;
+  const pillW = Math.max(330, Math.min(430, Math.max(valW, lblW) + 52));
+
+  ctx.fillStyle = th.cardBg;
+  ctx.strokeStyle = col; ctx.lineWidth = 3;
+  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 18;
+  drawRoundedRect(ctx, -pillW / 2, -52, pillW, 104, 18);
+  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = col;
+  ctx.font = `900 ${valPx}px "JetBrains Mono", monospace`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(valStr, 0, -12, pillW - 28);
+
+  ctx.fillStyle = th.textSecondary;
+  ctx.font = '700 16px "SF Pro Display", Inter, sans-serif';
+  ctx.fillText(lblStr, 0, 28, pillW - 28);
+  ctx.restore();
+}
+
+export function drawWorldMapStage(ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = 'wendover_geo') {
+  const th = getTheme(themeId);
+  const p = easeOutCubic(clamp(progress));
+  ctx.save();
+  ctx.fillStyle = th.isLight ? '#e2e8f0' : '#0b1424';
+  ctx.strokeStyle = th.accent + '66'; ctx.lineWidth = 2.5;
+  drawRoundedRect(ctx, x, y, w, h, 22);
+  ctx.fill(); ctx.stroke();
+  ctx.clip();
+
+  // Subtle lat/lon cartographic gridlines
+  ctx.strokeStyle = th.isLight ? 'rgba(100,116,139,0.2)' : 'rgba(148,163,184,0.12)';
+  ctx.lineWidth = 1.5;
+  for (let gx = 1; gx < 8; gx++) {
+    ctx.beginPath(); ctx.moveTo(x + (w * gx) / 8, y); ctx.lineTo(x + (w * gx) / 8, y + h); ctx.stroke();
+  }
+  for (let gy = 1; gy < 5; gy++) {
+    ctx.beginPath(); ctx.moveTo(x, y + (h * gy) / 5); ctx.lineTo(x + w, y + (h * gy) / 5); ctx.stroke();
+  }
+
+  // Stylized vector world continents (normalized 0..1 coordinates — clean Wendover editorial map!)
+  const continents = [
+    [[0.07,0.18],[0.24,0.14],[0.30,0.28],[0.24,0.44],[0.17,0.48],[0.11,0.36]], // N America
+    [[0.22,0.52],[0.31,0.54],[0.35,0.68],[0.28,0.88],[0.24,0.74]], // S America
+    [[0.44,0.16],[0.57,0.14],[0.59,0.29],[0.50,0.33],[0.44,0.28]], // Europe
+    [[0.45,0.36],[0.57,0.36],[0.62,0.56],[0.54,0.80],[0.48,0.74],[0.44,0.50]], // Africa
+    [[0.58,0.15],[0.88,0.18],[0.90,0.42],[0.78,0.54],[0.66,0.48],[0.59,0.34]], // Asia
+    [[0.77,0.64],[0.90,0.64],[0.92,0.80],[0.80,0.82]], // Australia
+  ];
+  ctx.fillStyle = th.isLight ? '#cbd5e1' : '#1b2942';
+  ctx.strokeStyle = th.isLight ? '#94a3b8' : 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 2;
+  continents.forEach((poly) => {
+    ctx.beginPath();
+    poly.forEach(([nx, ny], idx) => {
+      const px = x + nx * w, py = y + ny * h;
+      if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  });
+
+  // Animated curved shipping / cable / rail routes
+  const safeRoutes = Array.isArray(routes) ? routes.filter((r) => r && Array.isArray(r.from) && Array.isArray(r.to)) : [];
+  const defaultRoutes = safeRoutes.length ? safeRoutes : [
+    { from: [0.22, 0.34], to: [0.48, 0.25], col: '#f59e0b', label: 'ATLANTIC CORRIDOR' },
+    { from: [0.52, 0.34], to: [0.76, 0.45], col: '#14b8a6', label: 'SUEZ → MALACCA' },
+    { from: [0.80, 0.38], to: [0.16, 0.36], col: '#38bdf8', label: 'TRANS-PACIFIC' },
+  ];
+  defaultRoutes.forEach((rt, idx) => {
+    const rp = easeOutCubic(prog(p, idx * 0.16, idx * 0.16 + 0.52));
+    if (rp <= 0.01) return;
+    const x0 = x + Number(rt.from[0]) * w, y0 = y + Number(rt.from[1]) * h;
+    const x1 = x + Number(rt.to[0]) * w, y1 = y + Number(rt.to[1]) * h;
+    drawLabeledArrow(ctx, x0, y0, x1, y1, rt.label || '', rt.col || th.accent, rp, t + idx * 0.4, themeId, { curveOffset: -45, lineWidth: 4.5 });
+  });
+
+  // Pulsing chokepoint pins
+  const safePins = Array.isArray(pins) ? pins.filter((pn) => pn && Array.isArray(pn.pos)) : [];
+  const defaultPins = safePins.length ? safePins : [
+    { pos: [0.23, 0.49], label: 'PANAMA' },
+    { pos: [0.55, 0.39], label: 'SUEZ' },
+    { pos: [0.75, 0.51], label: 'MALACCA' },
+  ];
+  defaultPins.forEach((pin, idx) => {
+    const pp = easeOutBack(prog(p, 0.25 + idx * 0.14, 0.45 + idx * 0.14));
+    if (pp <= 0.01) return;
+    const px = x + Number(pin.pos[0]) * w, py = y + Number(pin.pos[1]) * h;
+    const pulse = 1 + 0.35 * Math.sin(t * 4.5 + idx);
+    ctx.strokeStyle = th.danger; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(px, py, 14 * pulse * pp, 0, Math.PI * 2); ctx.stroke();
+    drawGlowCircle(ctx, px, py, 7 * pp, th.danger, 1.0, 22);
+    if (pin.label) {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 16px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(pin.label, px, py - 20);
+    }
+  });
+  ctx.restore();
+}
+
+export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 'blue3brown_science') {
+  const defTh = defaultThemeId || 'blue3brown_science';
   return {
     clamp,
     lerp,
@@ -391,7 +984,27 @@ export function createMotionHelpers(sfxCollector, durationSec) {
     easeInOutCubic,
     easeOutBack,
     easeOutElastic,
+    CHANNEL_THEMES,
+    getTheme: (themeId) => getTheme(themeId || defTh),
+    wrapTextLines,
     drawStudioBackdrop,
+    drawChannelBackdrop: (ctx, W, H, t, themeId) => drawChannelBackdrop(ctx, W, H, t, themeId || defTh),
+    drawTitleBanner: (ctx, W, title, subtitle = '', progress = 1.0, themeId = null, badgeNum = '') =>
+      drawTitleBanner(ctx, W, title, subtitle, progress, themeId || defTh, badgeNum),
+    drawDiagramBox: (ctx, x, y, w, h, title, lines = [], accentColor = null, progress = 1.0, themeId = null) =>
+      drawDiagramBox(ctx, x, y, w, h, title, lines, accentColor, progress, themeId || defTh),
+    drawLabeledArrow: (ctx, x1, y1, x2, y2, label = '', color = null, progress = 1.0, t = 0, themeId = null, opts = {}) =>
+      drawLabeledArrow(ctx, x1, y1, x2, y2, label, color, progress, t, themeId || defTh, opts),
+    drawFormulaCard: (ctx, cx, cy, formulaText, caption = '', accentColor = null, progress = 1.0, themeId = null) =>
+      drawFormulaCard(ctx, cx, cy, formulaText, caption, accentColor, progress, themeId || defTh),
+    drawCodeCard: (ctx, x, y, w, h, title, codeLines = [], activeLineIdx = -1, progress = 1.0, themeId = null) =>
+      drawCodeCard(ctx, x, y, w, h, title, codeLines, activeLineIdx, progress, themeId || defTh),
+    drawBulletPanel: (ctx, x, y, w, h, heading, bullets = [], accentColor = null, progress = 1.0, themeId = null) =>
+      drawBulletPanel(ctx, x, y, w, h, heading, bullets, accentColor, progress, themeId || defTh),
+    drawMetricPill: (ctx, cx, cy, value, label, accentColor = null, progress = 1.0, themeId = null) =>
+      drawMetricPill(ctx, cx, cy, value, label, accentColor, progress, themeId || defTh),
+    drawWorldMapStage: (ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = null) =>
+      drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, themeId || defTh),
     drawRoundedRect,
     drawGlowCircle,
     drawArrowHead,
@@ -416,26 +1029,47 @@ function getDynamicLabels(spec) {
   const steps = Array.isArray(spec.tutorial_steps) && spec.tutorial_steps.length >= 2
     ? spec.tutorial_steps
     : ['INPUT SOURCE', 'CORE MECHANISM', 'FINAL OUTPUT'];
+  const themeId = String(spec.channel_visual_theme || md.theme || 'blue3brown_science');
+  const th = getTheme(themeId);
+  const bullets = Array.isArray(md.bullets) && md.bullets.length >= 2
+    ? md.bullets.slice(0, 4).map((b) => String(b).slice(0, 64))
+    : [
+        String(steps[0] || 'Request enters pipeline'),
+        String(steps[1] || 'Core logic verifies state'),
+        String(steps[2] || 'Guaranteed atomic output'),
+      ];
+  const codeLines = Array.isArray(md.code_lines) && md.code_lines.length >= 2
+    ? md.code_lines.slice(0, 5).map((c) => String(c).slice(0, 56))
+    : [
+        `POST /api/v1/execute`,
+        `Key: ${String(steps[0] || 'IDEMPOTENCY').toLowerCase().replace(/\s+/g, '_')}`,
+        `Status: 200 OK · Verified`,
+      ];
   return {
-    headline: String(md.headline || spec.callout || spec.chapter_label || 'VISUAL BREAKDOWN').toUpperCase().slice(0, 36),
-    subline: String(md.subline || spec.chapter_label || '').toUpperCase().slice(0, 44),
-    equation: String(md.equation || '').slice(0, 38),
+    themeId,
+    theme: th,
+    sceneNum: spec.scene_index ? String(spec.scene_index).padStart(2, '0') : '01',
+    headline: String(md.headline || spec.callout || spec.chapter_label || 'VISUAL BREAKDOWN').slice(0, 46),
+    subline: String(md.subline || spec.chapter_label || '').slice(0, 62),
+    equation: String(md.equation || '').slice(0, 46),
+    bullets,
+    codeLines,
     steps: [
-      String(steps[0] || 'STEP 01').slice(0, 22),
-      String(steps[1] || 'STEP 02').slice(0, 22),
-      String(steps[2] || 'STEP 03').slice(0, 22),
+      String(steps[0] || 'STEP 01').slice(0, 24),
+      String(steps[1] || 'STEP 02').slice(0, 24),
+      String(steps[2] || 'STEP 03').slice(0, 24),
     ],
     metrics: Array.isArray(md.metrics) && md.metrics.length >= 2
       ? md.metrics.slice(0, 4)
       : [
-          { label: steps[0] || 'FAST PATH', value: '100%', pct: 0.94, color: '#fbbf24' },
-          { label: steps[1] || 'BASELINE', value: '52%', pct: 0.52, color: '#34d399' },
-          { label: steps[2] || 'BOTTLENECK', value: '14%', pct: 0.14, color: '#f43f5e' },
+          { label: steps[0] || 'FAST PATH', value: '99.9%', pct: 0.94, color: th.accent },
+          { label: steps[1] || 'BASELINE', value: '58%', pct: 0.58, color: th.secondary },
+          { label: steps[2] || 'BOTTLENECK', value: '18%', pct: 0.18, color: th.danger },
         ],
     mythText: String(md.myth_text || steps[0] || 'COMMON ASSUMPTION').slice(0, 36),
     truthText: String(md.truth_text || steps[2] || 'REAL MECHANISM').slice(0, 36),
-    accent: (Array.isArray(spec.palette) && spec.palette[0]) || '#00d4aa',
-    secondary: (Array.isArray(spec.palette) && spec.palette[1]) || '#38bdf8',
+    accent: (Array.isArray(spec.palette) && spec.palette[0]) || th.accent,
+    secondary: (Array.isArray(spec.palette) && spec.palette[1]) || th.secondary,
   };
 }
 
@@ -454,7 +1088,118 @@ export function buildMotionCanvasScene(spec) {
 
   let renderVirtual = null;
 
-  if (variant === 'circuit_poynting_field') {
+  if (variant === 'bytebytego_architecture') {
+    // ByteByteGo / Fireship signature clean whiteboard multi-node flow + crossed-out naive path + code payload + modular equation!
+    addU(0.04, 'pop', 0.72);
+    addU(0.20, 'whoosh', 0.68);
+    addU(0.36, 'pop', 0.78);
+    addU(0.56, 'whoosh', 0.70);
+    addU(0.76, 'chime', 0.82);
+
+    renderVirtual = (ctx, W, H, t, u) => {
+      const thId = 'bytebytego_tech';
+      const th = getTheme(thId);
+      drawChannelBackdrop(ctx, W, H, t, thId);
+      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+
+      // Row 1: 3 progressive architecture blocks + animated labeled arrows
+      drawDiagramBox(ctx, 84, 195, 450, 270, lbl.steps[0], [lbl.bullets[0] || 'Client initiates request'], th.accent, prog(u, 0.03, 0.18), thId);
+      drawLabeledArrow(ctx, 538, 330, 728, 330, 'REQUEST', th.accent, prog(u, 0.16, 0.34), t, thId);
+
+      drawDiagramBox(ctx, 734, 195, 450, 270, lbl.steps[1], [lbl.bullets[1] || 'Core layer validates & routes'], th.purple, prog(u, 0.24, 0.42), thId);
+      drawLabeledArrow(ctx, 1188, 330, 1378, 330, 'VERIFIED', th.secondary, prog(u, 0.40, 0.58), t, thId);
+
+      drawDiagramBox(ctx, 1384, 195, 450, 270, lbl.steps[2], [lbl.bullets[2] || 'Atomic commit & response'], th.secondary, prog(u, 0.48, 0.66), thId);
+
+      // Row 2: Live Code / Payload Card (left) + Progressive Bullet Takeaways (right)
+      const activeLn = Math.floor(u * Math.max(1, lbl.codeLines.length)) % Math.max(1, lbl.codeLines.length);
+      drawCodeCard(ctx, 84, 520, 820, 320, `${lbl.steps[0]} · LIVE TRACE`, lbl.codeLines, activeLn, prog(u, 0.14, 0.34), thId);
+      drawBulletPanel(ctx, 944, 520, 890, 320, 'HOW IT WORKS STEP-BY-STEP', lbl.bullets, th.accent, prog(u, 0.22, 0.80), thId);
+
+      // Bottom modular equation lockup (ByteByteGo signature synthesis strip!)
+      const eqText = lbl.equation || `${lbl.steps[0]}  +  ${lbl.steps[1]}  =  ${lbl.steps[2]}`;
+      drawFormulaCard(ctx, W / 2, 950, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
+    };
+  } else if (variant === 'finance_waterfall_math') {
+    // Plain Bagel / Money & Macro / Whiteboard Finance: crisp editorial chart + bold $ math + formula card!
+    addU(0.05, 'pop', 0.72);
+    addU(0.28, 'tick', 0.62);
+    addU(0.55, 'tick', 0.62);
+    addU(0.76, 'chime', 0.85);
+
+    renderVirtual = (ctx, W, H, t, u) => {
+      const thId = 'plain_bagel_finance';
+      const th = getTheme(thId);
+      drawChannelBackdrop(ctx, W, H, t, thId);
+      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+
+      // Left main animated financial chart panel
+      const gx = 84, gy = 190, gw = 1040, gh = 640;
+      ctx.save();
+      ctx.fillStyle = th.cardBg; ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 2.5;
+      drawRoundedRect(ctx, gx, gy, gw, gh, 22);
+      ctx.fill(); ctx.stroke();
+
+      const drawP = easeOutCubic(prog(u, 0.06, 0.82));
+      const padL = 74, padB = 72, padT = 56, padR = 46;
+      const cx0 = gx + padL, cy0 = gy + gh - padB, cw = gw - padL - padR, ch = gh - padT - padB;
+      ctx.strokeStyle = 'rgba(148,163,184,0.18)'; ctx.lineWidth = 1.5;
+      for (let i = 0; i <= 4; i++) {
+        const y = cy0 - (ch * i) / 4;
+        ctx.beginPath(); ctx.moveTo(cx0, y); ctx.lineTo(cx0 + cw, y); ctx.stroke();
+      }
+      // Animated exponential curve + linear baseline
+      ctx.strokeStyle = 'rgba(148,163,184,0.5)'; ctx.lineWidth = 3.5; ctx.setLineDash([10, 8]);
+      ctx.beginPath(); ctx.moveTo(cx0, cy0); ctx.lineTo(cx0 + cw * drawP, cy0 - ch * 0.34 * drawP); ctx.stroke();
+      ctx.setLineDash([]);
+
+      const pts = [];
+      for (let s = 0; s <= Math.max(2, Math.floor(48 * drawP)); s++) {
+        const f = s / 48;
+        pts.push([cx0 + f * cw, cy0 - (Math.pow(f, 2.2) * 0.88 + f * 0.08) * ch]);
+      }
+      ctx.strokeStyle = th.accent; ctx.lineWidth = 6.5; ctx.shadowColor = th.accent; ctx.shadowBlur = 18;
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.stroke(); ctx.shadowBlur = 0;
+      const tip = pts[pts.length - 1];
+      drawGlowCircle(ctx, tip[0], tip[1], 10, th.secondary, 1.0, 28);
+      ctx.restore();
+
+      const curVal = Math.round(10000 * Math.pow(1.10, drawP * 30));
+      drawMetricPill(ctx, gx + 235, gy + 100, `$${curVal.toLocaleString('en-US')}`, lbl.steps[0], th.secondary, prog(u, 0.04, 0.16), thId);
+
+      // Right breakdown bullets + comparison boxes
+      drawBulletPanel(ctx, 1160, 190, 676, 405, 'THE VISUAL MATH', lbl.bullets, th.accent, prog(u, 0.14, 0.74), thId);
+      drawDiagramBox(ctx, 1160, 622, 676, 208, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.42, 0.62), thId);
+
+      const eqText = lbl.equation || 'FV = PMT × ((1 + r)^n − 1) / r';
+      drawFormulaCard(ctx, W / 2, 948, eqText, '', th.secondary, prog(u, 0.54, 0.76), thId);
+    };
+  } else if (variant === 'geopolitics_map_essay') {
+    // Wendover Productions / PolyMatter / RealLifeLore: dark cartographic map + animated trade routes + comparison bars!
+    addU(0.05, 'whoosh', 0.72);
+    addU(0.30, 'pop', 0.75);
+    addU(0.58, 'tick', 0.65);
+    addU(0.78, 'chime', 0.80);
+
+    renderVirtual = (ctx, W, H, t, u) => {
+      const thId = 'wendover_geo';
+      const th = getTheme(thId);
+      drawChannelBackdrop(ctx, W, H, t, thId);
+      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+
+      // Left stylized vector world map with animated corridors & chokepoints
+      drawWorldMapStage(ctx, 84, 190, 1120, 650, [], [], prog(u, 0.04, 0.78), t, thId);
+
+      // Right editorial data & strategic briefing panel
+      drawBulletPanel(ctx, 1240, 190, 596, 405, 'STRATEGIC BREAKDOWN', lbl.bullets, th.accent, prog(u, 0.16, 0.76), thId);
+      drawDiagramBox(ctx, 1240, 622, 596, 218, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.44, 0.64), thId);
+
+      const eqText = lbl.equation || `${lbl.steps[0]}  →  ${lbl.steps[1]}  →  ${lbl.steps[2]}`;
+      drawFormulaCard(ctx, W / 2, 952, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
+    };
+  } else if (variant === 'circuit_poynting_field') {
     addU(0.06, 'whoosh', 0.65);
     addU(0.32, 'switch_snap', 0.95);
     addU(0.35, 'spark_burst', 0.80);
@@ -1106,7 +1851,7 @@ export function buildMotionCanvasScene(spec) {
       ctx.restore();
     };
   } else {
-    // DEFAULT: ByteByteGo / Fireship High-Motion System Architecture & Workflow Pipeline
+    // DEFAULT: Channel-Theme-Aware Crisp Multi-Node Architecture & Workflow Pipeline
     addU(0.06, 'pop', 0.80);
     addU(0.24, 'whoosh', 0.70);
     addU(0.34, 'pop', 0.80);
@@ -1115,69 +1860,26 @@ export function buildMotionCanvasScene(spec) {
     addU(0.76, 'power_bloom', 0.90);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, lbl.accent);
-      const nodeXs = [370, 960, 1550];
-      const nodeY = 505;
-      const colors = [lbl.accent, lbl.secondary, '#fbbf24'];
-      const subs = ['STAGE 01 · TRIGGER', 'STAGE 02 · ENGINE', 'STAGE 03 · RESULT'];
+      const thId = lbl.themeId || 'bytebytego_tech';
+      const th = getTheme(thId);
+      drawChannelBackdrop(ctx, W, H, t, thId);
+      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
 
-      // Animated high-speed curved fiber-optic conduits + flowing data packets
-      const link1P = easeOutCubic(prog(u, 0.18, 0.42));
-      const link2P = easeOutCubic(prog(u, 0.46, 0.70));
+      const colors = [th.accent, th.purple, th.secondary];
+      const boxW = 480, boxH = 290, boxY = 215;
+      const boxXs = [84, 720, 1356];
 
-      drawFlowCurve(ctx, [nodeXs[0] + 195, nodeY], [610, nodeY - 68], [720, nodeY - 68], [nodeXs[1] - 195, nodeY], t, link1P, {
-        color: lbl.accent, arrows: 3, speed: 0.95,
-      });
-      drawFlowCurve(ctx, [nodeXs[0] + 195, nodeY + 26], [610, nodeY + 86], [720, nodeY + 86], [nodeXs[1] - 195, nodeY + 26], t, link1P, {
-        color: lbl.secondary, arrows: 2, speed: 0.78, phase: 0.25,
-      });
-      drawFlowCurve(ctx, [nodeXs[1] + 195, nodeY], [1200, nodeY - 68], [1310, nodeY - 68], [nodeXs[2] - 195, nodeY], t, link2P, {
-        color: '#fbbf24', arrows: 3, speed: 0.95, phase: 0.1,
-      });
-      drawFlowCurve(ctx, [nodeXs[1] + 195, nodeY + 26], [1200, nodeY + 86], [1310, nodeY + 86], [nodeXs[2] - 195, nodeY + 26], t, link2P, {
-        color: lbl.accent, arrows: 2, speed: 0.78, phase: 0.4,
-      });
+      drawDiagramBox(ctx, boxXs[0], boxY, boxW, boxH, lbl.steps[0], [lbl.bullets[0] || 'Stage 01 trigger'], colors[0], prog(u, 0.02, 0.18), thId);
+      drawLabeledArrow(ctx, boxXs[0] + boxW + 6, boxY + boxH / 2, boxXs[1] - 8, boxY + boxH / 2, 'FLOW', colors[0], prog(u, 0.16, 0.36), t, thId);
 
-      // 3 Sleek Glassmorphic Architecture Nodes springing in sequentially!
-      [0, 1, 2].forEach((i) => {
-        const np = prog(u, i * 0.26 + 0.02, i * 0.26 + 0.18);
-        if (np > 0.01) {
-          const floatY = Math.sin(t * 2.5 + i * 1.4) * 9;
-          drawServerNode(ctx, nodeXs[i], nodeY + floatY, 375, 225, lbl.steps[i], subs[i], colors[i], np, t);
-        }
-        if (u > i * 0.26 + 0.14 && u < i * 0.26 + 0.28) {
-          drawParticleBurst(ctx, nodeXs[i], nodeY, prog(u, i * 0.26 + 0.14, i * 0.26 + 0.28), colors[i], '#ffffff', 12);
-        }
-      });
+      drawDiagramBox(ctx, boxXs[1], boxY, boxW, boxH, lbl.steps[1], [lbl.bullets[1] || 'Stage 02 core processing'], colors[1], prog(u, 0.24, 0.44), thId);
+      drawLabeledArrow(ctx, boxXs[1] + boxW + 6, boxY + boxH / 2, boxXs[2] - 8, boxY + boxH / 2, 'OUTPUT', colors[2], prog(u, 0.42, 0.62), t, thId);
 
-      // Live Telemetry / Progress Strip below architecture
-      const stripP = easeOutCubic(prog(u, 0.20, 0.40));
-      if (stripP > 0.01) {
-        ctx.save();
-        ctx.globalAlpha = stripP;
-        ctx.fillStyle = 'rgba(10, 20, 42, 0.90)';
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)'; ctx.lineWidth = 2.5;
-        drawRoundedRect(ctx, 270, 745, 1380, 118, 20);
-        ctx.fill(); ctx.stroke();
+      drawDiagramBox(ctx, boxXs[2], boxY, boxW, boxH, lbl.steps[2], [lbl.bullets[2] || 'Stage 03 verified result'], colors[2], prog(u, 0.48, 0.68), thId);
 
-        const pctVal = Math.round(clamp(u * 1.12) * 100);
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '800 20px "JetBrains Mono", monospace';
-        ctx.textAlign = 'left';
-        ctx.fillText(lbl.headline.slice(0, 38), 315, 788);
-        ctx.fillStyle = '#fde047'; ctx.textAlign = 'right';
-        ctx.fillText(`${pctVal}% SYNCED`, 1605, 788);
-
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
-        drawRoundedRect(ctx, 315, 814, 1290, 24, 12);
-        ctx.fill();
-        const barG = ctx.createLinearGradient(315, 0, 1605, 0);
-        barG.addColorStop(0, lbl.accent); barG.addColorStop(0.5, lbl.secondary); barG.addColorStop(1, '#fbbf24');
-        ctx.fillStyle = barG;
-        drawRoundedRect(ctx, 315, 814, Math.max(24, 1290 * clamp(u * 1.08)), 24, 12);
-        ctx.fill();
-        ctx.restore();
-      }
+      drawBulletPanel(ctx, 84, 555, 1752, 270, 'KEY MECHANISM', lbl.bullets, th.accent, prog(u, 0.18, 0.78), thId);
+      const eqText = lbl.equation || `${lbl.steps[0]}  +  ${lbl.steps[1]}  =  ${lbl.steps[2]}`;
+      drawFormulaCard(ctx, W / 2, 940, eqText, '', th.accent, prog(u, 0.56, 0.78), thId);
     };
   }
 
@@ -1289,9 +1991,10 @@ export function verifyMotionRenderFn(renderFn, W, H, durationSec) {
   pC.width = probeW; pC.height = probeH;
   const pCtx = pC.getContext('2d', { willReadFrequently: true });
 
-  const sampleUs = [0.20, 0.54, 0.86];
+  const sampleUs = [0.08, 0.48, 0.85];
   const buffers = [];
   let minLuma = 255;
+  let minStd = 255;
   let maxStd = 0;
 
   for (const u of sampleUs) {
@@ -1312,6 +2015,7 @@ export function verifyMotionRenderFn(renderFn, W, H, durationSec) {
     const mean = sum / nPix;
     const std = Math.sqrt(Math.max(0, sqSum / nPix - mean * mean));
     minLuma = Math.min(minLuma, mean);
+    minStd = Math.min(minStd, std);
     maxStd = Math.max(maxStd, std);
   }
 
@@ -1334,7 +2038,7 @@ export function verifyMotionRenderFn(renderFn, W, H, durationSec) {
     maxMAD = Math.max(maxMAD, diffSum / nPix);
   }
 
-  const isBlank = minLuma < 5.0 || maxStd < 4.5;
+  const isBlank = minLuma < 5.0 || maxStd < 6.0 || minStd < 5.0;
   const isStatic = maxChangedPct < 2.2 && maxMAD < 1.8;
   return {
     ok: !isBlank && !isStatic,

@@ -1734,12 +1734,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "chirp3_voice": "en-US-Chirp3-HD-Fenrir",
             "edge_voice": "en-US-AndrewMultilingualNeural",
             "edge_fallback": "en-US-EricNeural",
-            "edge_rate": "+8%",
+            "edge_rate": "+2%",
             "edge_pitch": "+0Hz",
             "style_prompt": (
-                "Razor-sharp, fast-paced American software engineering explainer inspired by Fireship and ByteByteGo. "
-                "Confident, witty, crystal-clear enunciation on technical acronyms (API, SQL, LLM, Kafka), tight rhythmic "
-                "pacing with zero filler."
+                "Calm, authoritative senior American software engineering explainer inspired by ByteByteGo and Fireship. "
+                "Measured ~150 WPM human cadence with deliberate visual-settle pauses on architecture diagrams, "
+                "crystal-clear enunciation on technical acronyms (API, SQL, LLM, Kafka, Redis), and zero filler."
             ),
         }
     if "plain bagel" in low or "money & macro" in low or "finance & macro" in low:

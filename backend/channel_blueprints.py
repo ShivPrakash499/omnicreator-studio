@@ -44,7 +44,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_niche": "AI & Future Tech",
         "default_language": "English (US · Tech & System Design — Fireship/ByteByteGo)",
         "default_voice_id": "en-US-AndrewMultilingualNeural",
-        "default_voice_rate": "+8%",
+        "default_voice_rate": "+2%",
         "default_bgm_preset": "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)",
         "default_sfx_profile": "tech_ui",
         "default_video_engine": "code_motion_studio",

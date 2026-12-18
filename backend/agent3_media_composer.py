@@ -1859,7 +1859,10 @@ def run_agent3_media_pipeline(
     cfg = config or OmniStudioConfig()
     database = db or get_db()
     is_zero_cost_mode = (render_quality == "zero_cost_studio")
-    if is_zero_cost_mode:
+    eff_tts_pref_norm = (tts_engine_preference or "auto").strip().lower()
+    if eff_tts_pref_norm == "gemini_tts":
+        prefer_fast_local_tts = False
+    elif is_zero_cost_mode:
         prefer_fast_local_tts = True
     effective_use_lyria = (
         bool(use_lyria_bgm)
