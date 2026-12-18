@@ -58,7 +58,10 @@ from backend.config import (
     get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
+    is_3d_cartoon_preset,
+    is_anime_2d_preset,
     is_comic_visual_preset,
+    is_stylized_animation_preset,
     is_tutorial_video,
     parse_characters_from_bible,
     resolve_current_model,
@@ -67,9 +70,11 @@ from backend.config import (
 from google.genai import types as genai_types
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output, RenderedSceneArtifact, SceneClipSpec
 from render_engine.audio_mixer import (
+    build_episode_voice_cast,
     concat_wav_segments,
     generate_niche_bgm_stem,
     mix_scene_master_audio,
+    synthesize_multi_speaker_scene_voiceover,
     synthesize_scene_voiceover,
 )
 from render_engine.foley_sfx import (
@@ -80,6 +85,7 @@ from render_engine.foley_sfx import (
 from render_engine.motion_graphics import render_motion_graphic_clip
 from render_engine.subtitle_engine import (
     TimedWord,
+    extract_multi_speaker_word_timestamps,
     extract_scene_word_timestamps,
     write_active_highlight_ass_file,
 )
@@ -520,7 +526,7 @@ def _generate_character_anchor_portrait(
 
 
     portrait_desc = anchor_prompt or effective_bible
-    if is_comic_visual_preset(cinema_preset):
+    if is_stylized_animation_preset(cinema_preset):
         c_prof = get_comic_style_profile(cinema_preset, agent1.niche)
         studio_prompt = (
             f"{c_prof['style_name']} character design reference sheet portrait, "
@@ -1008,7 +1014,29 @@ def generate_scene_keyframe_image(
         lock_header = ""
 
     ar_label = "9:16 vertical portrait" if aspect_ratio == "9:16" else "16:9 widescreen"
-    if is_comic_visual_preset(cinema_preset):
+    if is_3d_cartoon_preset(cinema_preset):
+        c_prof = get_comic_style_profile(cinema_preset, niche)
+        kf_prompt = (
+            f"{safe_prompt} Vivid {ar_label} {c_prof['style_name']} feature-film 3D CGI animated still frame, "
+            f"{c_prof['art_direction']}, palette of {c_prof['palette']}, completely clean textless 3D animation artwork with "
+            f"ZERO 2D comic outlines, ZERO speech bubbles, ZERO text boxes, zero cameras, zero modern gear."
+        )
+        kf_ref_prompt = (
+            f"{lock_header} Render a vivid {aspect_ratio} {c_prof['style_name']} 3D CGI animated movie frame "
+            f"({c_prof['art_direction']}) with ZERO speech bubbles or text.{char_note}\n\n{kf_prompt}"
+        )
+    elif is_anime_2d_preset(cinema_preset):
+        c_prof = get_comic_style_profile(cinema_preset, niche)
+        kf_prompt = (
+            f"{safe_prompt} Vivid {ar_label} {c_prof['style_name']} 2D cel-shaded anime keyframe, "
+            f"{c_prof['art_direction']}, palette of {c_prof['palette']}, completely clean textless anime cel frame with "
+            f"ZERO speech bubbles, ZERO caption boxes, ZERO subtitles, zero cameras, zero modern gear."
+        )
+        kf_ref_prompt = (
+            f"{lock_header} Render a vivid {aspect_ratio} {c_prof['style_name']} 2D cel-shaded anime television frame "
+            f"({c_prof['art_direction']}) with ZERO speech bubbles or text.{char_note}\n\n{kf_prompt}"
+        )
+    elif is_comic_visual_preset(cinema_preset):
         c_prof = get_comic_style_profile(cinema_preset, niche)
         kf_prompt = (
             f"{safe_prompt} Vivid {ar_label} {c_prof['style_name']} full-bleed comic panel illustration, "
@@ -2355,19 +2383,29 @@ def run_agent3_media_pipeline(
         message=f"Recording narration (0/{total_scenes} scenes)...",
     )
     voice_results: Dict[int, Tuple[Path, float, str]] = {}
+    scene_speaker_segments: Dict[int, List[Dict[str, Any]]] = {}
+    episode_voice_cast = build_episode_voice_cast(
+        scenes,
+        character_bible=agent1.character_bible,
+        language_tone=agent1.language_tone,
+        cast_overrides=getattr(agent2, "voice_cast", None) or None,
+    )
 
     # Quantize every scene to an EXACT integer frame count (`24000 Hz / 24 fps = 1000 samples/frame EXACTLY`)!
     # Eliminates cumulative floating-point A/V drift & visual/audio overlap across 30-50+ stitched scenes.
     scene_frame_counts: Dict[int, int] = {}
 
-    def _synth_one(sc: SceneClipSpec) -> Tuple[int, Path, float, int, str]:
+    def _synth_one(sc: SceneClipSpec) -> Tuple[int, Path, float, int, str, List[Dict[str, Any]]]:
         wav_p = audio_dir / f"scene_{sc.scene_index:03d}_voice.wav"
-        p, dur, eng = synthesize_scene_voiceover(
+        p, dur, eng, spk_segs = synthesize_multi_speaker_scene_voiceover(
             sc.voiceover_text,
             sc.ssml_voice_cues,
             wav_p,
+            dialogue_lines=getattr(sc, "dialogue_lines", None) or None,
             language_tone=agent1.language_tone,
             target_duration_sec=sc.duration_sec,
+            cast_profiles=episode_voice_cast,
+            character_bible=agent1.character_bible,
             config=cfg,
             prefer_fast_local_tts=prefer_fast_local_tts,
             tts_engine_preference=tts_engine_preference,
@@ -2375,7 +2413,7 @@ def run_agent3_media_pipeline(
         )
         n_frames = max(cfg.fps * 3, int(math.ceil((dur + 0.35) * cfg.fps)))
         exact_dur = n_frames / float(cfg.fps)
-        return sc.scene_index, p, exact_dur, n_frames, eng
+        return sc.scene_index, p, exact_dur, n_frames, eng, spk_segs
 
     eff_parallel = max(1, min(6, int(parallel_workers or 4)))
     voice_workers = max(2, min(6, eff_parallel + 1)) if eff_parallel >= 2 else 1
@@ -2383,9 +2421,11 @@ def run_agent3_media_pipeline(
         futs = [pool.submit(_synth_one, sc) for sc in scenes]
         done_cnt = 0
         for fut in as_completed(futs):
-            s_idx, wav_p, exact_dur, n_frames, eng = fut.result()
+            s_idx, wav_p, exact_dur, n_frames, eng, spk_segs = fut.result()
             voice_results[s_idx] = (wav_p, exact_dur, eng)
             scene_frame_counts[s_idx] = n_frames
+            if spk_segs:
+                scene_speaker_segments[s_idx] = spk_segs
             done_cnt += 1
             pct = int((done_cnt / float(total_scenes)) * 100)
             database.upsert_job(
@@ -3010,15 +3050,23 @@ def run_agent3_media_pipeline(
             add_cut_sfx=False,
         )
 
-        words = extract_scene_word_timestamps(
-            wav_p,
-            sc.voiceover_text,
-            scene_start_offset_sec=offset,
-            scene_duration_sec=actual_dur,
-            scene_id=sc.scene_index,
-            config=cfg,
-            use_cloud_transcribe=False,
-        )
+        spk_segs_s = scene_speaker_segments.get(sc.scene_index)
+        if spk_segs_s:
+            words = extract_multi_speaker_word_timestamps(
+                spk_segs_s,
+                scene_start_offset_sec=offset,
+                scene_id=sc.scene_index,
+            )
+        else:
+            words = extract_scene_word_timestamps(
+                wav_p,
+                sc.voiceover_text,
+                scene_start_offset_sec=offset,
+                scene_duration_sec=actual_dur,
+                scene_id=sc.scene_index,
+                config=cfg,
+                use_cloud_transcribe=False,
+            )
         return {
             "scene_index": sc.scene_index,
             "master_wav": master_wav,

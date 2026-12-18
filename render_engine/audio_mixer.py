@@ -375,14 +375,27 @@ def synthesize_scene_voiceover(
     prefer_fast_local_tts: bool = False,
     tts_engine_preference: str = "auto",
     flow_mcp_url: str = "",
+    voice_override: Optional[str] = None,
+    edge_voice_override: Optional[str] = None,
+    edge_rate_override: Optional[str] = None,
+    edge_pitch_override: Optional[str] = None,
+    eq_filter_override: Optional[str] = None,
 ) -> Tuple[Path, float, str]:
     """
     Synthesizes one scene's narration WAV and returns `(wav_path, actual_duration_sec, engine_used)`.
-    Enforces strictly verbatim Gemini 3.8 TTS prompting + anti-repetition duration guard so a single
-    scene sentence can NEVER be spoken twice!
+    Supports optional per-character voice overrides (`voice_override`, `edge_voice_override`,
+    `edge_pitch_override`, `eq_filter_override`) for Multi-Speaker Dialogue Casting!
     """
     cfg = config or OmniStudioConfig()
-    vprof = get_language_voice_profile(language_tone)
+    vprof = dict(get_language_voice_profile(language_tone))
+    if voice_override and str(voice_override).strip():
+        vprof["gemini_voice"] = str(voice_override).strip()
+    if edge_voice_override and str(edge_voice_override).strip():
+        vprof["edge_voice"] = str(edge_voice_override).strip()
+    if edge_rate_override and str(edge_rate_override).strip():
+        vprof["edge_rate"] = str(edge_rate_override).strip()
+    if edge_pitch_override and str(edge_pitch_override).strip():
+        vprof["edge_pitch"] = str(edge_pitch_override).strip()
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
 
     raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
@@ -402,17 +415,38 @@ def synthesize_scene_voiceover(
         or eff_tts_pref in ("edge_tts", "kokoro_local")
     )
     pref_tag = f"|{eff_tts_pref}" if eff_tts_pref != "auto" else ""
+    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|eq={eq_filter_override or ''}"
     voice_sig = hashlib.sha1(
-        f"v3_expressive|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}".encode("utf-8", errors="ignore")
+        f"v3_expressive|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
-        if sig_file.read_text(encoding="utf-8", errors="ignore").strip() == voice_sig and 0.8 <= cached_d <= max_sane_dur:
-            return output_wav_path, max(1.5, cached_d), "cached"
+        if sig_file.read_text(encoding="utf-8", errors="ignore").strip() == voice_sig and 0.6 <= cached_d <= max_sane_dur:
+            return output_wav_path, max(1.0, cached_d), "cached"
     # Clear stale WAV if text was edited or legacy cache version expired
     output_wav_path.unlink(missing_ok=True)
 
     def _finalize_cached(dur_val: float, eng_label: str) -> Tuple[Path, float, str]:
+        if eq_filter_override and output_wav_path.exists() and output_wav_path.stat().st_size > 1024:
+            try:
+                ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
+                eq_tmp = output_wav_path.with_suffix(".chareq.wav")
+                subprocess.run(
+                    [
+                        ffmpeg_eq, "-y", "-i", str(output_wav_path),
+                        "-af", f"{eq_filter_override},acompressor=threshold=-18dB:ratio=2.2:attack=10:release=90",
+                        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                        str(eq_tmp),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if eq_tmp.exists() and eq_tmp.stat().st_size > 1024:
+                    eq_tmp.replace(output_wav_path)
+                    dur_val = get_wav_duration_sec(output_wav_path)
+            except Exception:
+                pass
         sig_file.write_text(voice_sig, encoding="utf-8")
         return output_wav_path, dur_val, eng_label
 
@@ -605,6 +639,356 @@ def synthesize_scene_voiceover(
         wf.setframerate(sr)
         wf.writeframes(buf)
     return output_wav_path, dur_est, "offline_pcm_fallback"
+
+
+# ==============================================================================
+# MULTI-SPEAKER DIALOGUE CASTING ENGINE (Narrator + Distinct Character Voices!)
+# ==============================================================================
+GEMINI_CHARACTER_VOICE_ROSTER: Dict[str, Dict[str, str]] = {
+    "narrator": {
+        "gemini_voice": "Charon",
+        "label": "Narrator (Deep Calm Storyteller · Charon)",
+        "edge_rate": "+0%",
+        "edge_pitch": "-2Hz",
+        "edge_gender": "male",
+        "eq_af": "highpass=f=70,equalizer=f=170:width_type=q:w=1.1:g=2.2,equalizer=f=3000:width_type=q:w=1.0:g=1.8",
+        "color_ass": "&H0060D8FF",  # warm gold
+    },
+    "hero": {
+        "gemini_voice": "Algenib",
+        "label": "Hero / Warrior (Deep Gravelly Bass · Algenib)",
+        "edge_rate": "-4%",
+        "edge_pitch": "-11Hz",
+        "edge_gender": "male",
+        "eq_af": "highpass=f=60,equalizer=f=125:width_type=q:w=1.0:g=4.2,equalizer=f=2400:width_type=q:w=1.0:g=2.8",
+        "color_ass": "&H0038A8FF",  # vibrant saffron-orange
+    },
+    "villain": {
+        "gemini_voice": "Fenrir",
+        "label": "Rival / Antagonist (Fierce Intense · Fenrir)",
+        "edge_rate": "+5%",
+        "edge_pitch": "+4Hz",
+        "edge_gender": "male",
+        "eq_af": "highpass=f=85,equalizer=f=220:width_type=q:w=1.1:g=1.5,equalizer=f=3400:width_type=q:w=0.9:g=3.6",
+        "color_ass": "&H005858FF",  # fiery crimson
+    },
+    "mentor": {
+        "gemini_voice": "Orus",
+        "label": "Divine / Mentor / Sage (Serene Authority · Orus)",
+        "edge_rate": "-4%",
+        "edge_pitch": "-5Hz",
+        "edge_gender": "male",
+        "eq_af": "highpass=f=70,equalizer=f=190:width_type=q:w=1.0:g=2.5,equalizer=f=2800:width_type=q:w=1.0:g=2.2",
+        "color_ass": "&H00FFE066",  # celestial cyan-gold
+    },
+    "female": {
+        "gemini_voice": "Aoede",
+        "label": "Female Lead / Ally (Expressive Clear · Aoede)",
+        "edge_rate": "+2%",
+        "edge_pitch": "+3Hz",
+        "edge_gender": "female",
+        "eq_af": "highpass=f=95,equalizer=f=260:width_type=q:w=1.0:g=1.8,equalizer=f=3600:width_type=q:w=1.0:g=2.5",
+        "color_ass": "&H00D088FF",  # luminous rose
+    },
+    "youth": {
+        "gemini_voice": "Puck",
+        "label": "Youth / Playful Kid / Sidekick (Bright Energetic · Puck)",
+        "edge_rate": "+6%",
+        "edge_pitch": "+9Hz",
+        "edge_gender": "female",
+        "eq_af": "highpass=f=100,equalizer=f=320:width_type=q:w=1.0:g=2.0,equalizer=f=3800:width_type=q:w=1.0:g=2.8",
+        "color_ass": "&H0080FFA8",  # bright mint-aqua
+    },
+    "elder": {
+        "gemini_voice": "Sadaltager",
+        "label": "Elder / King / Veteran (Seasoned Gravitas · Sadaltager)",
+        "edge_rate": "-6%",
+        "edge_pitch": "-8Hz",
+        "edge_gender": "male",
+        "eq_af": "highpass=f=65,equalizer=f=145:width_type=q:w=1.0:g=3.2,equalizer=f=2600:width_type=q:w=1.0:g=2.0",
+        "color_ass": "&H0055CCFF",  # warm amber
+    },
+}
+
+GEMINI_VOICE_NAMES_LIST: List[str] = [
+    "Charon", "Algenib", "Fenrir", "Orus", "Aoede", "Puck", "Sadaltager", "Kore", "Leda", "Alnilam"
+]
+
+_NARRATOR_ALIASES = {"narrator", "sutradhar", "सूत्रधार", "storyteller", "host", "voiceover", "vo"}
+
+
+def _infer_character_archetype(speaker_name: str, *, role_hint: str = "", character_bible: str = "") -> str:
+    low = f"{speaker_name} {role_hint}".strip().lower()
+    if not low or low in _NARRATOR_ALIASES or any(a in low for a in ("narrat", "सूत्रधार", "sutradhar", "storyteller")):
+        return "narrator"
+    # Check character bible snippet for this speaker if available
+    bible_snip = ""
+    if character_bible:
+        for line in character_bible.splitlines():
+            if speaker_name.strip().lower() in line.lower():
+                bible_snip = line.lower()
+                break
+    blob = f"{low} {bible_snip}"
+    if any(k in blob for k in ("little krishna", "bal krishna", "child", "kid", "boy", "young boy", "aang", "sokka", "youth", "playful", "kanha", "कान्हा", "बाल कृष्ण")):
+        return "youth"
+    if any(k in blob for k in ("villain", "rival", "antagonist", "duryodhan", "दुर्योधन", "kansa", "kans", "कंस", "ravan", "रावण", "zuko", "demon", "asura", "shadow", "dark lord", "usurper", "viktor", "warden")):
+        return "villain"
+    if any(k in blob for k in ("krishna", "कृष्ण", "shri krishna", "mentor", "sage", "guru", "rishi", "divine", "iroh", "yoda", "mahadev", "shiva", "शिव", "vishnu", "guide", "strategist")):
+        return "mentor"
+    if any(k in blob for k in ("female", "woman", "girl", "princess", "queen", "goddess", "devi", "mother", "yashoda", "यशोदा", "radha", "राधा", "draupadi", "द्रौपदी", "sita", "सीता", "katara", "ananya", "meera", "rhea", "kaveri", "she ", "her ")):
+        return "female"
+    if any(k in blob for k in ("elder", "old ", "grandfather", "bhishma", "भीष्म", "drona", "king", "maharaj", "judge", "veteran", "50-year", "60-year")):
+        return "elder"
+    return "hero"
+
+
+def parse_scene_dialogue_lines(
+    voiceover_text: str,
+    dialogue_lines: Optional[List[Any]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Parses multi-speaker dialogue lines from EITHER structured `scene.dialogue_lines` OR inline
+    speaker-prefixed `voiceover_text` lines such as:
+        Narrator: कुरुक्षेत्र की धरती काँप उठी!
+        Bheem: दुर्योधन, आज मेरी प्रतिज्ञा पूरी होगी!
+        [Duryodhana]: आ, देख ले कुरुराज की शक्ति!
+    Returns an empty list `[]` if the scene is standard single-narrator prose (preserving legacy behavior).
+    """
+    parsed: List[Dict[str, str]] = []
+    if dialogue_lines:
+        for item in dialogue_lines:
+            if isinstance(item, dict):
+                spk = str(item.get("speaker") or "Narrator").strip()
+                txt = str(item.get("text") or "").strip()
+                emo = str(item.get("emotion") or "").strip()
+                arch = str(item.get("voice_archetype") or "").strip()
+            else:
+                spk = str(getattr(item, "speaker", "Narrator") or "Narrator").strip()
+                txt = str(getattr(item, "text", "") or "").strip()
+                emo = str(getattr(item, "emotion", "") or "").strip()
+                arch = str(getattr(item, "voice_archetype", "") or "").strip()
+            if txt:
+                parsed.append({"speaker": spk or "Narrator", "text": txt, "emotion": emo, "voice_archetype": arch})
+        if parsed:
+            return parsed
+
+    raw = (voiceover_text or "").strip()
+    if not raw or ":" not in raw:
+        return []
+
+    # Match lines beginning with `Speaker:` or `[Speaker]:` (supports Latin & Devanagari names!)
+    line_re = re.compile(r"^\s*\[?([A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F '\-]{1,28})\]?\s*:\s*(.+)$")
+    candidate_lines: List[Dict[str, str]] = []
+    for raw_ln in raw.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        m = line_re.match(ln)
+        if m:
+            spk = m.group(1).strip()
+            txt = m.group(2).strip()
+            # Guard against timestamps (`00:15`), URLs (`https:`), or short false positives (`Note:`)
+            if spk.lower() in ("http", "https", "note", "tip", "step", "scene", "chapter", "title"):
+                continue
+            if txt:
+                candidate_lines.append({"speaker": spk, "text": txt, "emotion": "", "voice_archetype": ""})
+        elif candidate_lines:
+            candidate_lines[-1]["text"] = f"{candidate_lines[-1]['text']} {ln}".strip()
+
+    # Only activate multi-speaker mode if at least one speaker line was found AND either >1 lines or non-narrator speaker
+    if len(candidate_lines) >= 2:
+        return candidate_lines
+    if len(candidate_lines) == 1 and candidate_lines[0]["speaker"].lower() not in _NARRATOR_ALIASES:
+        return candidate_lines
+    return []
+
+
+def build_episode_voice_cast(
+    scenes: List[Any],
+    *,
+    character_bible: str = "",
+    language_tone: str = "",
+    cast_overrides: Optional[Dict[str, str]] = None,
+) -> Dict[str, Dict[str, str]]:
+    """
+    Deterministically casts every speaking character across an episode to a unique, role-authentic
+    Gemini 3.8 TTS voice + Edge-TTS fallback + subtle character EQ + ASS subtitle color.
+    Ensures Narrator, Hero, Villain, Mentor, Female Lead, and Youth NEVER accidentally share the same voice!
+    """
+    lang_low = (language_tone or "").lower()
+    is_hindi_like = any(k in lang_low for k in ("hindi", "hinglish", "indian"))
+    female_edge = "hi-IN-SwaraNeural" if is_hindi_like else "en-US-AvaMultilingualNeural"
+    male_edge = "hi-IN-MadhurNeural" if is_hindi_like else "en-US-AndrewMultilingualNeural"
+
+    speakers_order: List[Tuple[str, str]] = [("Narrator", "narrator")]
+    seen_low: set = {"narrator"}
+
+    for sc in scenes or []:
+        dl_raw = getattr(sc, "dialogue_lines", None) if not isinstance(sc, dict) else sc.get("dialogue_lines")
+        vo_raw = getattr(sc, "voiceover_text", "") if not isinstance(sc, dict) else sc.get("voiceover_text", "")
+        for item in parse_scene_dialogue_lines(vo_raw, dl_raw):
+            spk = item["speaker"].strip()
+            sl = spk.lower()
+            if sl and sl not in seen_low:
+                seen_low.add(sl)
+                speakers_order.append((spk, item.get("voice_archetype", "")))
+
+    # Also register characters listed in `character_bible` so Step 2 Cast UI shows them immediately
+    if character_bible:
+        from backend.config import parse_characters_from_bible
+
+        for ch in parse_characters_from_bible(character_bible):
+            c_name = ch["name"].strip()
+            cl = c_name.lower()
+            if cl and cl not in seen_low:
+                seen_low.add(cl)
+                speakers_order.append((c_name, ""))
+
+    overrides_norm = {str(k).strip().lower(): str(v).strip() for k, v in (cast_overrides or {}).items() if k and v}
+    used_voices: set = set()
+    archetype_cycle = ["hero", "villain", "mentor", "female", "youth", "elder"]
+    cast_map: Dict[str, Dict[str, str]] = {}
+
+    for spk_name, explicit_arch in speakers_order:
+        sl = spk_name.lower()
+        arch = explicit_arch.lower().strip() if explicit_arch in GEMINI_CHARACTER_VOICE_ROSTER else _infer_character_archetype(
+            spk_name, character_bible=character_bible
+        )
+        prof = dict(GEMINI_CHARACTER_VOICE_ROSTER.get(arch, GEMINI_CHARACTER_VOICE_ROSTER["hero"]))
+
+        # Honor explicit user voice override from Step 2 UI
+        if sl in overrides_norm and overrides_norm[sl]:
+            prof["gemini_voice"] = overrides_norm[sl]
+        elif prof["gemini_voice"] in used_voices and arch != "narrator":
+            # Avoid duplicate voices across distinct characters whenever possible
+            for alt_arch in archetype_cycle:
+                cand_v = GEMINI_CHARACTER_VOICE_ROSTER[alt_arch]["gemini_voice"]
+                if cand_v not in used_voices:
+                    prof = dict(GEMINI_CHARACTER_VOICE_ROSTER[alt_arch])
+                    arch = alt_arch
+                    break
+
+        used_voices.add(prof["gemini_voice"])
+        prof["archetype"] = arch
+        prof["edge_voice"] = female_edge if prof.get("edge_gender") == "female" else male_edge
+        prof["display_name"] = "सूत्रधार" if (is_hindi_like and sl in _NARRATOR_ALIASES) else spk_name
+        cast_map[sl] = prof
+    return cast_map
+
+
+def synthesize_multi_speaker_scene_voiceover(
+    voiceover_text: str,
+    ssml_voice_cues: str,
+    output_wav_path: Path,
+    *,
+    dialogue_lines: Optional[List[Any]] = None,
+    language_tone: str,
+    target_duration_sec: float = 10.0,
+    cast_profiles: Optional[Dict[str, Dict[str, str]]] = None,
+    cast_overrides: Optional[Dict[str, str]] = None,
+    character_bible: str = "",
+    config: Optional[OmniStudioConfig] = None,
+    prefer_fast_local_tts: bool = False,
+    tts_engine_preference: str = "auto",
+    flow_mcp_url: str = "",
+) -> Tuple[Path, float, str, List[Dict[str, Any]]]:
+    """
+    Synthesizes a scene containing 1+ distinct character dialogue lines (`Narrator`, `Bheem`, `Duryodhana`,
+    `Little Krishna`, etc.), giving EVERY speaker their own distinct Gemini 3.8 TTS voice (or pitch-distinct
+    Edge-TTS voice at $0), subtle character EQ, crisp 0.34s turn-taking pauses, and returning exact
+    per-line timing metadata for color-coded speaker subtitles!
+    Falls back cleanly to standard single-voice `synthesize_scene_voiceover` if no speaker lines exist.
+    """
+    lines = parse_scene_dialogue_lines(voiceover_text, dialogue_lines)
+    if not lines:
+        p, d, eng = synthesize_scene_voiceover(
+            voiceover_text,
+            ssml_voice_cues,
+            output_wav_path,
+            language_tone=language_tone,
+            target_duration_sec=target_duration_sec,
+            config=config,
+            prefer_fast_local_tts=prefer_fast_local_tts,
+            tts_engine_preference=tts_engine_preference,
+            flow_mcp_url=flow_mcp_url,
+        )
+        return p, d, eng, []
+
+    sr = 24000
+    output_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    profiles = dict(cast_profiles or {})
+    if not profiles:
+        profiles = build_episode_voice_cast(
+            [{"dialogue_lines": lines, "voiceover_text": voiceover_text}],
+            character_bible=character_bible,
+            language_tone=language_tone,
+            cast_overrides=cast_overrides,
+        )
+
+    lead_pad = 0.14
+    turn_gap = 0.36
+    tail_pad = 0.22
+    combined_pcm = bytearray(b"\x00\x00" * int(round(lead_pad * sr)))
+    cursor = lead_pad
+    segments_meta: List[Dict[str, Any]] = []
+    engines_used: List[str] = []
+
+    for idx, ln in enumerate(lines):
+        spk = ln["speaker"].strip()
+        sl = spk.lower()
+        prof = profiles.get(sl)
+        if prof is None:
+            arch = _infer_character_archetype(spk, character_bible=character_bible)
+            prof = dict(GEMINI_CHARACTER_VOICE_ROSTER.get(arch, GEMINI_CHARACTER_VOICE_ROSTER["hero"]))
+            prof["display_name"] = spk
+            prof["edge_voice"] = get_language_voice_profile(language_tone)["edge_voice"]
+
+        line_wav = output_wav_path.with_suffix(f".spk_{idx:02d}.wav")
+        lp, ldur, leng = synthesize_scene_voiceover(
+            ln["text"],
+            ln["text"],
+            line_wav,
+            language_tone=language_tone,
+            target_duration_sec=max(2.0, target_duration_sec / max(1, len(lines))),
+            config=config,
+            prefer_fast_local_tts=prefer_fast_local_tts,
+            tts_engine_preference=tts_engine_preference,
+            flow_mcp_url=flow_mcp_url,
+            voice_override=prof.get("gemini_voice"),
+            edge_voice_override=prof.get("edge_voice"),
+            edge_rate_override=prof.get("edge_rate"),
+            edge_pitch_override=prof.get("edge_pitch"),
+            eq_filter_override=prof.get("eq_af"),
+        )
+        with wave.open(str(lp), "rb") as wf_l:
+            raw_l = wf_l.readframes(wf_l.getnframes())
+        actual_l_dur = (len(raw_l) // 2) / float(sr)
+        combined_pcm.extend(raw_l)
+        segments_meta.append({
+            "speaker": prof.get("display_name") or spk,
+            "raw_speaker": spk,
+            "text": _strip_ssml_for_plain_tts(ln["text"]),
+            "start_sec": round(cursor, 3),
+            "end_sec": round(cursor + actual_l_dur, 3),
+            "color_ass": prof.get("color_ass", "&H0060D8FF"),
+            "gemini_voice": prof.get("gemini_voice", "Charon"),
+        })
+        engines_used.append(f"{spk}:{leng}")
+        cursor += actual_l_dur
+        if idx < len(lines) - 1:
+            combined_pcm.extend(b"\x00\x00" * int(round(turn_gap * sr)))
+            cursor += turn_gap
+
+    combined_pcm.extend(b"\x00\x00" * int(round(tail_pad * sr)))
+    cursor += tail_pad
+
+    with wave.open(str(output_wav_path), "wb") as wf_o:
+        wf_o.setnchannels(1)
+        wf_o.setsampwidth(2)
+        wf_o.setframerate(sr)
+        wf_o.writeframes(combined_pcm)
+
+    return output_wav_path, round(cursor, 3), f"multi_speaker({', '.join(engines_used[:3])})", segments_meta
 
 
 def _compose_topic_lyria_prompt(

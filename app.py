@@ -164,7 +164,9 @@ from backend.multilang_dubbing import (
 )
 
 from backend.config import (
+    ANIME_2D_PRESET,
     BGM_SCORE_PRESETS,
+    CARTOON_3D_PRESET,
     CINEMA_STYLE_PRESETS,
     DEFAULT_BGM_PRESET,
     DEFAULT_CINEMA_PRESET,
@@ -185,6 +187,7 @@ from backend.config import (
     get_nano_banana_model_chain,
     is_comic_visual_preset,
     is_dharmagatha_channel,
+    is_stylized_animation_preset,
     is_tutorial_video,
     sanitize_slug,
     sync_streamlit_secrets_to_env,
@@ -240,6 +243,11 @@ from backend.series_engine import (
     generate_locked_character_portrait,
     generate_series_bible_and_cast,
     record_episode_continuity,
+)
+from render_engine.audio_mixer import (
+    GEMINI_VOICE_NAMES_LIST,
+    build_episode_voice_cast,
+    parse_scene_dialogue_lines,
 )
 from render_engine.thumbnail_studio import (
     _call_ai_image_generation,
@@ -1433,6 +1441,32 @@ STUDIO_TEMPLATES: List[Dict[str, Any]] = [
         "sample_topic": "The Last Sentinel: How One Lone Warrior Defended an Entire Kingdom",
     },
     {
+        "id": "anime_2d",
+        "title": "2D Action Anime Series (Avatar Style)",
+        "badge": "2D ANIME",
+        "length_lbl": "5.0 min · 16:9 + 9:16",
+        "desc": "Clean 2D cel-shaded action anime (Avatar / Studio Mir style) with multi-character cast lock, distinct character voices & elemental action I2V.",
+        "image": "tpl_mythology.jpg",
+        "niche": "Comic & Graphic Novel",
+        "language": "Hindi (Expressive Storytelling)",
+        "minutes": 5.0,
+        "cinema": ANIME_2D_PRESET,
+        "sample_topic": "Agni Putra: The Young Monk Who Mastered Storm & Fire",
+    },
+    {
+        "id": "cartoon_3d",
+        "title": "3D Stylized Cartoon Film (Pixar / Little Krishna)",
+        "badge": "3D CARTOON CGI",
+        "length_lbl": "5.0 min · 16:9 + 9:16",
+        "desc": "Warm 3D feature-animation style (Pixar / Little Krishna 4K CGI) with locked 3D characters, multi-speaker voices & I2V animated motion.",
+        "image": "tpl_mythology.jpg",
+        "niche": "Religious & Devotional",
+        "language": "Hindi (Expressive Storytelling)",
+        "minutes": 5.0,
+        "cinema": CARTOON_3D_PRESET,
+        "sample_topic": "Bal Krishna & The Golden Flute: How Vrindavan Stopped the Storm",
+    },
+    {
         "id": "documentary",
         "title": "Long-Form Documentary",
         "badge": "DEEP DIVE",
@@ -2370,6 +2404,22 @@ def _render_series_engine_hub() -> None:
                     "Horror & Supernatural",
                     HORROR_COMIC_PRESET,
                     "👻 Dark Horror & Supernatural Dread (Deep Drone, Eerie Strings & Heartbeat)",
+                ),
+                (
+                    "🎌 2D Action Anime Series (Avatar Cel-Shaded)",
+                    "Chronicles of the Storm Monk",
+                    "High-energy 2D cel-shaded action anime series following a young wind-and-fire warrior defending ancient mountain sanctuaries across serialized episodes.",
+                    "Comic & Graphic Novel",
+                    ANIME_2D_PRESET,
+                    "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)",
+                ),
+                (
+                    "🧸 3D Stylized Cartoon Series (Little Krishna CGI)",
+                    "Vrindavan Tales: Adventures of Bal Krishna",
+                    "Warm Pixar / Reliance 3D CGI animated mythological series filled with playful courage, golden flute magic, and epic leelas across episodes.",
+                    "Religious & Devotional",
+                    CARTOON_3D_PRESET,
+                    "🪔 Indian Devotional & Bhakti (Bansuri Flute, Tanpura, Sitar & Strings)",
                 ),
                 (
                     "🎩 1920s Crime Saga (Peaky Blinders Style)",
@@ -4815,13 +4865,29 @@ elif step == 1:
 
         cinema_presets = list(CINEMA_STYLE_PRESETS.keys())
         cur_preset = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
-        chosen_preset_s1 = st.selectbox(
-            "🎥 Visual Style:",
-            options=cinema_presets,
-            index=cinema_presets.index(cur_preset) if cur_preset in cinema_presets else 0,
-            key="input_cinema_preset_s1",
-        )
-        st.session_state["omni_cinema_preset"] = chosen_preset_s1
+        s1_sty_c1, s1_sty_c2 = st.columns([1.4, 1.0])
+        with s1_sty_c1:
+            chosen_preset_s1 = st.selectbox(
+                "🎥 Visual Style:",
+                options=cinema_presets,
+                index=cinema_presets.index(cur_preset) if cur_preset in cinema_presets else 0,
+                key="input_cinema_preset_s1",
+            )
+            st.session_state["omni_cinema_preset"] = chosen_preset_s1
+        with s1_sty_c2:
+            st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+            _default_ms_s1 = bool(
+                is_stylized_animation_preset(chosen_preset_s1)
+                or a1.series_id
+                or a1.niche in ("Religious & Devotional", "Horror & Supernatural", "Comic & Graphic Novel", "Stories & Mysteries")
+            )
+            enable_multi_spk_s1 = st.checkbox(
+                "🎭 Multi-Character Spoken Voices (Narrator + Cast)",
+                value=bool(st.session_state.get("omni_multi_speaker", _default_ms_s1)),
+                help="Gives Narrator, Hero, Villain, Mentor & Allies distinct Gemini 3.8 TTS voices + color-coded speaker badges automatically!",
+                key="opt_multi_speaker_s1",
+            )
+            st.session_state["omni_multi_speaker"] = bool(enable_multi_spk_s1)
 
         st.markdown("")
         proceed_s2 = st.button("Build Scene-by-Scene Script ➡️", type="primary", use_container_width=True)
@@ -4866,6 +4932,7 @@ elif step == 1:
                     committed_a1,
                     cinema_preset=st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
                     series_context=_get_active_series_context(committed_a1),
+                    enable_multi_speaker=bool(st.session_state.get("omni_multi_speaker", False)),
                     config=cfg,
                 )
                 st.write("☁️ Saving scenes to your Cloud Studio workspace...")
@@ -4970,6 +5037,7 @@ elif step == 2:
                         cur_a1_s2_rg,
                         cinema_preset=sel_preset_s2,
                         series_context=_get_active_series_context(cur_a1_s2_rg),
+                        enable_multi_speaker=bool(st.session_state.get("omni_multi_speaker", is_stylized_animation_preset(sel_preset_s2))),
                         config=cfg,
                     )
                     st.session_state["agent2_output"] = fresh_a2.model_dump()
@@ -5544,6 +5612,49 @@ elif step == 2:
                 db.update_project_stage(pid, current_step=3, agent2_data=a2.model_dump())
                 st.rerun()
 
+        # 🎭 Multi-Speaker Character Voice Casting Panel (Narrator + Hero + Villain + Mentor distinct voices!)
+        _cast_profs_s2 = build_episode_voice_cast(
+            a2.scenes,
+            character_bible=cur_a1_for_flow.character_bible,
+            language_tone=cur_a1_for_flow.language_tone,
+            cast_overrides=getattr(a2, "voice_cast", None) or None,
+        )
+        _has_multi_lines_s2 = any(
+            bool(s.dialogue_lines) or bool(parse_scene_dialogue_lines(s.voiceover_text))
+            for s in a2.scenes
+        )
+        with st.expander(
+            f"🎭 Character Voice Casting ({len(_cast_profs_s2)} Voice Roles · {'Multi-Speaker Active ✅' if _has_multi_lines_s2 else 'Write `Character: line` in any scene to cast'})",
+            expanded=_has_multi_lines_s2,
+        ):
+            st.caption(
+                "Assign distinct Gemini 3.8 TTS voices to each speaking character (`Charon` = calm narrator, `Algenib` = booming hero, "
+                "`Fenrir` = fierce rival, `Orus` = divine mentor, `Aoede` = female lead, `Puck` = youthful/playful). "
+                "In any scene's Voiceover box below, write `CharacterName: dialogue` on separate lines to have characters speak directly!"
+            )
+            _vc_cols = st.columns(min(3, max(1, len(_cast_profs_s2))))
+            _new_voice_cast_s2: Dict[str, str] = dict(getattr(a2, "voice_cast", None) or {})
+            for _ci, (_ckey, _cprof) in enumerate(_cast_profs_s2.items()):
+                with _vc_cols[_ci % len(_vc_cols)]:
+                    _disp = _cprof.get("display_name") or _ckey.title()
+                    _cur_v = _cprof.get("gemini_voice", "Charon")
+                    _v_idx = GEMINI_VOICE_NAMES_LIST.index(_cur_v) if _cur_v in GEMINI_VOICE_NAMES_LIST else 0
+                    _picked_v = st.selectbox(
+                        f"🎙️ {_disp} ({_cprof.get('archetype', 'cast')}):",
+                        options=GEMINI_VOICE_NAMES_LIST,
+                        index=_v_idx,
+                        key=f"s2_voice_cast_{pid}_{_ci}_{_ckey}",
+                    )
+                    _new_voice_cast_s2[_ckey] = _picked_v
+                    _new_voice_cast_s2[_disp] = _picked_v
+            if st.button("💾 Save Character Voice Cast", use_container_width=True, key=f"s2_btn_save_vcast_{pid}"):
+                _upd_vc = a2.model_dump()
+                _upd_vc["voice_cast"] = _new_voice_cast_s2
+                st.session_state["agent2_output"] = _upd_vc
+                db.update_project_stage(pid, agent2_data=_upd_vc)
+                st.toast("Character Voice Cast saved! Every character will speak in their assigned voice.", icon="🎭")
+                st.rerun()
+
         start_idx = (int(current_page) - 1) * per_page
         end_idx = min(len(a2.scenes), start_idx + per_page)
         scenes_dicts = [s.model_dump() for s in a2.scenes]
@@ -5559,7 +5670,7 @@ elif step == 2:
             )
             with st.expander(exp_title, expanded=(idx == start_idx)):
                 new_vo = st.text_area(
-                    "🎙️ Voiceover Script:",
+                    "🎙️ Voiceover Script (supports multi-speaker lines like `Narrator: ...` / `Bheem: ...`):",
                     value=sc["voiceover_text"],
                     height=74,
                     key=f"sc_vo_{s_num}_{a2_rev}",
@@ -5645,6 +5756,9 @@ elif step == 2:
                 sc["motion_graphic_type"] = new_mg
                 sc["duration_sec"] = float(new_dur)
                 sc["visual_prompt_veo_omni"] = new_vis_prompt
+                if new_vo != sc["voiceover_text"]:
+                    _parsed_dl = parse_scene_dialogue_lines(new_vo)
+                    sc["dialogue_lines"] = _parsed_dl
                 sc["voiceover_text"] = new_vo
                 sc["ssml_voice_cues"] = new_ssml
                 sc["sfx_cue"] = new_sfx

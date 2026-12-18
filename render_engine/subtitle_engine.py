@@ -17,7 +17,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.config import TRANSCRIBE_MODEL, OmniStudioConfig, call_interaction_with_fallback, get_genai_client
 
@@ -30,6 +30,48 @@ class TimedWord:
     start_sec: float
     end_sec: float
     scene_id: int = 0
+    speaker: str = ""
+    speaker_color_ass: str = ""
+
+
+def extract_multi_speaker_word_timestamps(
+    speaker_segments: List[Dict[str, Any]],
+    scene_start_offset_sec: float,
+    *,
+    scene_id: int = 0,
+) -> List[TimedWord]:
+    """
+    Builds exact per-word `TimedWord` entries anchored inside each character's measured WAV segment
+    so active subtitles and top-left speaker badges (`● भीम`, `● दुर्योधन`, `● सूत्रधार`) stay 100% locked!
+    """
+    timed: List[TimedWord] = []
+    for seg in speaker_segments or []:
+        spk = str(seg.get("speaker") or "").strip()
+        col = str(seg.get("color_ass") or "&H0060D8FF").strip()
+        clean = _clean_spoken_text(str(seg.get("text") or ""))
+        words = [w for w in clean.split() if w]
+        if not words:
+            continue
+        seg_start = float(scene_start_offset_sec) + float(seg.get("start_sec", 0.0))
+        seg_end = float(scene_start_offset_sec) + float(seg.get("end_sec", seg_start + 1.0))
+        usable = max(0.35, seg_end - seg_start)
+        weights = [max(2, len(re.sub(r"[^\w]", "", w))) + (2 if w.endswith(("।", ".", "!", "?", ",")) else 0) for w in words]
+        total_w = float(sum(weights))
+        cursor = seg_start
+        for w, wt in zip(words, weights):
+            dur = usable * (wt / total_w)
+            timed.append(
+                TimedWord(
+                    word=w,
+                    start_sec=round(cursor, 3),
+                    end_sec=round(cursor + dur, 3),
+                    scene_id=scene_id,
+                    speaker=spk,
+                    speaker_color_ass=col,
+                )
+            )
+            cursor += dur
+    return timed
 
 
 def _clean_spoken_text(text: str) -> str:
@@ -169,12 +211,16 @@ def write_active_highlight_ass_file(
     chunk_size = words_per_chunk if aspect_ratio == "16:9" else 4
 
     # Use Devanagari-capable font automatically if any word uses Hindi Devanagari script
-    has_deva = any("\u0900" <= ch <= "\u097f" for tw in timed_words for ch in tw.word)
-    font_name = "Noto Sans Devanagari" if has_deva else "Segoe UI"
+    has_deva = any("\u0900" <= ch <= "\u097f" for tw in timed_words for ch in (tw.word + tw.speaker))
+    if has_deva:
+        font_name = "Kohinoor Devanagari" if Path("/System/Library/Fonts/Kohinoor.ttc").exists() else "Noto Sans Devanagari"
+    else:
+        font_name = "Segoe UI"
 
     # High-frequency neon yellow active highlight in ASS BGR (`&H0018E8FF&` = vivid gold-yellow)
     active_color = "&H0018E8FF&"
     normal_color = "&H00FFFFFF&"
+    badge_size = 30 if aspect_ratio == "16:9" else 34
 
     header = f"""[Script Info]
 Title: OMNI STUDIO Active Word-Highlight Subtitles
@@ -186,25 +232,55 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{font_name},{font_size},&H00FFFFFF,&H0018E8FF,&H00090D16,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,{margin_v},1
+Style: SpeakerBadge,{font_name},{badge_size},&H0060D8FF,&H00FFFFFF,&H00090D16,&HB0090D16,-1,0,0,0,100,100,0,0,3,7,0,7,46,46,36,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines: List[str] = [header.strip()]
 
-    # Group words into chunks NEVER crossing scene boundaries, and strictly clamp end <= next start (zero overlapping lines!)
+    # Group words into chunks NEVER crossing scene or speaker boundaries, and strictly clamp end <= next start!
     chunks: List[List[TimedWord]] = []
     cur_chunk: List[TimedWord] = []
     for tw in timed_words:
-        if cur_chunk and (len(cur_chunk) >= chunk_size or cur_chunk[-1].scene_id != tw.scene_id):
+        if cur_chunk and (
+            len(cur_chunk) >= chunk_size
+            or cur_chunk[-1].scene_id != tw.scene_id
+            or cur_chunk[-1].speaker != tw.speaker
+        ):
             chunks.append(cur_chunk)
             cur_chunk = []
         cur_chunk.append(tw)
     if cur_chunk:
         chunks.append(cur_chunk)
 
+    # Emit clean color-coded top-left speaker badge events (`● भीम`, `● दुर्योधन`, `● सूत्रधार`) for multi-speaker turns
+    badge_spans: List[Tuple[float, float, str, str]] = []
+    for chunk in chunks:
+        spk = (chunk[0].speaker or "").strip()
+        if not spk:
+            continue
+        col = (chunk[0].speaker_color_ass or "&H0060D8FF").strip()
+        c_st = chunk[0].start_sec
+        c_et = chunk[-1].end_sec
+        if badge_spans and badge_spans[-1][2] == spk and (c_st - badge_spans[-1][1]) <= 0.35:
+            prev = badge_spans[-1]
+            badge_spans[-1] = (prev[0], max(prev[1], c_et), spk, col)
+        else:
+            badge_spans.append((c_st, c_et, spk, col))
+    for b_st, b_et, spk, col in badge_spans:
+        col_norm = col if col.endswith("&") else f"{col}&"
+        lines.append(
+            f"Dialogue: 1,{_format_ass_time(b_st)},{_format_ass_time(b_et)},SpeakerBadge,,0,0,0,,"
+            f"{{\\c{col_norm}}}● {_escape_ass_text(spk)}"
+        )
+
     for c_idx, chunk in enumerate(chunks):
         next_chunk_start = chunks[c_idx + 1][0].start_sec if (c_idx + 1) < len(chunks) else None
+        chunk_spk = (chunk[0].speaker or "").strip()
+        chunk_col = (chunk[0].speaker_color_ass or "&H0060D8FF").strip()
+        chunk_col_norm = chunk_col if chunk_col.endswith("&") else f"{chunk_col}&"
+        spk_prefix = f"{{\\c{chunk_col_norm}}}{_escape_ass_text(chunk_spk)}:{{\\c{normal_color}}} " if chunk_spk else ""
         for active_i, active_w in enumerate(chunk):
             next_start = (
                 chunk[active_i + 1].start_sec
@@ -223,7 +299,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     rendered_tokens.append(f"{{\\c{active_color}\\fscx112\\fscy112}}{safe}{{\\c{normal_color}\\fscx100\\fscy100}}")
                 else:
                     rendered_tokens.append(safe)
-            dialogue_txt = " ".join(rendered_tokens)
+            dialogue_txt = spk_prefix + " ".join(rendered_tokens)
             lines.append(f"Dialogue: 0,{st},{et},Default,,0,0,0,,{dialogue_txt}")
 
     output_ass_path.parent.mkdir(parents=True, exist_ok=True)

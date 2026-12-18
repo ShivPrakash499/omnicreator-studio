@@ -519,27 +519,77 @@ CINEMA_STYLE_PRESETS: Dict[str, Dict[str, str]] = {
         "color_grade": "Deep abyssal ink blacks, pale ghostly moonlight slate, blood crimson accents, desaturated haunted parchment texture",
         "motion_feel": "Creeping slow zoom-ins, tense ominous panel pushes, and chilling reveal beats",
     },
+    "🎌 2D Action Anime Series (Avatar / Studio Cel-Shaded)": {
+        "camera_rig": "High-budget 2D hand-drawn cel-shaded action anime television series aesthetic (Avatar: The Last Airbender meets Studio Mir & Ghibli painterly gouache backgrounds), crisp clean thin dark ink outlines, vibrant flat two-tone cel shading, expressive anime character acting, dynamic elemental VFX, zero speech bubbles",
+        "lighting_signature": "Crisp directional anime cel rim-lights, luminous golden-hour sunlight shafts across painterly watercolor-gouache skies, glowing kinetic elemental energy trails and dust swirls",
+        "color_grade": "Rich luminous cel-shaded palette with clean teal shadows, sunlit ochre and warm vermilion highlights, crisp theatrical anime contrast",
+        "motion_feel": "Fluid anime action staging, kinetic swooping arcs, expressive character close-ups, and sweeping establishing pans",
+    },
+    "🧸 3D Stylized Cartoon Film (Pixar / Little Krishna CGI)": {
+        "camera_rig": "Feature-film stylized 3D CGI animated cartoon aesthetic (Pixar meets DreamWorks and Reliance Little Krishna 4K CGI), expressive stylized proportions, large glossy luminous eyes, soft subsurface skin shading, richly sculpted hair and tactile fabrics, lush vibrant 3D environments, zero speech bubbles",
+        "lighting_signature": "Warm sunlit global illumination, soft golden volumetric forest/palace sunbeams, delicate specular highlights in eyes and jewelry, velvety cinematic 3D depth of field",
+        "color_grade": "Joyful theatrical 3D animated film color palette with vibrant emerald greens, warm sunlit gold, sapphire skies, and velvety shadow depth",
+        "motion_feel": "Playful expressive 3D feature-animation staging, smooth sweeping crane reveals, and lively character acting",
+    },
 }
 
 DEFAULT_CINEMA_PRESET: str = "🎬 Hollywood IMAX Documentary (Default)"
 UNIVERSAL_COMIC_PRESET: str = "🎨 Graphic Novel & Comic Art (Universal — Auto-Matched to Any Genre)"
 DHARMAGATHA_COMIC_PRESET: str = "🎨 Indian Mythic Comic & Graphic Novel (DharmaGatha · Amar Chitra Katha)"
 HORROR_COMIC_PRESET: str = "🕯️ Dark Horror & Noir Comic (Junji Ito / Hellboy Graphic Novel)"
+ANIME_2D_PRESET: str = "🎌 2D Action Anime Series (Avatar / Studio Cel-Shaded)"
+CARTOON_3D_PRESET: str = "🧸 3D Stylized Cartoon Film (Pixar / Little Krishna CGI)"
 
 
 def is_comic_visual_preset(cinema_preset: Optional[str]) -> bool:
     low = (cinema_preset or "").strip().lower()
-    return any(tok in low for tok in ("comic", "graphic novel", "amar chitra", "dharmagatha", "anime", "illustrated", "hellboy", "junji"))
+    return any(tok in low for tok in ("comic", "graphic novel", "amar chitra", "dharmagatha", "illustrated", "hellboy", "junji"))
+
+
+def is_anime_2d_preset(cinema_preset: Optional[str]) -> bool:
+    low = (cinema_preset or "").strip().lower()
+    return any(tok in low for tok in ("2d action anime", "cel-shaded", "avatar / studio", "anime series"))
+
+
+def is_3d_cartoon_preset(cinema_preset: Optional[str]) -> bool:
+    low = (cinema_preset or "").strip().lower()
+    return any(tok in low for tok in ("3d stylized cartoon", "pixar", "little krishna", "3d cgi"))
+
+
+def is_stylized_animation_preset(cinema_preset: Optional[str]) -> bool:
+    return is_comic_visual_preset(cinema_preset) or is_anime_2d_preset(cinema_preset) or is_3d_cartoon_preset(cinema_preset)
 
 
 def get_comic_style_profile(cinema_preset: Optional[str], niche: str = "") -> Dict[str, str]:
     """
-    Returns genre-authentic Graphic Novel / Comic art direction, color palette, portrait styling,
-    and Motion-Comic border hex color so ANY genre (Horror, Religious/Mythic, Crime, Sci-Fi,
-    History, Action) renders in an iconic, cohesive comic style.
+    Returns genre-authentic stylized illustration/animation art direction, color palette, portrait styling,
+    and border hex color for Graphic Novel/Comic, 2D Action Anime (Avatar), and 3D Stylized Cartoon (Pixar/Little Krishna).
     """
     p_low = (cinema_preset or "").strip().lower()
     n_low = (niche or "").strip().lower()
+
+    if is_3d_cartoon_preset(cinema_preset):
+        return {
+            "style_name": "Feature-Film 3D Stylized CGI Animated Cartoon (Pixar / Little Krishna 4K CGI)",
+            "art_direction": (
+                "High-end 3D stylized CGI animated movie frame with expressive stylized proportions, glossy luminous eyes, "
+                "soft subsurface skin shading, sculpted stylized hair, detailed tactile fabrics, and sunlit lush 3D scenery (NO 2D comic outlines)"
+            ),
+            "palette": "vibrant sunlit emerald, warm golden rim light, sapphire sky, rich crimson and peacock accents, soft 3D global illumination",
+            "border_hex": "0x38BDF8",
+            "portrait_bg": "clean softly lit warm studio-gradient 3D backdrop",
+        }
+    if is_anime_2d_preset(cinema_preset):
+        return {
+            "style_name": "2D Cel-Shaded Action Anime Series (Avatar: The Last Airbender / Studio Mir)",
+            "art_direction": (
+                "Clean 2D hand-drawn cel-shaded TV anime animation frame with crisp thin dark ink linework, flat vibrant "
+                "two-tone cel shadows, expressive anime eyes and facial acting, and lush hand-painted watercolor-gouache backgrounds"
+            ),
+            "palette": "crisp sunlit ochre, vibrant saffron-vermilion, cool atmospheric teal shadows, and glowing elemental highlights",
+            "border_hex": "0x38BDF8",
+            "portrait_bg": "clean flat soft-parchment 2D anime character-sheet backdrop",
+        }
 
     if any(k in p_low for k in ("horror", "hellboy", "junji", "noir")) or any(
         k in n_low for k in ("horror", "supernatural", "mysteries", "mystery")
@@ -965,12 +1015,31 @@ def build_cinematic_video_prompt(
         cam_desc = safe_cam if safe_cam and len(safe_cam) > 20 else choreo["camera_move"]
         parts.append(f"Framing & Motion: {cam_desc}.")
 
-    # Inject theatrical or graphic-novel comic lighting & color grade
+    # Inject theatrical, graphic-novel comic, 2D anime, or 3D stylized CGI lighting & color grade
     is_comic_look = is_comic_visual_preset(cinema_preset)
+    is_anime_look = is_anime_2d_preset(cinema_preset)
+    is_cartoon3d_look = is_3d_cartoon_preset(cinema_preset)
+    is_stylized_look = is_comic_look or is_anime_look or is_cartoon3d_look
     has_lighting_grade = any(
-        tok in low for tok in ("chiaroscuro", "volumetric", "color grade", "film aesthetic", "dynamic range", "rim light", "sunbeams", "ink linework", "graphic novel", "cel-shad")
+        tok in low for tok in ("chiaroscuro", "volumetric", "color grade", "film aesthetic", "dynamic range", "rim light", "sunbeams", "ink linework", "graphic novel", "cel-shad", "3d stylized", "pixar")
     )
-    if is_comic_look:
+    if is_cartoon3d_look:
+        c_prof = get_comic_style_profile(cinema_preset, niche)
+        parts.append(
+            f"Art Style & 3D Cartoon Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
+            f"Color palette: {c_prof['palette']}. "
+            "Strictly feature-film 3D stylized CGI animation — expressive glossy eyes, soft subsurface lighting, "
+            "rich 3D environments, ZERO 2D ink outlines, ZERO speech bubbles, ZERO live-action photography."
+        )
+    elif is_anime_look:
+        c_prof = get_comic_style_profile(cinema_preset, niche)
+        parts.append(
+            f"Art Style & 2D Anime Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
+            f"Color palette: {c_prof['palette']}. "
+            "Strictly 2D hand-drawn cel-shaded action anime television animation — crisp thin dark ink outlines, "
+            "flat two-tone cel shadows, painterly gouache backgrounds, ZERO speech bubbles, ZERO comic caption boxes."
+        )
+    elif is_comic_look:
         c_prof = get_comic_style_profile(cinema_preset, niche)
         parts.append(
             f"Art Style & Comic Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
@@ -1002,14 +1071,22 @@ def build_cinematic_video_prompt(
 
     dur_int = max(4, min(12, int(round(duration_sec))))
     aspect_phrase = (
-        ("16:9 widescreen motion-comic panel" if aspect_ratio == "16:9" else "9:16 vertical motion-comic panel")
-        if is_comic_look
-        else ("16:9 widescreen theatrical" if aspect_ratio == "16:9" else "9:16 vertical cinematic")
+        ("16:9 widescreen 3D CGI animated film" if aspect_ratio == "16:9" else "9:16 vertical 3D CGI animated film")
+        if is_cartoon3d_look
+        else (
+            ("16:9 widescreen 2D anime frame" if aspect_ratio == "16:9" else "9:16 vertical 2D anime frame")
+            if is_anime_look
+            else (
+                ("16:9 widescreen motion-comic panel" if aspect_ratio == "16:9" else "9:16 vertical motion-comic panel")
+                if is_comic_look
+                else ("16:9 widescreen theatrical" if aspect_ratio == "16:9" else "9:16 vertical cinematic")
+            )
+        )
     )
     comic_neg = (
         "NEGATIVE PROMPT BLACKLIST: speech bubbles, comic text boxes, word balloons, onomatopoeia text, "
         "video camera, modern tech, blurry low resolution, floating text, foreign letters, watermarks."
-        if is_comic_look
+        if is_stylized_look
         else NEGATIVE_PROMPT_BLACKLIST
     )
     parts.append(
@@ -1092,7 +1169,7 @@ def parse_characters_from_bible(
         else:
             portrait_body = _scrub_camera_gear_and_anachronisms(f"{c_name}, {c_desc}").rstrip(".")
 
-        if is_comic_visual_preset(cinema_preset):
+        if is_stylized_animation_preset(cinema_preset):
             c_prof = get_comic_style_profile(cinema_preset, niche)
             portrait_prompt = (
                 f"{c_prof['style_name']} character design reference portrait, "
@@ -1203,7 +1280,7 @@ def format_flow_agent_memory_block(
             "so OMNI STUDIO can layer one unbroken seamless BGM track + locked narrator voiceover after sewing."
         )
 
-    is_comic_mem = is_comic_visual_preset(cinema_preset)
+    is_comic_mem = is_stylized_animation_preset(cinema_preset)
     c_prof_mem = get_comic_style_profile(cinema_preset, niche) if is_comic_mem else {}
     lines: List[str] = [
         f"PROJECT: {topic} ({niche})",

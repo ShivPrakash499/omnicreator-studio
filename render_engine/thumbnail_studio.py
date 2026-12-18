@@ -44,6 +44,7 @@ from backend.config import (
     get_niche_profile,
     get_vertex_adc_credentials,
     is_comic_visual_preset,
+    is_stylized_animation_preset,
 )
 
 logger = logging.getLogger("omni_studio.thumbnail_studio")
@@ -537,7 +538,7 @@ def generate_high_ctr_thumbnail(
         other_side = "right side" if creator_side == "left" else "left side"
 
         if not include_creator_avatar:
-            is_comic_thumb = is_comic_visual_preset(cinema_preset)
+            is_comic_thumb = is_stylized_animation_preset(cinema_preset)
             c_th = get_comic_style_profile(cinema_preset, niche) if is_comic_thumb else {}
             # FACELESS CINEMA / UNIVERSAL GRAPHIC NOVEL COMIC COVER MODE
             if has_hindi_script:

@@ -367,6 +367,71 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
             else:
                 os.environ["OMNI_OFFLINE_SFX"] = prev_off
 
+    def test_anime_2d_and_cartoon_3d_presets_and_multi_speaker_casting(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from backend.config import (
+            ANIME_2D_PRESET,
+            CARTOON_3D_PRESET,
+            CINEMA_STYLE_PRESETS,
+            build_cinematic_video_prompt,
+            get_comic_style_profile,
+            is_3d_cartoon_preset,
+            is_anime_2d_preset,
+            is_stylized_animation_preset,
+        )
+        from render_engine.audio_mixer import build_episode_voice_cast, parse_scene_dialogue_lines
+        from render_engine.subtitle_engine import extract_multi_speaker_word_timestamps, write_active_highlight_ass_file
+
+        self.assertIn(ANIME_2D_PRESET, CINEMA_STYLE_PRESETS)
+        self.assertIn(CARTOON_3D_PRESET, CINEMA_STYLE_PRESETS)
+        self.assertTrue(is_anime_2d_preset(ANIME_2D_PRESET))
+        self.assertTrue(is_3d_cartoon_preset(CARTOON_3D_PRESET))
+        self.assertTrue(is_stylized_animation_preset(ANIME_2D_PRESET))
+        self.assertTrue(is_stylized_animation_preset(CARTOON_3D_PRESET))
+
+        anime_p = build_cinematic_video_prompt("Young monk conjures a wind vortex", niche="Comic & Graphic Novel", cinema_preset=ANIME_2D_PRESET)
+        self.assertIn("cel-shaded", anime_p.lower())
+        cgi_p = build_cinematic_video_prompt("Little Krishna reaches for butter pot", niche="Religious & Devotional", cinema_preset=CARTOON_3D_PRESET)
+        self.assertIn("3d stylized", cgi_p.lower())
+        self.assertIn("zero 2d ink outlines", cgi_p.lower())
+        self.assertIn("3d", get_comic_style_profile(CARTOON_3D_PRESET)["style_name"].lower())
+
+        # Multi-speaker inline parser & unique voice casting
+        inline_script = (
+            "Narrator: वृंदावन की सुबह थी।\n"
+            "Bal Krishna: मैया, मैंने माखन नहीं खाया!\n"
+            "Maiya Yashoda: अरे कान्हा, सच बता!"
+        )
+        parsed = parse_scene_dialogue_lines(inline_script)
+        self.assertEqual(len(parsed), 3)
+        self.assertEqual([p["speaker"] for p in parsed], ["Narrator", "Bal Krishna", "Maiya Yashoda"])
+
+        cast = build_episode_voice_cast(
+            [{"voiceover_text": inline_script, "dialogue_lines": []}],
+            language_tone="Hindi (Expressive Storytelling)",
+        )
+        voices = [cast[k]["gemini_voice"] for k in ("narrator", "bal krishna", "maiya yashoda")]
+        self.assertEqual(len(set(voices)), 3)  # All 3 speakers get distinct voices!
+        self.assertEqual(cast["narrator"]["gemini_voice"], "Charon")
+        self.assertEqual(cast["bal krishna"]["gemini_voice"], "Puck")
+        self.assertEqual(cast["maiya yashoda"]["gemini_voice"], "Aoede")
+
+        # Speaker-aware ASS subtitles with top-left badges
+        segs = [
+            {"speaker": "सूत्रधार", "text": "वृंदावन की सुबह", "start_sec": 0.1, "end_sec": 2.0, "color_ass": "&H0060D8FF"},
+            {"speaker": "Bal Krishna", "text": "मैंने माखन नहीं खाया!", "start_sec": 2.4, "end_sec": 4.5, "color_ass": "&H0080FFA8"},
+        ]
+        words = extract_multi_speaker_word_timestamps(segs, scene_start_offset_sec=0.0, scene_id=1)
+        self.assertGreaterEqual(len(words), 6)
+        with tempfile.TemporaryDirectory() as td:
+            ass_p = Path(td) / "multi.ass"
+            write_active_highlight_ass_file(words, ass_p)
+            txt = ass_p.read_text(encoding="utf-8")
+            self.assertIn("Style: SpeakerBadge", txt)
+            self.assertIn("● सूत्रधार", txt)
+            self.assertIn("● Bal Krishna", txt)
+
 
 if __name__ == "__main__":
     unittest.main()

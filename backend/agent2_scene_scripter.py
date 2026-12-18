@@ -35,6 +35,8 @@ from backend.config import (
     get_genai_client,
     get_niche_profile,
     is_comic_visual_preset,
+    is_stylized_animation_preset,
+    parse_characters_from_bible,
     resolve_current_model,
 )
 from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec
@@ -262,6 +264,7 @@ def run_agent2_scene_scripting(
     target_scene_count: Optional[int] = None,
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
     series_context: Optional[Dict[str, Any]] = None,
+    enable_multi_speaker: bool = False,
     config: Optional[OmniStudioConfig] = None,
 ) -> Agent2Output:
     """
@@ -354,13 +357,27 @@ def run_agent2_scene_scripting(
                 if (b.retention_device or "").strip()
             )
             channel_craft_block = _channel_narration_craft_guide(agent1)
-            c_prof_s2 = get_comic_style_profile(cinema_preset, agent1.niche) if is_comic_visual_preset(cinema_preset) else {}
+            c_prof_s2 = get_comic_style_profile(cinema_preset, agent1.niche) if is_stylized_animation_preset(cinema_preset) else {}
             comic_art_block = (
-                f"GRAPHIC NOVEL & COMIC ART VISUAL DIRECTION ({c_prof_s2.get('style_name', 'Graphic Novel')}):\n"
-                f"  - Describe EVERY `visual_prompt_veo_omni` as a bold, hand-inked comic book / graphic novel panel: "
+                f"STYLIZED ANIMATION / COMIC VISUAL DIRECTION ({c_prof_s2.get('style_name', 'Stylized Animation')}):\n"
+                f"  - Describe EVERY `visual_prompt_veo_omni` strictly in this art style: "
                 f"{c_prof_s2.get('art_direction', '')}. Palette: {c_prof_s2.get('palette', '')}.\n"
                 f"  - Strictly ZERO speech bubbles, ZERO comic caption boxes, and ZERO on-screen sound-effect letters!\n\n"
-                if is_comic_visual_preset(cinema_preset)
+                if is_stylized_animation_preset(cinema_preset)
+                else ""
+            )
+            parsed_cast_names = [
+                ch["name"] for ch in parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+            ]
+            multi_speaker_block = (
+                "MULTI-CHARACTER SPOKEN DIALOGUE MODE (ACTIVE — DISTINCT VOICES PER CHARACTER!):\n"
+                f"  - Cast speakers available: Narrator"
+                + (f", {', '.join(parsed_cast_names[:4])}" if parsed_cast_names else ", plus named characters from the story")
+                + ".\n"
+                "  - For EVERY scene, populate `dialogue_lines` as a list of 1 to 2 short spoken turns (`speaker`, `text`, `emotion`, `voice_archetype` in {'narrator','hero','villain','mentor','female','youth','elder'}).\n"
+                "  - Let `Narrator` set the stage and pacing, while letting on-screen characters speak vivid, short, punchy in-character dialogue lines directly in dramatic confrontation, reveal, and climax scenes!\n"
+                "  - ALSO keep `voiceover_text` synchronized cleanly as newline-separated `Speaker: dialogue text` lines matching `dialogue_lines` (all spoken text strictly in the requested language).\n\n"
+                if enable_multi_speaker
                 else ""
             )
             prompt = (
@@ -384,6 +401,7 @@ def run_agent2_scene_scripting(
                 f"Chapter Retention Hooks (weave these curiosity loops & pattern interrupts naturally into the corresponding chapter's narration & visuals):\n{retention_hooks_summary}\n\n"
                 f"{channel_craft_block}"
                 f"{comic_art_block}"
+                f"{multi_speaker_block}"
                 f"{char_bible_block}"
                 f"{prev_story_block}"
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
@@ -456,6 +474,19 @@ def run_agent2_scene_scripting(
                     period_era=agent1.niche,
                 )
         chapters_md = _compute_chapters_markdown(enriched_scenes)
+        auto_voice_cast: Dict[str, str] = {}
+        if enable_multi_speaker or any(bool(s.dialogue_lines) for s in enriched_scenes):
+            from render_engine.audio_mixer import build_episode_voice_cast
+
+            cast_profs = build_episode_voice_cast(
+                enriched_scenes,
+                character_bible=agent1.character_bible,
+                language_tone=agent1.language_tone,
+            )
+            auto_voice_cast = {
+                (v.get("display_name") or k): v.get("gemini_voice", "Charon")
+                for k, v in cast_profs.items()
+            }
         return Agent2Output(
             topic=agent1.topic,
             niche=agent1.niche,
@@ -464,6 +495,7 @@ def run_agent2_scene_scripting(
             total_scenes=len(enriched_scenes),
             total_estimated_duration_sec=round(sum(s.duration_sec for s in enriched_scenes), 1),
             chapters_markdown=chapters_md,
+            voice_cast=auto_voice_cast,
             scenes=enriched_scenes,
         )
     except Exception as exc:

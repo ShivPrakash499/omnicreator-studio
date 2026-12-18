@@ -130,6 +130,15 @@ class Agent1Output(BaseModel):
 # ==============================================================================
 # AGENT 2: GRANULAR SCENE-BY-SCENE MULTI-MODEL SCRIPTING (30-50 SCENES, 8-12s)
 # ==============================================================================
+class DialogueLine(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    speaker: str = "Narrator"
+    text: str = Field(..., min_length=1)
+    emotion: str = ""
+    voice_archetype: str = ""
+
+
 class SceneClipSpec(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -147,6 +156,10 @@ class SceneClipSpec(BaseModel):
     ssml_voice_cues: str = Field(
         default="",
         description="Voiceover enriched with expressive emotion notes & <break time='0.4s'/> pauses.",
+    )
+    dialogue_lines: List[DialogueLine] = Field(
+        default_factory=list,
+        description="Optional multi-speaker character dialogue lines (`Narrator`, `Bheem`, `Duryodhana`, etc.) voiced with distinct character voices.",
     )
     on_screen_callout: str = ""
     sfx_cue: str = "subtle whoosh transition"
@@ -169,6 +182,10 @@ class Agent2Output(BaseModel):
     total_scenes: int
     total_estimated_duration_sec: float
     chapters_markdown: str = ""
+    voice_cast: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Optional speaker -> Gemini 3.8 TTS voice name mapping (e.g. {'Narrator': 'Charon', 'Bheem': 'Algenib'}).",
+    )
     scenes: List[SceneClipSpec] = Field(..., min_length=3)
 
 

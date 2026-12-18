@@ -41,6 +41,7 @@ from backend.config import (
     get_vertex_adc_credentials,
     get_comic_style_profile,
     is_comic_visual_preset,
+    is_stylized_animation_preset,
     resolve_current_model,
     sanitize_policy_safe_visual_text,
     sanitize_slug,
@@ -288,7 +289,7 @@ def _build_baseline_series_bible(
         ]
 
     selected_cast = cast_pool[: max(2, min(4, int(num_characters)))]
-    is_comic_series = is_comic_visual_preset(cinema_preset)
+    is_comic_series = is_stylized_animation_preset(cinema_preset)
     c_prof_series = get_comic_style_profile(cinema_preset, sub_niche) if is_comic_series else {}
     for ch in selected_cast:
         if is_comic_series:
@@ -447,7 +448,7 @@ def generate_locked_character_portrait(
     out_png = cast_dir / f"{sanitize_slug(character.name, max_len=32)}.png"
 
     desc = sanitize_policy_safe_visual_text(character.portrait_prompt or character.visual_description)
-    if is_comic_visual_preset(cinema_preset):
+    if is_stylized_animation_preset(cinema_preset):
         c_prof = get_comic_style_profile(cinema_preset, niche)
         studio_prompt = (
             f"{c_prof['style_name']} character design reference sheet portrait of {character.name} ({character.role}), "
