@@ -51,13 +51,16 @@ from backend.config import (
     OmniStudioConfig,
     build_cinematic_video_prompt,
     call_interaction_with_fallback,
+    detect_scene_characters,
     format_timestamp,
+    get_comic_style_profile,
     get_genai_client,
     get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
     is_comic_visual_preset,
     is_tutorial_video,
+    parse_characters_from_bible,
     resolve_current_model,
     sanitize_slug,
 )
@@ -515,14 +518,15 @@ def _generate_character_anchor_portrait(
     if not config.has_valid_gemini_key:
         return None, effective_bible
 
+
     portrait_desc = anchor_prompt or effective_bible
     if is_comic_visual_preset(cinema_preset):
+        c_prof = get_comic_style_profile(cinema_preset, agent1.niche)
         studio_prompt = (
-            f"Hand-inked Indian mythological comic book & graphic novel character reference portrait "
-            f"(Amar Chitra Katha meets Graphic India illustrated epic style), head-and-shoulders three-quarter angle "
-            f"looking clearly forward, bold crisp black ink outlines, rich cel-shaded gouache colors, expressive heroic "
-            f"features against a clean plain warm neutral parchment-slate backdrop (NO scenery, NO crowd, NO speech bubbles, "
-            f"NO text, NO watermarks, single character only): {portrait_desc}. "
+            f"{c_prof['style_name']} character design reference sheet portrait, "
+            f"waist-up three-quarter angle looking clearly forward, {c_prof['art_direction']}, "
+            f"expressive unmistakable facial features, signature hair, markings, and costume against a {c_prof['portrait_bg']} "
+            f"(NO scenery, NO crowd, NO speech bubbles, NO text, NO watermarks, single character only): {portrait_desc}. "
             f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
         )
     else:
@@ -582,6 +586,300 @@ def _generate_character_anchor_portrait(
     return None, effective_bible
 
 
+def _enrich_cast_tokens(char_entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Adds common transliteration/stem variants (e.g. Bhima/Bheem, Duryodhana/Duryodhan) for reliable scene matching."""
+    toks = list(char_entry.get("tokens") or [])
+    seen = set(toks)
+    alias_pairs = {
+        "bheem": ("bhima", "bhim", "bheema"),
+        "bhima": ("bheem", "bhim", "bheema"),
+        "duryodhana": ("duryodhan", "suyodhana", "suyodhan"),
+        "duryodhan": ("duryodhana", "suyodhana"),
+        "krishna": ("krishn", "vasudeva", "madhava", "govinda"),
+        "arjuna": ("arjun", "partha"),
+        "arjun": ("arjuna", "partha"),
+        "karna": ("karn", "radheya"),
+        "hanuman": ("hanumana", "bajrangbali"),
+        "ravana": ("ravan", "dashanan"),
+        "ashwatthama": ("ashwathama", "ashwatthaman"),
+    }
+    extra: List[str] = []
+    for tok in toks:
+        tl = tok.lower().strip()
+        if tl in alias_pairs:
+            for al in alias_pairs[tl]:
+                if al not in seen:
+                    seen.add(al)
+                    extra.append(al)
+        if len(tl) >= 6 and tl.endswith("a") and tl[:-1] not in seen:
+            seen.add(tl[:-1])
+            extra.append(tl[:-1])
+    char_entry["tokens"] = toks + extra
+    return char_entry
+
+
+def _generate_single_cast_portrait_image(
+    portrait_prompt: str,
+    output_png: Path,
+    *,
+    nano_banana_tier: str = "highest",
+    config: OmniStudioConfig,
+) -> Optional[Path]:
+    """Generates ONE 1:1 studio or comic character reference sheet portrait via Nano Banana."""
+    import time as _time
+
+    if not config.has_valid_gemini_key:
+        return None
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+    v_creds, v_proj = get_vertex_adc_credentials()
+    nb_chain = get_nano_banana_model_chain(nano_banana_tier)
+    full_prompt = f"{portrait_prompt.strip()} {STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}".strip()
+
+    if v_creds is not None and v_proj:
+        for m_kf in nb_chain:
+            for attempt in range(1, 3):
+                try:
+                    _pace_vertex_image_call(2.0)
+                    client = get_genai_client(config.gemini_api_key, location="global")
+                    resp = client.models.generate_content(
+                        model=m_kf,
+                        contents=full_prompt,
+                        config=genai_types.GenerateContentConfig(
+                            response_modalities=["IMAGE"],
+                            image_config=genai_types.ImageConfig(aspect_ratio="1:1"),
+                        ),
+                    )
+                    for cand in getattr(resp, "candidates", []) or []:
+                        for part in getattr(getattr(cand, "content", None), "parts", []) or []:
+                            if getattr(part, "inline_data", None) and part.inline_data.data:
+                                raw_b = bytes(part.inline_data.data)
+                                if len(raw_b) > 8192:
+                                    output_png.write_bytes(raw_b)
+                                    return output_png
+                except Exception as exc:
+                    if any(t in str(exc).lower() for t in ("429", "resource_exhausted", "503", "timeout")) and attempt < 2:
+                        _time.sleep(3.5)
+                        continue
+                    logger.info("Cast portrait (%s) skipped: %s", m_kf, exc)
+                    break
+    else:
+        try:
+            client = get_genai_client(config.gemini_api_key)
+            inter = call_interaction_with_fallback(
+                client,
+                models=nb_chain,
+                max_retries=2,
+                input=full_prompt,
+                response_format={"type": "image", "aspect_ratio": "1:1", "image_size": "1K"},
+            )
+            out_img = getattr(inter, "output_image", None)
+            if out_img and getattr(out_img, "data", None):
+                raw_img = base64.b64decode(out_img.data) if isinstance(out_img.data, str) else bytes(out_img.data)
+                if len(raw_img) > 8192:
+                    output_png.write_bytes(raw_img)
+                    return output_png
+        except Exception as exc:
+            logger.info("Cast portrait generation skipped: %s", exc)
+    return None
+
+
+def resolve_and_ensure_cast_portraits(
+    agent1: Agent1Output,
+    agent2: Agent2Output,
+    renders_dir: Path,
+    *,
+    series_cast_portraits: Optional[Dict[str, str]] = None,
+    series_lead_portrait_path: Optional[str] = None,
+    cinema_preset: str = DEFAULT_CINEMA_PRESET,
+    nano_banana_tier: str = "highest",
+    regenerate_existing: bool = False,
+    project_id: str = "",
+    cost_limit_usd: Optional[float] = None,
+    database: Optional[OmniDatabase] = None,
+    config: OmniStudioConfig,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """
+    Multi-Character Identity Lock across scenes AND Series episodes:
+    1. Parses up to 4 recurring characters from `agent1.character_bible` (or auto-detects the recurring lead).
+    2. Reuses locked portraits from `series_cast_portraits` / `storage/series/<series_id>/cast/` ($0.00!)
+       or project-local `renders/cast/<slug>.png`.
+    3. Generates any missing cast reference portrait ONCE via Nano Banana (auto-styled to Graphic Novel/Comic
+       when a comic preset is active) and mirrors it back into the Series cast folder so EVERY future episode
+       keeps 100% identical character faces, crowns, beards, and costumes!
+    """
+    cast_dir = renders_dir / "cast"
+    cast_dir.mkdir(parents=True, exist_ok=True)
+    effective_bible = (agent1.character_bible or "").strip()
+    anchor_prompt = (agent1.character_anchor_prompt or "").strip()
+
+    # Load Series-level locked cast map from DB automatically if agent1.series_id is set and caller omitted it
+    merged_series_map: Dict[str, str] = {}
+    if series_cast_portraits:
+        for k, v in series_cast_portraits.items():
+            if k and v:
+                merged_series_map[str(k).strip().lower()] = str(v)
+
+    series_id = (getattr(agent1, "series_id", "") or "").strip()
+    series_cast_dir: Optional[Path] = None
+    if series_id:
+        series_cast_dir = config.series_dir / series_id / "cast"
+        series_cast_dir.mkdir(parents=True, exist_ok=True)
+        if database is not None:
+            try:
+                srec = database.get_series(series_id)
+                if srec and srec.get("bible_data"):
+                    for ch_d in (srec["bible_data"].get("characters") or []):
+                        c_n = str(ch_d.get("name") or "").strip().lower()
+                        c_p = str(ch_d.get("portrait_path") or "").strip()
+                        if c_n and c_p and Path(c_p).exists() and c_n not in merged_series_map:
+                            merged_series_map[c_n] = c_p
+            except Exception:
+                pass
+
+    # Parse structured cast list (up to 4 characters)
+    parsed_cast = parse_characters_from_bible(
+        effective_bible,
+        anchor_prompt,
+        cinema_preset=cinema_preset,
+        niche=agent1.niche,
+    )
+
+    # Legacy single-character fallback if character_bible was empty
+    if not parsed_cast and config.has_valid_gemini_key:
+        anchor_file = renders_dir / "character_anchor.png"
+        had_anchor = anchor_file.exists() and anchor_file.stat().st_size > 16384
+        if not had_anchor:
+            _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
+        anchor_p, detected_bible = _generate_character_anchor_portrait(
+            anchor_file,
+            agent1=agent1,
+            agent2=agent2,
+            reuse_existing=not regenerate_existing,
+            nano_banana_tier=nano_banana_tier,
+            cinema_preset=cinema_preset,
+            config=config,
+        )
+        effective_bible = detected_bible or effective_bible
+        if anchor_p and anchor_p.exists() and not had_anchor:
+            _record_paid_api_spend(project_id, "character_anchor", 0.04, model="gemini-3-pro-image", database=database)
+        if effective_bible:
+            parsed_cast = parse_characters_from_bible(
+                effective_bible,
+                anchor_prompt,
+                cinema_preset=cinema_preset,
+                niche=agent1.niche,
+            )
+
+    if not parsed_cast:
+        return [], effective_bible
+
+    resolved_cast: List[Dict[str, Any]] = []
+    lead_anchor_file = renders_dir / "character_anchor.png"
+
+    for idx, ch in enumerate(parsed_cast[:4]):
+        ch = _enrich_cast_tokens(dict(ch))
+        c_name = ch["name"]
+        c_slug = sanitize_slug(c_name) or f"character_{idx + 1}"
+        local_png = cast_dir / f"{c_slug}.png"
+        chosen_path: Optional[Path] = None
+
+        # Priority 1: Locked Series portrait (shared across Episodes 1..N at $0.00!)
+        s_hit = merged_series_map.get(c_name.strip().lower())
+        if not s_hit:
+            for mk, mv in merged_series_map.items():
+                if any(tok in mk or mk in tok for tok in ch.get("tokens", []) if len(tok) >= 4):
+                    s_hit = mv
+                    break
+        if s_hit and Path(s_hit).exists() and Path(s_hit).stat().st_size > 8192:
+            chosen_path = Path(s_hit)
+        elif idx == 0 and series_lead_portrait_path and Path(series_lead_portrait_path).exists() and Path(series_lead_portrait_path).stat().st_size > 8192:
+            chosen_path = Path(series_lead_portrait_path)
+        elif series_cast_dir is not None and not regenerate_existing:
+            cand_s = series_cast_dir / f"{c_slug}.png"
+            if cand_s.exists() and cand_s.stat().st_size > 8192:
+                chosen_path = cand_s
+
+        # Priority 2: Project-local cached portrait
+        if chosen_path is None and not regenerate_existing:
+            if local_png.exists() and local_png.stat().st_size > 8192:
+                chosen_path = local_png
+            elif idx == 0 and lead_anchor_file.exists() and lead_anchor_file.stat().st_size > 8192:
+                chosen_path = lead_anchor_file
+
+        # Priority 3: Generate fresh locked cast portrait ONCE via Nano Banana
+        if chosen_path is None and config.has_valid_gemini_key:
+            _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
+            gen_p = _generate_single_cast_portrait_image(
+                ch["portrait_prompt"],
+                local_png,
+                nano_banana_tier=nano_banana_tier,
+                config=config,
+            )
+            if gen_p and gen_p.exists() and gen_p.stat().st_size > 8192:
+                chosen_path = gen_p
+                _record_paid_api_spend(project_id, f"cast_portrait_{c_slug}", 0.04, model="gemini-3-pro-image", database=database)
+                # Mirror into Series cast directory so Episode N+1 reuses this exact face automatically!
+                if series_cast_dir is not None:
+                    series_dest = series_cast_dir / f"{c_slug}.png"
+                    try:
+                        series_dest.write_bytes(gen_p.read_bytes())
+                    except Exception:
+                        pass
+
+        if chosen_path is not None and chosen_path.exists():
+            p_bytes = chosen_path.read_bytes()
+            if chosen_path != local_png:
+                try:
+                    local_png.write_bytes(p_bytes)
+                except Exception:
+                    pass
+            if idx == 0 and not lead_anchor_file.exists():
+                try:
+                    lead_anchor_file.write_bytes(p_bytes)
+                except Exception:
+                    pass
+            ch["portrait_path"] = str(chosen_path)
+            ch["portrait_bytes"] = p_bytes
+            resolved_cast.append(ch)
+        else:
+            ch["portrait_path"] = ""
+            ch["portrait_bytes"] = None
+            resolved_cast.append(ch)
+
+    return resolved_cast, effective_bible
+
+
+def match_scene_cast_references(
+    scene: SceneClipSpec,
+    cast_entries: List[Dict[str, Any]],
+    *,
+    has_explicit_flags: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Matches 0 to 3 locked character reference portraits for a single scene based on its visual prompt,
+    voiceover text, and `features_main_character` flag (preventing empty scenery from pulling faces).
+    """
+    ready_cast = [c for c in (cast_entries or []) if c.get("portrait_bytes")]
+    if not ready_cast:
+        return []
+    combined_prompt = f"{scene.visual_prompt_veo_omni or ''} {scene.on_screen_callout or ''} {scene.voiceover_text or ''}"
+    matched = detect_scene_characters(
+        combined_prompt,
+        ready_cast,
+        features_main_character=bool(scene.features_main_character),
+    )
+    if matched:
+        return matched[:3]
+    # Fallback for legacy single-lead cues when visual prompt clearly depicts a warrior/protagonist
+    vis_low = (scene.visual_prompt_veo_omni or "").lower()
+    is_scenery_only = any(cue in vis_low for cue in _NON_CHARACTER_SCENERY_CUES) and not any(cue in vis_low for cue in _PERSON_PRESENCE_CUES)
+    if not is_scenery_only and not has_explicit_flags and any(
+        tok in vis_low for tok in ("protagonist", "main character", "warrior", "duel", "battle", "face-off")
+    ):
+        return ready_cast[:2]
+    return []
+
+
 def _check_daily_budget_or_raise(
     next_cost_usd: float,
     *,
@@ -631,6 +929,7 @@ def generate_scene_keyframe_image(
     character_anchor_bytes: Optional[bytes] = None,
     character_bible: str = "",
     use_character_anchor: bool = False,
+    cast_reference_items: Optional[List[Dict[str, Any]]] = None,
     project_id: str = "",
     cost_limit_usd: Optional[float] = None,
     allow_fallback_plate: bool = False,
@@ -641,11 +940,12 @@ def generate_scene_keyframe_image(
     """
     Step 1 of the Human-in-the-Loop Image-to-Video (I2V) Pipeline:
     Generates ONE crisp, verified 2D scene keyframe (~$0.03–$0.05 — 10-15x cheaper than video!)
-    using Character Identity Reference Lock + Zero-Camera/Anatomy Negative Blacklist.
+    using Multi-Character Identity Reference Lock (up to 3 simultaneous locked cast sheets!) +
+    Universal Comic/Cinema styling + Zero-Camera/Anatomy Negative Blacklist.
 
     Fallback ladder (always real AI visuals, NEVER silent Python code plates unless `allow_fallback_plate=True`):
-      1. Vertex `gemini-3-pro-image` (multimodal ref -> text-only retry)
-      2. Vertex `gemini-nano-banana-2.1` (multimodal ref -> text-only retry)
+      1. Vertex `gemini-3-pro-image` (multi-character ref -> single ref -> text-only retry)
+      2. Vertex `gemini-nano-banana-2.1` (multi-character ref -> text-only retry)
       3. Vertex `imagen-3.0-generate-002` (us-central1)
       4. Vertex `imagen-3.0-fast-generate-001` (us-central1 — lowest-cost fast AI image)
     """
@@ -663,23 +963,61 @@ def generate_scene_keyframe_image(
         duration_sec=6.0,
         scene_index=scene.scene_index,
     )
-    has_char_ref = bool(use_character_anchor and character_anchor_bytes)
+    active_refs: List[Dict[str, Any]] = []
+    for item in (cast_reference_items or []):
+        pb = item.get("portrait_bytes")
+        if pb and len(pb) > 2048:
+            active_refs.append({
+                "name": str(item.get("name") or "Character").strip(),
+                "description": str(item.get("description") or "").strip(),
+                "portrait_bytes": bytes(pb),
+            })
+    active_refs = active_refs[:3]
+    if not active_refs and use_character_anchor and character_anchor_bytes:
+        active_refs = [{
+            "name": "Lead Character",
+            "description": (character_bible or "").strip()[:220],
+            "portrait_bytes": character_anchor_bytes,
+        }]
+
+    has_char_ref = len(active_refs) > 0
     clean_bible = (character_bible or "").strip()
     char_note = f" Locked character appearance: {clean_bible}." if clean_bible else ""
 
+    if len(active_refs) >= 2:
+        ref_map_lines = "; ".join(
+            f"Reference Image {idx + 1} = {r['name']}" + (f" ({r['description'][:120]})" if r["description"] else "")
+            for idx, r in enumerate(active_refs)
+        )
+        lock_header = (
+            f"MULTI-CHARACTER IDENTITY LOCK (CRITICAL): This scene features {len(active_refs)} recurring locked characters. "
+            f"{ref_map_lines}. Strictly preserve EVERY character's EXACT face, jawline, eyes, hair/beard, crown/headgear, "
+            f"forehead markings/tilak, and signature wardrobe/armor from their respective reference image — NEVER swap faces, "
+            f"NEVER merge features, and NEVER copy any plain neutral studio backdrop from the reference portraits."
+        )
+    elif len(active_refs) == 1:
+        r0 = active_refs[0]
+        lock_header = (
+            f"CHARACTER IDENTITY LOCK (CRITICAL): Reference Image 1 = {r0['name']}"
+            + (f" ({r0['description'][:160]})" if r0["description"] else "")
+            + ". Strictly preserve the EXACT SAME face, eyes, jawline, hair/facial hair, headgear/crown, forehead markings, "
+            "and signature wardrobe shown in Reference Image 1 — placed naturally inside the dynamic scene below "
+            "(do NOT copy the plain neutral studio backdrop)."
+        )
+    else:
+        lock_header = ""
+
     ar_label = "9:16 vertical portrait" if aspect_ratio == "9:16" else "16:9 widescreen"
     if is_comic_visual_preset(cinema_preset):
+        c_prof = get_comic_style_profile(cinema_preset, niche)
         kf_prompt = (
-            f"{safe_prompt} Vivid {ar_label} Indian mythological comic book / graphic novel full-bleed panel illustration "
-            f"(Amar Chitra Katha meets Graphic India art style), bold crisp black ink linework, rich cel-shaded painterly "
-            f"gouache lighting, completely clean textless artwork with ZERO speech bubbles, ZERO comic caption boxes, "
-            f"ZERO sound-effect letters, zero cameras, zero modern gear."
+            f"{safe_prompt} Vivid {ar_label} {c_prof['style_name']} full-bleed comic panel illustration, "
+            f"{c_prof['art_direction']}, palette of {c_prof['palette']}, completely clean textless artwork with "
+            f"ZERO speech bubbles, ZERO comic caption boxes, ZERO sound-effect letters, zero cameras, zero modern gear."
         )
         kf_ref_prompt = (
-            f"COMIC CHARACTER IDENTITY LOCK: Generate a vivid {aspect_ratio} Indian mythological graphic novel / comic book panel "
-            "illustration (bold black ink linework, cel-shaded gouache colors) featuring the EXACT SAME illustrated character shown "
-            "in the attached reference portrait — preserve identical face, eyes, crown/hair, tilak, ornaments, and traditional robes, "
-            f"drawn dynamically inside the mythic scene below (do NOT copy the plain backdrop, ZERO speech bubbles or text).{char_note}\n\n{kf_prompt}"
+            f"{lock_header} Render a vivid {aspect_ratio} {c_prof['style_name']} comic book panel illustration "
+            f"({c_prof['art_direction']}) with ZERO speech bubbles or text.{char_note}\n\n{kf_prompt}"
         )
     else:
         kf_prompt = (
@@ -687,10 +1025,7 @@ def generate_scene_keyframe_image(
             f"zero video cameras, zero tripods, zero film crew, zero modern equipment, natural realistic anatomy."
         )
         kf_ref_prompt = (
-            f"CHARACTER IDENTITY LOCK: Generate a photorealistic {aspect_ratio} theatrical movie still featuring the "
-            "EXACT SAME person shown in the attached reference portrait — preserve the identical face, eyes, "
-            "jawline, age, hair, facial hair, forehead markings/tilak, and traditional attire/colors, placed "
-            f"naturally inside the scene below (do NOT copy the plain studio backdrop).{char_note}\n\n{kf_prompt}"
+            f"{lock_header} Render a photorealistic {aspect_ratio} theatrical movie still.{char_note}\n\n{kf_prompt}"
         )
 
     if not config.has_valid_gemini_key:
@@ -715,14 +1050,16 @@ def generate_scene_keyframe_image(
                 try:
                     _pace_vertex_image_call(2.2)
                     client = get_genai_client(config.gemini_api_key, location="global")
-                    kf_contents: Any = (
-                        [
-                            genai_types.Part.from_bytes(data=character_anchor_bytes, mime_type="image/png"),
+                    if try_char_ref and active_refs:
+                        kf_contents: Any = [
+                            *[
+                                genai_types.Part.from_bytes(data=r["portrait_bytes"], mime_type="image/png")
+                                for r in active_refs
+                            ],
                             kf_ref_prompt,
                         ]
-                        if (try_char_ref and character_anchor_bytes)
-                        else (f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt)
-                    )
+                    else:
+                        kf_contents = f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt
                     resp = client.models.generate_content(
                         model=m_kf,
                         contents=kf_contents,
@@ -738,7 +1075,7 @@ def generate_scene_keyframe_image(
                                 if len(raw_bytes) > 8192:
                                     output_png.write_bytes(raw_bytes)
                                     _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
-                                    ref_suffix = ",ref_lock" if try_char_ref else ""
+                                    ref_suffix = f",ref_lock={len(active_refs)}" if try_char_ref else ""
                                     return output_png, f"vertex_keyframe({m_kf}{ref_suffix})"
                     # Empty response (e.g. ref-image safety filter) -> retry once text-only
                     last_err = f"{m_kf} returned empty image"
@@ -803,10 +1140,12 @@ def generate_scene_keyframe_image(
     else:
         try:
             client = get_genai_client(config.gemini_api_key)
-            if has_char_ref and character_anchor_bytes:
-                anchor_b64 = base64.b64encode(character_anchor_bytes).decode("ascii")
+            if has_char_ref and active_refs:
                 kf_input: Any = [
-                    {"type": "image", "data": anchor_b64, "mime_type": "image/png"},
+                    *[
+                        {"type": "image", "data": base64.b64encode(r["portrait_bytes"]).decode("ascii"), "mime_type": "image/png"}
+                        for r in active_refs
+                    ],
                     {"type": "text", "text": kf_ref_prompt},
                 ]
             else:
@@ -824,7 +1163,7 @@ def generate_scene_keyframe_image(
                 output_png.write_bytes(raw_img)
                 top_m = gemini_img_models[0] if gemini_img_models else "gemini-3-pro-image"
                 _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=top_m, database=database)
-                ref_suffix = ",ref_lock" if has_char_ref else ""
+                ref_suffix = f",ref_lock={len(active_refs)}" if has_char_ref else ""
                 return output_png, f"ai_keyframe({top_m}{ref_suffix})"
         except BudgetLimitExceededError:
             raise
@@ -855,15 +1194,18 @@ def run_agent3_keyframe_preview_batch(
     regenerate_existing: bool = False,
     cost_limit_usd: Optional[float] = None,
     series_lead_portrait_path: Optional[str] = None,
+    series_cast_portraits: Optional[Dict[str, str]] = None,
     nano_banana_tier: str = "highest",
     attach_to_custom_assets: bool = False,
+    parallel_workers: int = 2,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Dict[int, str]:
     """
     Generates 2D storyboard preview frames (`clips_16x9/scene_XXX_keyframe.png`) for EVERY scene
-    so the user can visually verify faces, anatomy, and zero-camera accuracy BEFORE spending
-    credits on Image-to-Video (I2V) animation!
+    with Multi-Character Cast Identity Lock (up to 4 recurring cast portraits locked across scenes
+    AND Series episodes!) so the user can visually verify faces, anatomy, and zero-camera accuracy
+    BEFORE spending credits on Image-to-Video (I2V) animation!
     """
     cfg = config or OmniStudioConfig()
     database = db or get_db()
@@ -882,39 +1224,30 @@ def run_agent3_keyframe_preview_batch(
         project_id=project_id,
         job_type="frame_preview",
         scene_index=0,
-        label="2D Frame Preview & Face Lock",
+        label="2D Frame Preview & Cast Lock",
         status="running",
         progress_pct=5,
-        message="Locking main character reference portrait...",
+        message="Locking cast character reference portraits across scenes...",
     )
 
-    # 1. Reuse locked Series Lead Portrait if present ($0.00), else generate or reuse Character Reference Portrait (~$0.04 once)
-    from backend.renderers.ai_video import resolve_series_anchor_bytes
-
-    character_anchor_bytes, resolved_series_anchor_p = resolve_series_anchor_bytes(
+    # 1. Multi-Character Cast Identity Lock (reuses locked Series cast portraits at $0.00 or generates once!)
+    cast_entries, effective_bible = resolve_and_ensure_cast_portraits(
+        agent1,
+        agent2,
+        renders_dir,
+        series_cast_portraits=series_cast_portraits,
         series_lead_portrait_path=series_lead_portrait_path,
-        project_anchor_path=renders_dir / "character_anchor.png" if not regenerate_existing else None,
+        cinema_preset=cinema_preset,
+        nano_banana_tier=nano_banana_tier,
+        regenerate_existing=regenerate_existing,
+        project_id=project_id,
+        cost_limit_usd=cost_limit_usd,
+        database=database,
+        config=cfg,
     )
-    effective_bible = (agent1.character_bible or "").strip()
-    anchor_file = renders_dir / "character_anchor.png"
-    had_anchor = (character_anchor_bytes is not None) or (anchor_file.exists() and anchor_file.stat().st_size > 16384)
-    if character_anchor_bytes is None and cfg.has_valid_gemini_key:
-        if not had_anchor:
-            _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
-        anchor_path, effective_bible = _generate_character_anchor_portrait(
-            anchor_file,
-            agent1=agent1,
-            agent2=agent2,
-            reuse_existing=not regenerate_existing,
-            nano_banana_tier=nano_banana_tier,
-            cinema_preset=cinema_preset,
-            config=cfg,
-        )
-        if anchor_path and anchor_path.exists():
-            character_anchor_bytes = anchor_path.read_bytes()
-            if not had_anchor:
-                _record_paid_api_spend(project_id, "character_anchor", 0.04, model="gemini-3-pro-image", database=database)
-
+    character_anchor_bytes: Optional[bytes] = (
+        cast_entries[0].get("portrait_bytes") if (cast_entries and cast_entries[0].get("portrait_bytes")) else None
+    )
     char_kws = _extract_character_keywords(effective_bible, agent1.topic) if effective_bible else []
     has_explicit_flags = any(bool(s.features_main_character) for s in scenes)
 
@@ -932,9 +1265,10 @@ def run_agent3_keyframe_preview_batch(
             and not is_python_fallback_plate(kf_path)
         ):
             return sc.scene_index, "cached_keyframe"
+        matched_cast = match_scene_cast_references(sc, cast_entries, has_explicit_flags=has_explicit_flags)
         use_char = bool(
-            character_anchor_bytes
-            and _scene_mentions_character(sc, char_kws, has_explicit_flags=has_explicit_flags)
+            matched_cast
+            or (character_anchor_bytes and _scene_mentions_character(sc, char_kws, has_explicit_flags=has_explicit_flags))
         )
         try:
             kf_ar = "9:16" if getattr(agent1, "video_format", "long_and_short") == "short_only" else "16:9"
@@ -948,6 +1282,7 @@ def run_agent3_keyframe_preview_batch(
                 character_anchor_bytes=character_anchor_bytes,
                 character_bible=effective_bible,
                 use_character_anchor=use_char,
+                cast_reference_items=matched_cast,
                 project_id=project_id,
                 cost_limit_usd=cost_limit_usd,
                 allow_fallback_plate=False,
@@ -1030,12 +1365,27 @@ def regenerate_single_scene_frame(
     if target_scene is None:
         raise ValueError(f"Scene {scene_index} not found.")
 
+    cast_entries, effective_bible = resolve_and_ensure_cast_portraits(
+        agent1,
+        agent2,
+        renders_dir,
+        cinema_preset=cinema_preset,
+        regenerate_existing=False,
+        project_id=project_id,
+        cost_limit_usd=cost_limit_usd,
+        database=database,
+        config=cfg,
+    )
     anchor_path = renders_dir / "character_anchor.png"
-    anchor_bytes = anchor_path.read_bytes() if (anchor_path.exists() and anchor_path.stat().st_size > 16384) else None
-    effective_bible = (agent1.character_bible or "").strip()
+    anchor_bytes = (
+        cast_entries[0].get("portrait_bytes")
+        if (cast_entries and cast_entries[0].get("portrait_bytes"))
+        else (anchor_path.read_bytes() if (anchor_path.exists() and anchor_path.stat().st_size > 16384) else None)
+    )
     char_kws = _extract_character_keywords(effective_bible, agent1.topic) if effective_bible else []
     has_explicit = any(bool(s.features_main_character) for s in agent2.scenes)
-    use_char = bool(anchor_bytes and _scene_mentions_character(target_scene, char_kws, has_explicit_flags=has_explicit))
+    matched_cast = match_scene_cast_references(target_scene, cast_entries, has_explicit_flags=has_explicit)
+    use_char = bool(matched_cast or (anchor_bytes and _scene_mentions_character(target_scene, char_kws, has_explicit_flags=has_explicit)))
 
     kf_path = clips_16_dir / f"scene_{scene_index:03d}_keyframe.png"
     # Invalidate stale rendered MP4 for this scene so the next build uses this fresh frame!
@@ -1053,6 +1403,7 @@ def regenerate_single_scene_frame(
         character_anchor_bytes=anchor_bytes,
         character_bible=effective_bible,
         use_character_anchor=use_char,
+        cast_reference_items=matched_cast,
         project_id=project_id,
         cost_limit_usd=cost_limit_usd,
         config=cfg,
@@ -1070,6 +1421,8 @@ def _animate_still_image_cinematic(
     n_frames: int,
     scene_index: int = 1,
     animation_style: str = "cinematic_ken_burns_fx",
+    cinema_preset: str = "",
+    niche: str = "",
 ) -> None:
     """
     Turns any Nano Banana or custom still image into a lively, non-static cinema shot with:
@@ -1124,15 +1477,17 @@ def _animate_still_image_cinematic(
 
         grade_fx = "eq=contrast=1.06:saturation=1.10,vignette=PI/5"
         if is_motion_comic:
-            # Motion-Comic Panel FX: crisp ink-line unsharp, vivid graphic-novel color pop & royal saffron-gold + ink border!
+            # Motion-Comic Panel FX: crisp ink-line unsharp, vivid graphic-novel color pop & genre-matched ink+accent border!
             b_outer = max(10, int(min(w, h) * 0.015))
             b_inner_off = b_outer + 3
+            comic_prof = get_comic_style_profile(cinema_preset, niche)
+            accent_box_hex = comic_prof.get("border_hex", "0xF59E0B")
             grade_fx = (
                 "unsharp=5:5:0.85:5:5:0.0,"
                 "eq=contrast=1.12:saturation=1.22,"
                 "vignette=PI/5,"
                 f"drawbox=x=0:y=0:w={w}:h={h}:color=0x090D16@1.0:t={b_outer},"
-                f"drawbox=x={b_inner_off}:y={b_inner_off}:w={w - b_inner_off * 2}:h={h - b_inner_off * 2}:color=0xF59E0B@0.90:t=3"
+                f"drawbox=x={b_inner_off}:y={b_inner_off}:w={w - b_inner_off * 2}:h={h - b_inner_off * 2}:color={accent_box_hex}@0.90:t=3"
             )
         elif style == "dramatic_zoom_fx":
             grade_fx = "eq=contrast=1.09:saturation=1.14,noise=alls=3:allf=t+u,vignette=PI/4"
@@ -1178,6 +1533,7 @@ def _generate_ai_scene_visual(
     character_anchor_bytes: Optional[bytes] = None,
     character_bible: str = "",
     use_character_anchor: bool = False,
+    cast_reference_items: Optional[List[Dict[str, Any]]] = None,
     approved_keyframe_path: Optional[Path] = None,
     image_animation_style: str = "cinematic_ken_burns_fx",
     nano_banana_tier: str = "highest",
@@ -1242,6 +1598,8 @@ def _generate_ai_scene_visual(
                 n_frames=n_frames,
                 scene_index=scene.scene_index,
                 animation_style=image_animation_style,
+                cinema_preset=cinema_preset,
+                niche=niche,
             )
             return output_mp4, f"custom_animated_image({image_animation_style})"
 
@@ -1440,6 +1798,7 @@ def _generate_ai_scene_visual(
             character_anchor_bytes=character_anchor_bytes,
             character_bible=character_bible,
             use_character_anchor=use_character_anchor,
+            cast_reference_items=cast_reference_items,
             project_id=project_id,
             cost_limit_usd=cost_limit_usd,
             allow_fallback_plate=False,
@@ -1466,6 +1825,8 @@ def _generate_ai_scene_visual(
         n_frames=n_frames,
         scene_index=scene.scene_index,
         animation_style=image_animation_style,
+        cinema_preset=cinema_preset,
+        niche=niche,
     )
     return output_mp4, source_tag
 
@@ -1895,6 +2256,7 @@ def run_agent3_media_pipeline(
     image_animation_style: str = "cinematic_ken_burns_fx",
     nano_banana_tier: str = "highest",
     series_lead_portrait_path: Optional[str] = None,
+    series_cast_portraits: Optional[Dict[str, str]] = None,
     parallel_workers: int = 4,
     extra_shorts_count: int = 0,
     extra_short_duration_sec: float = 35.0,
@@ -2349,8 +2711,9 @@ def run_agent3_media_pipeline(
 
     hybrid_hero_ids = select_hybrid_hero_scene_indices(scenes) if render_quality == "hybrid_cinema" else set()
 
-    # Character Identity Lock: Generate ONE Master Reference Portrait (~$0.04) once per project
-    # (skipped if using sewn Flow master video, all custom uploads, or fast draft preview — zero wasted credits!)
+    # Multi-Character Identity Lock: Reuse Series cast portraits (across episodes at $0!) or generate
+    # up to 4 recurring cast reference portraits ONCE per project so faces/costumes stay 100% locked across scenes!
+    cast_entries: List[Dict[str, Any]] = []
     character_anchor_bytes: Optional[bytes] = None
     effective_character_bible: str = (agent1.character_bible or "").strip()
     character_keywords: List[str] = []
@@ -2373,32 +2736,24 @@ def run_agent3_media_pipeline(
             label=stage_defs[2][1],
             status="running",
             progress_pct=6,
-            message="Locking main character appearance across scenes...",
+            message="Locking multi-character cast portraits across scenes...",
         )
-        from backend.renderers.ai_video import resolve_series_anchor_bytes
-
-        anchor_file = renders_dir / "character_anchor.png"
-        character_anchor_bytes, _ = resolve_series_anchor_bytes(
+        cast_entries, effective_character_bible = resolve_and_ensure_cast_portraits(
+            agent1,
+            agent2,
+            renders_dir,
+            series_cast_portraits=series_cast_portraits,
             series_lead_portrait_path=series_lead_portrait_path,
-            project_anchor_path=anchor_file,
+            cinema_preset=cinema_preset,
+            nano_banana_tier=nano_banana_tier,
+            regenerate_existing=False,
+            project_id=project_id,
+            cost_limit_usd=cost_limit_usd,
+            database=database,
+            config=cfg,
         )
-        if character_anchor_bytes is None:
-            had_anchor = anchor_file.exists() and anchor_file.stat().st_size > 16384
-            if not had_anchor:
-                _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
-            anchor_path, effective_character_bible = _generate_character_anchor_portrait(
-                anchor_file,
-                agent1=agent1,
-                agent2=agent2,
-                reuse_existing=True,
-                nano_banana_tier=nano_banana_tier,
-                cinema_preset=cinema_preset,
-                config=cfg,
-            )
-            if anchor_path and anchor_path.exists():
-                character_anchor_bytes = anchor_path.read_bytes()
-                if not had_anchor:
-                    _record_paid_api_spend(project_id, "character_anchor", 0.04, model="gemini-3-pro-image", database=database)
+        if cast_entries and cast_entries[0].get("portrait_bytes"):
+            character_anchor_bytes = cast_entries[0]["portrait_bytes"]
         if effective_character_bible:
             character_keywords = _extract_character_keywords(effective_character_bible, agent1.topic)
 
@@ -2460,12 +2815,16 @@ def run_agent3_media_pipeline(
                 scene_quality = "full_omni_video" if sc.scene_index in hybrid_hero_ids else "ai_keyframes_kenburns"
             else:
                 scene_quality = render_quality
+            matched_cast = match_scene_cast_references(sc, cast_entries, has_explicit_flags=has_explicit_char_flags)
             use_char_lock = bool(
-                character_anchor_bytes
-                and _scene_mentions_character(
-                    sc,
-                    character_keywords,
-                    has_explicit_flags=has_explicit_char_flags,
+                matched_cast
+                or (
+                    character_anchor_bytes
+                    and _scene_mentions_character(
+                        sc,
+                        character_keywords,
+                        has_explicit_flags=has_explicit_char_flags,
+                    )
                 )
             )
             p, src = _generate_ai_scene_visual(
@@ -2483,6 +2842,7 @@ def run_agent3_media_pipeline(
                 character_anchor_bytes=character_anchor_bytes,
                 character_bible=effective_character_bible,
                 use_character_anchor=use_char_lock,
+                cast_reference_items=matched_cast,
                 approved_keyframe_path=approved_kf if approved_kf.exists() else None,
                 image_animation_style=image_animation_style,
                 nano_banana_tier=nano_banana_tier,
@@ -2591,7 +2951,7 @@ def run_agent3_media_pipeline(
         master_wav = audio_dir / f"scene_{sc.scene_index:03d}_master.wav"
 
         active_foley: Optional[Path] = None
-        active_foley_db = -13.5
+        active_foley_db = -10.5
         foley_kind = "none"
         if enable_foley_sfx:
             events_sidecar: Optional[Path] = None

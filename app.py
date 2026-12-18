@@ -170,9 +170,11 @@ from backend.config import (
     DEFAULT_CINEMA_PRESET,
     DHARMAGATHA_COMIC_PRESET,
     FLOW_SANITIZER_VERSION,
+    HORROR_COMIC_PRESET,
     SFX_AUDIO_PROFILES,
     SUPPORTED_LANGUAGES,
     SUPPORTED_NICHES,
+    UNIVERSAL_COMIC_PRESET,
     OmniStudioConfig,
     build_flow_agent_copy_blocks,
     format_flow_prompts_export_txt,
@@ -1396,13 +1398,39 @@ STUDIO_TEMPLATES: List[Dict[str, Any]] = [
         "title": "Epic Mythology & Comic Katha (DharmaGatha)",
         "badge": "COMIC KATHA",
         "length_lbl": "6.0 min · 16:9 + 9:16",
-        "desc": "Amar Chitra Katha / Graphic India mythic comic visuals with locked characters, motion-comic panels & temple ambience.",
+        "desc": "Amar Chitra Katha / Graphic India mythic comic visuals with locked multi-character cast, motion-comic panels & roaring war audio.",
         "image": "tpl_mythology.jpg",
         "niche": "Religious & Devotional",
         "language": "Hindi (Expressive Storytelling)",
         "minutes": 6.0,
         "cinema": DHARMAGATHA_COMIC_PRESET,
         "sample_topic": "महादेव का अनसुना रहस्य: क्यों देवता और असुर दोनों झुकते हैं?",
+    },
+    {
+        "id": "horror_comic",
+        "title": "Dark Horror & Supernatural Comic",
+        "badge": "HORROR COMIC",
+        "length_lbl": "6.0 min · 16:9 + 9:16",
+        "desc": "Chilling Junji Ito / Hellboy dark horror graphic novel panels with locked cast continuity, howling wind, creaks & eerie dread score.",
+        "image": "tpl_shorts.jpg",
+        "niche": "Horror & Supernatural",
+        "language": "Hindi (Expressive Storytelling)",
+        "minutes": 6.0,
+        "cinema": HORROR_COMIC_PRESET,
+        "sample_topic": "The Haunted Stepwell of Rajasthan: Why Nobody Returns After Midnight",
+    },
+    {
+        "id": "universal_comic",
+        "title": "Universal Graphic Novel / Comic Story (Any Genre)",
+        "badge": "ANY GENRE COMIC",
+        "length_lbl": "6.0 min · 16:9 + 9:16",
+        "desc": "Turn ANY genre (mythology, horror, thriller, sci-fi, crime, biography) into hand-inked motion-comic episodes with locked recurring characters.",
+        "image": "tpl_documentary.jpg",
+        "niche": "Comic & Graphic Novel",
+        "language": "English (Global Dynamic)",
+        "minutes": 6.0,
+        "cinema": UNIVERSAL_COMIC_PRESET,
+        "sample_topic": "The Last Sentinel: How One Lone Warrior Defended an Entire Kingdom",
     },
     {
         "id": "documentary",
@@ -1815,11 +1843,13 @@ def _render_zero_cost_visual_builder(
                 disabled=is_zc_running or (not cnb_regen and missing_cnt == 0 and not cfg.has_valid_gemini_key),
                 key=f"{key_prefix}btn_cloud_nb_anim_{pid}",
             ):
+                _sctx_cnb = _get_active_series_context(a1) or {}
                 _lead_p_cnb = (
                     str(_av_refs_cnb[0])
                     if (cnb_use_avatar and _av_refs_cnb)
-                    else (_get_active_series_context(a1) or {}).get("lead_portrait_path")
+                    else _sctx_cnb.get("lead_portrait_path")
                 )
+                _cast_p_cnb = None if (cnb_use_avatar and _av_refs_cnb) else (_sctx_cnb.get("cast_portraits") or None)
                 launched_cnb = worker.submit_task(
                     task_key=zc_task_key,
                     project_id=pid,
@@ -1834,6 +1864,7 @@ def _render_zero_cost_visual_builder(
                         "regenerate_existing": bool(cnb_regen),
                         "cost_limit_usd": float(worker.get_daily_cost_limit_usd()),
                         "series_lead_portrait_path": _lead_p_cnb,
+                        "series_cast_portraits": _cast_p_cnb,
                         "nano_banana_tier": cnb_tier,
                         "attach_to_custom_assets": True,
                         "config": cfg,
@@ -2325,6 +2356,22 @@ def _render_series_engine_hub() -> None:
             qp_cols = st.columns(2)
             _series_presets = [
                 (
+                    "⚔️ Mahabharata / Mythic Comic Series (Locked Cast)",
+                    "Kurukshetra: Chronicles of Dharma",
+                    "Serialized Indian mythological graphic-novel epic following Bheem, Duryodhana, and Shri Krishna across Kurukshetra with locked character designs.",
+                    "Religious & Devotional",
+                    DHARMAGATHA_COMIC_PRESET,
+                    "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)",
+                ),
+                (
+                    "🕯️ Dark Horror Comic Series (Locked Cast)",
+                    "Midnight Haveli: Curse of the Stepwell",
+                    "Serialized supernatural horror graphic novel where paranormal investigator Inspector Rudra uncovers an ancient cursed mansion episode by episode.",
+                    "Horror & Supernatural",
+                    HORROR_COMIC_PRESET,
+                    "👻 Dark Horror & Supernatural Dread (Deep Drone, Eerie Strings & Heartbeat)",
+                ),
+                (
                     "🎩 1920s Crime Saga (Peaky Blinders Style)",
                     "The Iron Crown Syndicate",
                     "1920s Birmingham docklands crime empire battling corrupt inspectors, underground bookmakers, and betrayal from within.",
@@ -2509,6 +2556,8 @@ def _render_series_engine_hub() -> None:
                                             series_dir,
                                             mode="flow_0cr",
                                             flow_mcp_url=mcp_url_ser,
+                                            cinema_preset=bible.cinema_preset,
+                                            niche=bible.sub_niche,
                                             config=cfg,
                                         )
                                     new_ch_obj.portrait_path = str(out_png)
@@ -2527,6 +2576,8 @@ def _render_series_engine_hub() -> None:
                                             new_ch_obj,
                                             series_dir,
                                             mode="vertex",
+                                            cinema_preset=bible.cinema_preset,
+                                            niche=bible.sub_niche,
                                             config=cfg,
                                         )
                                     new_ch_obj.portrait_path = str(out_png)
@@ -5650,6 +5701,7 @@ elif step == 3:
         threejs_task_key_s3 = f"threejs_3d_{pid}"
         active_series_ctx_s3 = _get_active_series_context(a1)
         series_lead_portrait_s3: Optional[str] = (active_series_ctx_s3 or {}).get("lead_portrait_path") or None
+        series_cast_portraits_s3: Optional[Dict[str, str]] = (active_series_ctx_s3 or {}).get("cast_portraits") or None
 
         fresh_proj = db.get_project(pid)
         if fresh_proj and fresh_proj.get("agent3_data"):
@@ -5684,24 +5736,31 @@ elif step == 3:
                     "🎬 Hollywood Bass/Treble EQ + vocal-pocket mastering & script-synced risers/impacts are active automatically."
                 )
             with rc2:
+                _bgm_low_s3 = f"{selected_bgm_preset_s3} {a1.niche} {a1.topic}".lower()
+                _default_bold_bgm = any(
+                    tok in _bgm_low_s3
+                    for tok in ("war", "mahabharata", "epic", "battle", "horror", "supernatural", "mytholog", "comic", "crime", "prison", "fight", "duel")
+                )
+                bgm_level_opts = [
+                    "🔥 Bold & Dramatic (War / Action / Horror)",
+                    "🎵 Balanced (Recommended)",
+                    "🕊️ Soft & Subtle (Tutorials / Finance)",
+                ]
                 bgm_level_label = st.selectbox(
                     "🎵 Background Music Volume:",
-                    options=[
-                        "Balanced (Recommended)",
-                        "Bold & Dramatic",
-                        "Soft & Subtle",
-                    ],
-                    index=0,
+                    options=bgm_level_opts,
+                    index=0 if _default_bold_bgm else 1,
+                    help="War, Horror & Comic action scenes sound best at Bold & Dramatic (-7 dB under speech, swelling to -2 dB in pauses).",
                     key="opt_bgm_level",
                 )
                 bgm_level_map = {
-                    "Balanced (Recommended)": -13.5,
-                    "Bold & Dramatic": -10.5,
-                    "Soft & Subtle": -17.5,
+                    "🔥 Bold & Dramatic (War / Action / Horror)": -7.0,
+                    "🎵 Balanced (Recommended)": -10.0,
+                    "🕊️ Soft & Subtle (Tutorials / Finance)": -14.5,
                 }
                 selected_bgm_duck_db = bgm_level_map[bgm_level_label]
                 enable_foley_sfx = st.checkbox(
-                    "🔊 Animation-Synced & Cinema SFX (±1ms)",
+                    "🔊 Real Recorded Environmental & Combat SFX (Wind, Clashes, Thunder, Creaks)",
                     value=True,
                     key="opt_enable_foley_sfx",
                 )
@@ -5981,7 +6040,7 @@ elif step == 3:
                         options=anim_opts_s3,
                         index=0 if is_comic_s3 else 1,
                         format_func=lambda v: (
-                            "💥 Motion-Comic Panel Zoom, Ink Border & Punchy Grade (DharmaGatha)"
+                            "💥 Motion-Comic Panel Zoom, Genre Ink Border & Punchy Grade (Any Genre)"
                             if v == "motion_comic_panel_fx"
                             else (
                                 "🎬 Cinematic 6-Move Ken Burns + Vignette FX"
@@ -6018,11 +6077,11 @@ elif step == 3:
                     )
                 with zc_o6:
                     zc_use_lyria = st.checkbox(
-                        "🎼 Google Lyria AI Film Score (off = $0 Hollywood Score)",
-                        value=False,
+                        "🎼 Google Lyria 2 AI Orchestral Score (Recommended · ~$0.05)",
+                        value=bool(cfg.has_valid_gemini_key and _default_bold_bgm),
                         help=(
-                            "When ON, generates an AI orchestral score via Google Lyria (~$0.05) with Hollywood Bass/Treble EQ. "
-                            "When OFF, builds a $0 script-synced Hollywood score (sub-bass swells, brass, spiccato strings, taiko drums & beat-synced impacts)."
+                            "When ON, composes a real 48kHz orchestral film score via Google Vertex Lyria 2 (~$0.05) — best for epic war, mythology, horror & thriller. "
+                            "When OFF, builds a $0 script-synced procedural score."
                         ),
                         key=f"s3_zc_lyria_{pid}",
                     )
@@ -6073,6 +6132,7 @@ elif step == 3:
                             "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                             "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                             "series_lead_portrait_path": series_lead_portrait_s3,
+                            "series_cast_portraits": series_cast_portraits_s3,
                             "parallel_workers": int(selected_parallel_workers_s3),
                             "extra_shorts_count": int(selected_extra_shorts_s3),
                             "extra_short_duration_sec": float(selected_extra_short_dur_s3),
@@ -6414,6 +6474,7 @@ elif step == 3:
                                 "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                                 "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                                 "series_lead_portrait_path": series_lead_portrait_s3,
+                                "series_cast_portraits": series_cast_portraits_s3,
                                 "parallel_workers": int(selected_parallel_workers_s3),
                                 "extra_shorts_count": int(selected_extra_shorts_s3),
                                 "extra_short_duration_sec": float(selected_extra_short_dur_s3),
@@ -6642,6 +6703,7 @@ elif step == 3:
                                     "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                                     "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                                     "series_lead_portrait_path": series_lead_portrait_s3,
+                                    "series_cast_portraits": series_cast_portraits_s3,
                                     "parallel_workers": int(selected_parallel_workers_s3),
                                     "extra_shorts_count": int(selected_extra_shorts_s3),
                                     "extra_short_duration_sec": float(selected_extra_short_dur_s3),
@@ -6833,6 +6895,7 @@ elif step == 3:
                                     "regenerate_existing": bool(regen_all_frames),
                                     "cost_limit_usd": active_daily_limit,
                                     "series_lead_portrait_path": series_lead_portrait_s3,
+                                    "series_cast_portraits": series_cast_portraits_s3,
                                     "config": cfg,
                                     "db": db,
                                 },
@@ -7098,7 +7161,9 @@ elif step == 3:
                             "use_ai_thumbnail": (render_quality != "fast_studio_preview"),
                             "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
                             "cost_limit_usd": active_daily_limit,
+                            "image_animation_style": "motion_comic_panel_fx" if is_comic_visual_preset(cinema_preset_s3) else "cinematic_ken_burns_fx",
                             "series_lead_portrait_path": series_lead_portrait_s3,
+                            "series_cast_portraits": series_cast_portraits_s3,
                             "parallel_workers": int(selected_parallel_workers_s3),
                             "extra_shorts_count": int(selected_extra_shorts_s3),
                             "extra_short_duration_sec": float(selected_extra_short_dur_s3),

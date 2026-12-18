@@ -31,6 +31,7 @@ from backend.config import (
     call_interaction_with_fallback,
     format_timestamp,
     get_cinema_preset,
+    get_comic_style_profile,
     get_genai_client,
     get_niche_profile,
     is_comic_visual_preset,
@@ -353,12 +354,12 @@ def run_agent2_scene_scripting(
                 if (b.retention_device or "").strip()
             )
             channel_craft_block = _channel_narration_craft_guide(agent1)
+            c_prof_s2 = get_comic_style_profile(cinema_preset, agent1.niche) if is_comic_visual_preset(cinema_preset) else {}
             comic_art_block = (
-                "INDIAN MYTHIC COMIC & GRAPHIC NOVEL VISUAL DIRECTION (ACTIVE FOR THIS PROJECT):\n"
-                "  - Describe EVERY `visual_prompt_veo_omni` as a bold, hand-inked Indian mythological comic book / graphic novel panel "
-                "(Amar Chitra Katha meets Graphic India illustrated epic style) with crisp black ink linework, dynamic heroic composition, "
-                "vibrant cel-shaded gouache colors (royal saffron gold, twilight temple indigo, vermilion crimson), glowing divine aura haloes, "
-                "and ZERO speech bubbles, ZERO comic caption boxes, and ZERO on-screen sound-effect letters!\n\n"
+                f"GRAPHIC NOVEL & COMIC ART VISUAL DIRECTION ({c_prof_s2.get('style_name', 'Graphic Novel')}):\n"
+                f"  - Describe EVERY `visual_prompt_veo_omni` as a bold, hand-inked comic book / graphic novel panel: "
+                f"{c_prof_s2.get('art_direction', '')}. Palette: {c_prof_s2.get('palette', '')}.\n"
+                f"  - Strictly ZERO speech bubbles, ZERO comic caption boxes, and ZERO on-screen sound-effect letters!\n\n"
                 if is_comic_visual_preset(cinema_preset)
                 else ""
             )
@@ -543,7 +544,7 @@ def enhance_all_scenes_to_cinema(
                     f"{char_bible_block}"
                     f"Rewrite `visual_prompt_veo_omni`, `camera_and_lighting_cue`, `sfx_cue`, and `features_main_character` "
                     f"for each scene below into spotless 55-90 word PURE ASCII ENGLISH "
-                    f"{'vivid hand-inked Indian mythological graphic novel / comic book illustration prompts (Amar Chitra Katha meets Graphic India bold ink linework & cel-shaded gouache art, ZERO speech bubbles or text)' if is_comic_visual_preset(cinema_preset) else 'photorealistic single-take cinema prompts'}:\n"
+                    f"{'vivid hand-inked ' + get_comic_style_profile(cinema_preset, agent2.niche)['style_name'] + ' comic book illustration prompts (bold ink linework, genre-matched cel-shading, ZERO speech bubbles or text)' if is_comic_visual_preset(cinema_preset) else 'photorealistic single-take cinema prompts'}:\n"
                     f"- Alternate pure perspective scales across consecutive scenes (Wide Establishing, Low-Angle Forward Tracking, "
                     f"Intimate Macro Close-Up, Smooth Circular Orbital View, High Bird's-Eye Overhead, Graceful Slow-Motion Close-Up, "
                     f"Foreground Parallax, Horizon Pull-Back). NEVER mention camera brands or physical rigs ('ARRI', 'Panavision', "

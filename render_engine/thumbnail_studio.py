@@ -37,6 +37,7 @@ from backend.config import (
     STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    get_comic_style_profile,
     get_flow_nano_banana_models,
     get_genai_client,
     get_nano_banana_model_chain,
@@ -537,16 +538,16 @@ def generate_high_ctr_thumbnail(
 
         if not include_creator_avatar:
             is_comic_thumb = is_comic_visual_preset(cinema_preset)
-            # FACELESS CINEMA / INDIAN MYTHIC COMIC MODE
+            c_th = get_comic_style_profile(cinema_preset, niche) if is_comic_thumb else {}
+            # FACELESS CINEMA / UNIVERSAL GRAPHIC NOVEL COMIC COVER MODE
             if has_hindi_script:
                 if is_comic_thumb:
                     prompt = (
-                        f"Create an iconic, ultra-high-CTR 16:9 Indian mythological graphic novel / comic book cover poster "
-                        f"(Amar Chitra Katha meets Graphic India bold ink art style) for '{topic}' ({niche}). "
-                        f"Feature vivid hand-inked, cel-shaded mythic comic artwork with radiant saffron-gold divine glow on the right half: {graphic_concept}. "
-                        f"Deep dark twilight temple-indigo background on the left half. "
+                        f"Create an iconic, ultra-high-CTR 16:9 {c_th['style_name']} comic book cover poster "
+                        f"for '{topic}' ({niche}). Feature vivid {c_th['art_direction']} with dramatic focal art on the right half: {graphic_concept}. "
+                        f"Palette: {c_th['palette']}. Deep dark atmospheric shadow on the left half. "
                         f"On the upper-left dark area, render razor-sharp, bold, accurately spelled Hindi Devanagari "
-                        f"comic cover title '{headline}' in bright glowing metallic saffron-gold and white with crisp black ink outline & drop-shadow, "
+                        f"comic cover title '{headline}' in bright glowing metallic gold and white with crisp black ink outline & drop-shadow, "
                         f"plus a sleek small crimson ribbon badge above it reading '{badge_label}'. "
                         f"Do NOT include any speech bubbles or other random words, watermarks, or labels."
                     )
@@ -563,10 +564,10 @@ def generate_high_ctr_thumbnail(
             else:
                 if is_comic_thumb:
                     prompt = (
-                        f"Create an iconic, dramatic 16:9 widescreen Indian mythological graphic novel / comic book cover illustration "
-                        f"(Amar Chitra Katha meets Graphic India bold ink linework & vibrant cel-shaded gouache style) representing '{topic}' ({niche}). "
-                        f"Place the main radiant mythic hero/focal scene prominently on the right half: {graphic_concept}. "
-                        f"Keep the left half as deep dark twilight indigo atmospheric shadow with subtle golden rim aura and minimal clutter. "
+                        f"Create an iconic, dramatic 16:9 widescreen {c_th['style_name']} comic book cover illustration "
+                        f"({c_th['art_direction']}) representing '{topic}' ({niche}). "
+                        f"Place the main focal scene prominently on the right half: {graphic_concept}. "
+                        f"Palette: {c_th['palette']}. Keep the left half as deep dark atmospheric ink shadow with subtle rim glow and minimal clutter. "
                         f"STRICTLY PURE TEXTLESS COMIC ILLUSTRATION ONLY — zero speech bubbles, zero letters, zero words, zero labels, zero captions anywhere in the frame."
                     )
                 else:

@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import imageio_ffmpeg
 import numpy as np
+import requests
 from google.auth.transport.requests import Request as GoogleAuthRequest
 
 from backend.config import (
@@ -794,7 +795,15 @@ def _synthesize_hollywood_script_synced_score(
     t = np.arange(n, dtype=np.float32) / float(sr)
 
     low_t = f"{topic} {niche} {bgm_preset} {bgm_style_reference}".lower()
-    is_devotional = any(
+    is_epic_war = any(
+        k in low_t
+        for k in ("war drums", "mahabharata war", "battlefield", "gada", "yuddha", "climax fight", "epic war", "battle score", "taiko", "war", "duel", "combat")
+    )
+    is_horror = (not is_epic_war) and any(
+        k in low_t
+        for k in ("horror", "haunted", "ghost", "supernatural", "terror", "eerie", "dread", "paranormal", "curse", "creepy")
+    )
+    is_devotional = (not is_epic_war and not is_horror) and any(
         k in low_t
         for k in (
             "religious", "devotional", "bhakti", "shyam", "krishna", "khatu", "ram", "shiv",
@@ -866,7 +875,19 @@ def _synthesize_hollywood_script_synced_score(
     tick_weight = 0.17
     brass_weight = 0.25
     ost_weight = 0.22
-    if is_devotional:
+    if is_epic_war:
+        bpm = 116.0
+        roots = np.array([55.00, 61.74, 65.41, 49.00], dtype=np.float32)
+        melody = np.array([220.00, 233.08, 293.66, 329.63, 349.23, 440.00, 466.16], dtype=np.float32)
+        is_minor = True
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.48, 0.22, 0.42, 0.34
+    elif is_horror:
+        bpm = 74.0
+        roots = np.array([46.25, 49.00, 43.65, 46.25], dtype=np.float32)
+        melody = np.array([185.00, 196.00, 220.00, 233.08, 277.18, 293.66], dtype=np.float32)
+        is_minor = True
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.20, 0.14, 0.36, 0.22
+    elif is_devotional:
         bpm = 96.0
         roots = np.array([73.42, 73.42, 55.00, 65.41], dtype=np.float32)
         melody = np.array([293.66, 329.63, 369.99, 440.00, 493.88, 587.33, 659.25], dtype=np.float32)
@@ -1030,6 +1051,58 @@ def _synthesize_hollywood_script_synced_score(
     return output_wav
 
 
+def _sanitize_lyria_prompt(raw_prompt: str, niche: str = "", bgm_preset: str = "") -> Tuple[str, str]:
+    """
+    Removes proper nouns, franchise/composer names, and copyrighted references that trigger
+    Vertex AI `lyria-002` recitation blocks, returning `(cleaned_prompt, safe_generic_fallback)`.
+    """
+    cleaned = (raw_prompt or "").strip()
+    strip_replacements = [
+        (r"\b(?:inspired\s+by\s+)?Hans\s+Zimmer\b", "monumental orchestral cinema"),
+        (r"\b(?:inspired\s+by\s+)?Christopher\s+Nolan\b", "grand cinematic"),
+        (r"\b(?:inspired\s+by\s+)?Vangelis(?:-inspired)?\b", "lush warm analog"),
+        (r"\bBlade\s+Runner\s*(?:style)?\b", "dark futuristic neon"),
+        (r"\bInterstellar\b", "vast cosmic orchestral"),
+        (r"\bMahabharata?\b", "ancient epic battle"),
+        (r"\bRamayana?\b", "ancient heroic sacred"),
+        (r"\bKurukshetra\b", "ancient open battlefield"),
+        (r"\b(?:ByteByteGo|Fireship|Reducible|Veritasium|3Blue1Brown|Branch\s+Education|Plain\s+Bagel|Money\s*&\s*Macro|Wendover(?:\s+Productions)?|PolyMatter|RealLifeLore|Kurzgesagt|Peaky\s+Blinders|Prison\s+Break)\b", "modern documentary"),
+        (r"\b(?:Bheem|Bhima|Duryodhana?|Arjuna?|Krishna|Shiva|Mahadev|Hanuman|Shyam)\b", "heroic ancient"),
+    ]
+    for pat, repl in strip_replacements:
+        cleaned = re.sub(pat, repl, cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if "instrumental" not in cleaned.lower():
+        cleaned += ", strictly instrumental, no vocals"
+
+    low_all = f"{cleaned} {niche} {bgm_preset}".lower()
+    if any(k in low_all for k in ("war", "battle", "duel", "fight", "taiko", "epic", "climax")):
+        generic_fb = (
+            "Intense heroic ancient battle orchestral film soundtrack at 112 BPM, booming deep taiko and "
+            "frame drums, powerful low brass horn fanfare, driving dark cello and violin ostinato, "
+            "dramatic swelling climax percussion, strictly instrumental, no vocals"
+        )
+    elif any(k in low_all for k in ("horror", "haunted", "terror", "mystery", "suspense", "dark")):
+        generic_fb = (
+            "Eerie dark atmospheric suspense cinema soundtrack at 72 BPM, deep brooding sub-bass drone, "
+            "tense dissonant bowed strings, sparse haunting piano notes, chilling shadowy ambience, "
+            "strictly instrumental, no vocals"
+        )
+    elif any(k in low_all for k in ("devotional", "bhakti", "flute", "bansuri", "temple", "spiritual")):
+        generic_fb = (
+            "Soulful traditional Indian acoustic devotional soundtrack at 78 BPM, expressive bamboo flute melody, "
+            "warm meditative string drone, gentle plucked acoustic strings, soft hand percussion, uplifting "
+            "and reverent mood, strictly instrumental, no vocals"
+        )
+    else:
+        generic_fb = (
+            "Modern cinematic documentary orchestral soundtrack at 102 BPM, warm rhythmic cello ostinato, "
+            "subtle acoustic piano pulse, clean light percussion, engaging emotional swells, "
+            "strictly instrumental, no vocals"
+        )
+    return cleaned[:460], generic_fb
+
+
 def generate_niche_bgm_stem(
     output_wav_path: Path,
     *,
@@ -1063,9 +1136,9 @@ def generate_niche_bgm_stem(
 
     tl_tag = f"|tl:{len(scene_timeline or [])}"
     sig_seed = (
-        f"v3_hollywood|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
+        f"v4_lyria_fixed|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
         if using_custom and custom_path_obj is not None
-        else f"v3_hollywood|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}"
+        else f"v4_lyria_fixed|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}"
     )
     sig_hash = hashlib.sha1(sig_seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
 
@@ -1111,31 +1184,40 @@ def generate_niche_bgm_stem(
     )
     v_creds, v_proj = get_vertex_adc_credentials()
 
-    # 1. Priority 1: Vertex AI `lyria-002` (Live studio-quality 48kHz orchestral/devotional/cinematic score!)
+    # 1. Priority 1: Vertex AI `lyria-002` (Live studio-quality 48kHz orchestral/war/devotional/horror score!)
+    # Uses `requests.post` (proper certifi CA bundle on macOS) + proper-noun recitation sanitizer + 1 clean retry!
     if use_lyria_api and v_creds is not None and v_proj:
+        clean_lyria_prompt, safe_generic_prompt = _sanitize_lyria_prompt(music_prompt, niche=niche, bgm_preset=bgm_preset)
         try:
             v_creds.refresh(GoogleAuthRequest())
             url = (
                 f"https://us-central1-aiplatform.googleapis.com/v1/projects/{v_proj}"
                 f"/locations/us-central1/publishers/google/models/{VERTEX_LYRIA_MODEL}:predict"
             )
-            payload = json.dumps(
-                {
-                    "instances": [{"prompt": music_prompt, "negative_prompt": negative_music}],
-                    "parameters": {"sample_count": 2},
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                headers={
-                    "Authorization": f"Bearer {v_creds.token}",
-                    "Content-Type": "application/json",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            preds = data.get("predictions", []) or []
+            preds: List[Dict[str, Any]] = []
+            used_prompt = clean_lyria_prompt
+            for p_try in (clean_lyria_prompt, safe_generic_prompt):
+                resp = requests.post(
+                    url,
+                    json={
+                        "instances": [{"prompt": p_try, "negative_prompt": negative_music}],
+                        "parameters": {"sample_count": 2},
+                    },
+                    headers={
+                        "Authorization": f"Bearer {v_creds.token}",
+                        "Content-Type": "application/json",
+                    },
+                    timeout=90,
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    preds = data.get("predictions", []) or []
+                    used_prompt = p_try
+                    if preds:
+                        break
+                else:
+                    logger.info("Vertex Lyria-002 attempt (%d) returned %d: %s", 1 if p_try == clean_lyria_prompt else 2, resp.status_code, resp.text[:220])
+
             stem_files: List[Path] = []
             for idx, pred in enumerate(preds):
                 b64 = pred.get("bytesBase64Encoded") or pred.get("audioContent") or ""
@@ -1167,14 +1249,14 @@ def generate_niche_bgm_stem(
                 else:
                     _convert_any_audio_to_wav24k(stem_files[0], stitched_loop)
 
-                # Seamlessly loop to full video duration + normalize to -15 dBFS
+                # Seamlessly loop to full video duration + normalize to -13.0 dBFS so orchestral scores hit with weight!
                 raw_long = output_wav_path.with_suffix(".lyria_long.wav")
                 subprocess.run(
                     [
                         ffmpeg_exe, "-y",
                         "-stream_loop", "-1", "-i", str(stitched_loop),
                         "-t", f"{duration_sec + 6.0:.2f}",
-                        "-af", "afade=t=in:st=0:d=1.2",
+                        "-af", "afade=t=in:st=0:d=0.9",
                         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
                         str(raw_long),
                     ],
@@ -1182,12 +1264,12 @@ def generate_niche_bgm_stem(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
-                _apply_hollywood_eq_master(raw_long, output_wav_path, mode="bgm", target_i=-14.5)
+                _apply_hollywood_eq_master(raw_long, output_wav_path, mode="bgm", target_i=-12.5)
                 for p in stem_files + [stitched_loop, raw_long]:
                     p.unlink(missing_ok=True)
                 if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
                     engine_meta_path.write_text(
-                        f"vertex_lyria({VERTEX_LYRIA_MODEL}) [sig:{sig_hash}] | {music_prompt[:140]}",
+                        f"vertex_lyria({VERTEX_LYRIA_MODEL}) [sig:{sig_hash}] | {used_prompt[:140]}",
                         encoding="utf-8",
                     )
                     return output_wav_path
@@ -1261,9 +1343,9 @@ def mix_scene_master_audio(
     bgm_offset_sec: float,
     target_duration_sec: float,
     exact_samples: Optional[int] = None,
-    duck_db: float = -13.5,
+    duck_db: float = -10.0,
     foley_wav_path: Optional[Path] = None,
-    foley_db: float = -13.5,
+    foley_db: float = -11.0,
     add_cut_sfx: bool = False,  # Kept for signature compatibility; cartoon cut-ting is permanently removed!
 ) -> Path:
     """
@@ -1315,15 +1397,37 @@ def mix_scene_master_audio(
     f_samples = _read_slice(foley_wav_path, 0, n_total, loop=False) if foley_wav_path else None
     norm_voice.unlink(missing_ok=True)
 
-    # Smooth broadcast sidechain ducking gains
-    # Default duck_db = -13.5 dB (~0.211 amplitude) during active speech -> rich, audible score!
-    # Swells smoothly to duck_db + 5.0 dB (~-8.5 dB, ~0.376 amplitude) during dramatic pauses!
-    clamped_duck = max(-26.0, min(-7.0, float(duck_db)))
-    bgm_speech_gain = math.pow(10.0, clamped_duck / 20.0)
-    bgm_pause_gain = math.pow(10.0, min(-5.0, clamped_duck + 5.0) / 20.0)
+    # True Relative RMS-Matching (fixes quiet Lyria/custom BGM or ambient Foley stems!):
+    # Measures active speech RMS and matches BGM & Foley base loudness to active voice BEFORE applying
+    # `duck_db` / `foley_db`, so -7 dB (War/Action) is ALWAYS a true -7 dB below narration (never -29 dB!).
+    v_arr = np.asarray(v_samples, dtype=np.float64)
+    active_v = v_arr[np.abs(v_arr) > 700.0]
+    active_voice_rms = float(np.sqrt(np.mean(active_v * active_v))) if active_v.size > 200 else 5200.0
+    active_voice_rms = max(2500.0, min(14000.0, active_voice_rms))
 
-    foley_speech_gain = math.pow(10.0, float(foley_db) / 20.0)
-    foley_pause_gain = math.pow(10.0, min(-5.5, float(foley_db) + 5.5) / 20.0)
+    b_arr = np.asarray(b_samples, dtype=np.float64)
+    bgm_rms = float(np.sqrt(np.mean(b_arr * b_arr))) if b_arr.size else 0.0
+    bgm_norm_gain = min(4.8, max(0.25, active_voice_rms / bgm_rms)) if bgm_rms > 60.0 else 1.0
+
+    foley_norm_gain = 1.0
+    if f_samples is not None:
+        f_arr = np.asarray(f_samples, dtype=np.float64)
+        active_f = f_arr[np.abs(f_arr) > 120.0]
+        foley_rms = float(np.sqrt(np.mean(active_f * active_f))) if active_f.size > 200 else (
+            float(np.sqrt(np.mean(f_arr * f_arr))) if f_arr.size else 0.0
+        )
+        if foley_rms > 40.0:
+            foley_norm_gain = min(4.5, max(0.25, active_voice_rms / foley_rms))
+
+    # Smooth broadcast sidechain ducking gains (applied AFTER relative RMS matching!)
+    # Default duck_db = -10.0 dB (~0.316 of voice RMS) during speech -> rich, clearly felt orchestral score!
+    # Bold & Dramatic War = -7.0 dB (~0.447 of voice RMS) during speech, swelling smoothly to -1.5 dB in pauses!
+    clamped_duck = max(-24.0, min(-4.5, float(duck_db)))
+    bgm_speech_gain = math.pow(10.0, clamped_duck / 20.0) * bgm_norm_gain
+    bgm_pause_gain = math.pow(10.0, min(-1.5, clamped_duck + 5.5) / 20.0) * bgm_norm_gain
+
+    foley_speech_gain = math.pow(10.0, float(foley_db) / 20.0) * foley_norm_gain
+    foley_pause_gain = math.pow(10.0, min(-2.5, float(foley_db) + 5.5) / 20.0) * foley_norm_gain
 
     # Smooth RMS-like speech activity envelope follower (attack ~55ms, release ~320ms — zero pumping!)
     attack_coeff = 1.0 - math.exp(-1.0 / (0.055 * sr))

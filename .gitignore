@@ -14,5 +14,6 @@ storage/*.db-journal
 storage/*.db-wal
 storage/*.log
 storage/projects/
+storage/sfx_cache/
 threejs_studio/node_modules/
 threejs_studio/.cache/

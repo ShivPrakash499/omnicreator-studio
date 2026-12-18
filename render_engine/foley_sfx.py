@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import random
 import struct
 import subprocess
+import threading
 import wave
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -30,6 +32,367 @@ import numpy as np
 logger = logging.getLogger("omni_studio.foley_sfx")
 
 SAMPLE_RATE = 24000
+
+# Verified CC0 / CC-BY field-recorded real-world sound effects from Wikimedia Commons.
+# Downloaded once on demand into `storage/sfx_cache/<key>.wav` (24kHz mono PCM) and reused in <2ms ($0 cost!).
+REAL_CC0_SFX_CATALOG: Dict[str, str] = {
+    "howling_wind": "File:Strong winds before the Rain.ogg",
+    "wind_gusts": "File:The wind is very strong today.wav",
+    "weapon_clash": "File:Sword Clash (Gravity Sound).mp3",
+    "thunderclap": "File:Nosferatu thunderclap - Richard Humphries.wav",
+    "thunderstorm": "File:Good thunderstorm Sept 8 2022.ogg",
+    "forge_fire": "File:WWS Fireoftheforge.ogg",
+    "war_drums": "File:Militarydrumbeat.ogg",
+    "temple_gong": "File:Meditation Gong.ogg",
+    "horror_creak": "File:Door handle creaking.ogg",
+    "gravel_footsteps": "File:Feet shuffling in gravel (Gravity Sound).mp3",
+    "bone_crack": "File:Bones breaking wood fire ice crackling.ogg",
+}
+
+_SFX_CACHE_DIR = Path(__file__).resolve().parent.parent / "storage" / "sfx_cache"
+_SFX_FETCH_LOCK = threading.Lock()
+_SFX_FAILED_KEYS: set = set()
+
+
+def _fetch_cached_real_sfx_wav(sfx_key: str, *, cache_dir: Optional[Path] = None) -> Optional[Path]:
+    """
+    Returns a local 24kHz mono PCM WAV for `sfx_key` from `storage/sfx_cache/`, fetching once
+    from Wikimedia Commons (CC0/CC-BY real field recordings) if not yet cached.
+    Respects `OMNI_OFFLINE_SFX=1` for instant offline / hermetic tests.
+    """
+    if sfx_key not in REAL_CC0_SFX_CATALOG:
+        return None
+    cdir = Path(cache_dir) if cache_dir is not None else _SFX_CACHE_DIR
+    wav_path = cdir / f"{sfx_key}.wav"
+    if wav_path.exists() and wav_path.stat().st_size > 4096:
+        return wav_path
+    if os.getenv("OMNI_OFFLINE_SFX", "").strip().lower() in ("1", "true", "yes"):
+        return None
+    if sfx_key in _SFX_FAILED_KEYS:
+        return None
+
+    with _SFX_FETCH_LOCK:
+        if wav_path.exists() and wav_path.stat().st_size > 4096:
+            return wav_path
+        if sfx_key in _SFX_FAILED_KEYS:
+            return None
+        try:
+            import requests
+
+            cdir.mkdir(parents=True, exist_ok=True)
+            title = REAL_CC0_SFX_CATALOG[sfx_key]
+            headers = {
+                "User-Agent": "OmniCreatorStudio/1.0 (https://github.com/omnicreator-studio; foley-cache)"
+            }
+            meta_resp = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "titles": title,
+                    "prop": "imageinfo",
+                    "iiprop": "url",
+                    "format": "json",
+                },
+                headers=headers,
+                timeout=8.0,
+            )
+            meta_resp.raise_for_status()
+            pages = (meta_resp.json().get("query") or {}).get("pages") or {}
+            file_url = ""
+            for page_obj in pages.values():
+                ii = page_obj.get("imageinfo") or []
+                if ii and ii[0].get("url"):
+                    file_url = str(ii[0]["url"])
+                    break
+            if not file_url:
+                _SFX_FAILED_KEYS.add(sfx_key)
+                return None
+
+            raw_ext = Path(file_url.split("?")[0]).suffix.lower() or ".ogg"
+            raw_tmp = cdir / f"_{sfx_key}_raw{raw_ext}"
+            dl_resp = requests.get(file_url, headers=headers, timeout=18.0)
+            dl_resp.raise_for_status()
+            if len(dl_resp.content) < 2048:
+                _SFX_FAILED_KEYS.add(sfx_key)
+                return None
+            raw_tmp.write_bytes(dl_resp.content)
+
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            tmp_wav = cdir / f"_{sfx_key}_conv.wav"
+            subprocess.run(
+                [
+                    ffmpeg_exe, "-y",
+                    "-i", str(raw_tmp),
+                    "-vn",
+                    "-t", "22.0",
+                    "-af", "highpass=f=40,aresample=24000",
+                    "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le",
+                    str(tmp_wav),
+                ],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            raw_tmp.unlink(missing_ok=True)
+            if tmp_wav.exists() and tmp_wav.stat().st_size > 4096:
+                tmp_wav.replace(wav_path)
+                return wav_path
+            tmp_wav.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.debug("CC0 SFX fetch skipped for '%s': %s", sfx_key, exc)
+            _SFX_FAILED_KEYS.add(sfx_key)
+    return None
+
+
+def _load_wav_normalized_float(wav_path: Path) -> Optional[np.ndarray]:
+    """Loads a 24kHz mono PCM WAV into a normalized [-1, 1] float64 numpy array."""
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            raw = wf.readframes(wf.getnframes())
+        if len(raw) < 400:
+            return None
+        arr = np.frombuffer(raw, dtype="<i2").astype(np.float64) / 32767.0
+        peak = float(np.max(np.abs(arr)))
+        if peak < 1e-4:
+            return None
+        return arr / peak
+    except Exception:
+        return None
+
+
+def _mix_real_sfx_into_buf(
+    buf: List[float],
+    sfx_key: str,
+    *,
+    start_sec: float = 0.0,
+    duration_sec: Optional[float] = None,
+    gain: float = 0.55,
+    loop_bed: bool = False,
+    gust_mod_hz: float = 0.0,
+    seed: int = 0,
+    cache_dir: Optional[Path] = None,
+) -> bool:
+    """
+    Mixes a real field-recorded CC0 sound effect (`sfx_key`) into `buf`.
+    - When `loop_bed=True`: spans the full scene with natural random start offset, seamless crossfade loop,
+      and optional organic wind-gust swell envelope (`gust_mod_hz`).
+    - When `loop_bed=False`: places a crisp one-shot impact/event at `start_sec` with clean 20ms attack/180ms tail fade.
+    Returns True if real recorded audio was mixed in, False if unavailable (caller can use physical synth fallback).
+    """
+    wav_p = _fetch_cached_real_sfx_wav(sfx_key, cache_dir=cache_dir)
+    if wav_p is None:
+        return False
+    src = _load_wav_normalized_float(wav_p)
+    if src is None or src.size < 400:
+        return False
+
+    n_total = len(buf)
+    sr = SAMPLE_RATE
+    if loop_bed:
+        span_n = n_total if duration_sec is None else min(n_total, int(round(duration_sec * sr)))
+        s0 = max(0, min(n_total - 1, int(round(start_sec * sr))))
+        actual_n = min(span_n, n_total - s0)
+        if actual_n <= 0:
+            return False
+        # Pick a deterministic varied starting offset inside long ambient beds so every scene sounds unique
+        offset = (abs(int(seed)) * 17389) % max(1, src.size)
+        fade_n = min(actual_n // 5, int(0.45 * sr))
+        xfade_n = min(src.size // 4, int(0.35 * sr))
+        for i in range(actual_n):
+            pos = (offset + i) % src.size
+            val = float(src[pos])
+            # Crossfade seamlessly across loop wrap point
+            if xfade_n > 10 and pos > src.size - xfade_n:
+                w_out = (src.size - pos) / float(xfade_n)
+                wrap_idx = (pos - (src.size - xfade_n)) % src.size
+                val = val * w_out + float(src[wrap_idx]) * (1.0 - w_out)
+            env = 1.0
+            if i < fade_n:
+                env = i / float(max(1, fade_n))
+            elif i > actual_n - fade_n:
+                env = (actual_n - i) / float(max(1, fade_n))
+            if gust_mod_hz > 0.0:
+                t = i / float(sr)
+                env *= 0.68 + 0.32 * math.sin(2.0 * math.pi * gust_mod_hz * t + (seed % 7))
+            buf[s0 + i] += gain * env * val
+        return True
+
+    # One-shot real event hit (e.g., weapon clash, thunderclap, horror creak, temple gong)
+    s0 = max(0, min(n_total - 1, int(round(start_sec * sr))))
+    max_len = int(round(duration_sec * sr)) if duration_sec is not None else src.size
+    play_n = min(n_total - s0, src.size, max_len)
+    if play_n <= 100:
+        return False
+    att_n = min(play_n // 8, int(0.015 * sr))
+    rel_n = min(play_n // 3, int(0.22 * sr))
+    for i in range(play_n):
+        env = 1.0
+        if i < att_n:
+            env = i / float(max(1, att_n))
+        elif i > play_n - rel_n:
+            env = (play_n - i) / float(max(1, rel_n))
+        buf[s0 + i] += gain * env * float(src[i])
+    return True
+
+
+def _add_open_ground_howling_wind(buf: List[float], duration_sec: float, *, rng: random.Random) -> None:
+    """
+    Physical fallback for open-ground / battlefield howling wind: combines sweeping wide-band desert/plains
+    air rush with haunting variable-pitch wind howl formants (240Hz-580Hz) so open-ground scenes feel vast & alive.
+    """
+    sr = SAMPLE_RATE
+    n = len(buf)
+    raw_a = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    raw_b = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    low_rush = _one_pole_bandpass(raw_a, 95.0, 620.0, sr)
+    high_whip = _one_pole_bandpass(raw_b, 520.0, 2100.0, sr)
+    phase_howl = 0.0
+    for i in range(n):
+        t = i / float(sr)
+        env = min(1.0, t / 0.55) * min(1.0, max(0.0, (duration_sec - t) / 0.55))
+        gust = 0.52 + 0.48 * (0.5 + 0.5 * math.sin(2.0 * math.pi * 0.21 * t + 0.6 * math.sin(2.0 * math.pi * 0.08 * t)))
+        howl_hz = 255.0 + 185.0 * (0.5 + 0.5 * math.sin(2.0 * math.pi * 0.17 * t + 1.1))
+        phase_howl += 2.0 * math.pi * howl_hz / float(sr)
+        whistle = (0.19 * math.sin(phase_howl) + 0.09 * math.sin(phase_howl * 1.498)) * (gust ** 1.35)
+        buf[i] += 0.52 * env * (1.20 * gust * low_rush[i] + 0.65 * (gust ** 1.2) * high_whip[i] + whistle)
+
+
+def _add_heavy_mace_or_steel_clash(buf: List[float], start_sec: float, *, rng: random.Random) -> None:
+    """Heavy bronze gada / steel weapon impact: metallic clang ring + explosive chest sub-thump + spark hiss."""
+    sr = SAMPLE_RATE
+    s0 = int(max(0.0, start_sec) * sr)
+    length = min(len(buf) - s0, int(1.65 * sr))
+    if length <= 100:
+        return
+    raw_n = [rng.uniform(-1.0, 1.0) for _ in range(length)]
+    spark = _one_pole_bandpass(raw_n, 1600.0, 6200.0, sr)
+    for k in range(length):
+        t = k / float(sr)
+        att = min(1.0, t / 0.004)
+        sub_env = att * math.exp(-t * 5.2)
+        clang_env = att * math.exp(-t * 3.8)
+        spark_env = att * math.exp(-t * 14.0)
+        f_sub = 44.0 + 78.0 * math.exp(-t * 16.0)
+        sub = 0.72 * math.sin(2.0 * math.pi * f_sub * t) * sub_env
+        clang = (
+            0.34 * math.sin(2.0 * math.pi * 518.0 * t)
+            + 0.28 * math.sin(2.0 * math.pi * 912.0 * t)
+            + 0.22 * math.sin(2.0 * math.pi * 1486.0 * t)
+            + 0.16 * math.sin(2.0 * math.pi * 2310.0 * t)
+        ) * clang_env
+        buf[s0 + k] += 0.72 * (sub + clang + 0.95 * spark[k] * spark_env)
+
+
+def _add_horror_dread_ambience(buf: List[float], duration_sec: float, *, rng: random.Random) -> None:
+    """Supernatural horror tension bed: eerie sub-bass dread rumble + bowed glassy dissonance + heartbeat pulse."""
+    sr = SAMPLE_RATE
+    n = len(buf)
+    raw_n = [rng.uniform(-1.0, 1.0) for _ in range(n)]
+    air = _one_pole_bandpass(raw_n, 160.0, 900.0, sr)
+    for i in range(n):
+        t = i / float(sr)
+        env = min(1.0, t / 0.45) * min(1.0, max(0.0, (duration_sec - t) / 0.45))
+        # Slow ominous heartbeat thump every 1.15s
+        hb_p = (t % 1.15)
+        hb1 = math.exp(-hb_p * 18.0) * math.sin(2.0 * math.pi * 52.0 * hb_p)
+        hb2 = (math.exp(-(hb_p - 0.22) * 22.0) * math.sin(2.0 * math.pi * 48.0 * (hb_p - 0.22))) if hb_p >= 0.22 else 0.0
+        eerie = 0.14 * math.sin(2.0 * math.pi * (415.0 + 8.0 * math.sin(2.0 * math.pi * 0.25 * t)) * t)
+        buf[i] += 0.42 * env * (0.65 * (hb1 + 0.65 * hb2) + 0.55 * air[i] + eerie)
+
+
+def extract_flow_ai_foley_for_scene(
+    scene_sfx_prompt: str,
+    output_foley_wav: Path,
+    *,
+    target_duration_sec: float,
+    flow_mcp_url: str = "",
+) -> Optional[Path]:
+    """
+    Optional Google Flow native AI Foley extractor (strictly opt-in — never called automatically
+    without user consent so it never spends Flow credits unprompted!).
+    If a local `flow-mcp` server is running AND a Flow project is currently open, generates a short
+    low-cost clip (`Omni 1.2 Flash`, 360p) purely for its native environmental Foley track and
+    extracts vocal-notched audio via `extract_native_video_foley`.
+    """
+    try:
+        from backend.flow_mcp_client import FlowMCPClient
+
+        fc = FlowMCPClient(base_url=flow_mcp_url or None)
+        st = fc.status()
+        if not (st.get("running") and st.get("signedIn") and st.get("inProject")):
+            logger.info("Google Flow AI Foley skipped: Flow MCP not in an active project (%s).", st.get("statusText", ""))
+            return None
+        tmp_vid = output_foley_wav.with_suffix(".flow_sfx.mp4")
+        res = fc.generate_and_wait(
+            prompt=(
+                f"Atmospheric environmental cinema shot with rich hyper-realistic natural sound effects only "
+                f"(ZERO music, ZERO speech, ZERO vocals): {scene_sfx_prompt}"
+            ),
+            mode="text_to_video",
+            aspect_ratio="16:9",
+            download_path=tmp_vid,
+        )
+        if res and tmp_vid.exists() and tmp_vid.stat().st_size > 16384:
+            wav = extract_native_video_foley(tmp_vid, output_foley_wav, target_duration_sec=target_duration_sec)
+            tmp_vid.unlink(missing_ok=True)
+            return wav
+    except Exception as exc:
+        logger.info("Google Flow AI Foley extraction skipped: %s", exc)
+    return None
+
+
+def detect_scene_sfx_cues(
+    sfx_cue: str,
+    visual_prompt: str = "",
+    voiceover_text: str = "",
+    beat_phase: str = "",
+) -> List[str]:
+    """
+    Inspects a scene's `sfx_cue`, `visual_prompt`, `voiceover_text`, and `beat_phase` to return
+    the ordered list of realistic ambient & action SFX categories to layer (e.g. `open_ground_wind`,
+    `weapon_clash`, `thunder`, `fire`, `war_drums`, `temple`, `horror`, `footsteps`).
+    """
+    text = f"{sfx_cue or ''} {visual_prompt or ''} {voiceover_text or ''}".lower()
+    phase_low = (beat_phase or "").lower()
+    cues: List[str] = []
+
+    if any(k in text for k in (
+        "open ground", "open field", "battlefield", "kurukshetra", "howling wind", "wind howl",
+        "gale", "dust storm", "dust swirl", "plains", "desert", "cliff", "valley", "mountain",
+        "stormy sky", "crimson sky", "sunset sky", "dark clouds", "billowing", "open air",
+        "graveyard", "forest", "ruins", "war ground", "arena", "wind", "breeze", "rooftop",
+    )):
+        cues.append("open_ground_wind")
+
+    if any(k in text for k in (
+        "mace", "gada", "gadayuddha", "sword", "clash", "duel", "fight", "combat", "strike",
+        "smash", "armor", "shield", "weapon", "blade", "spear", "sparks", "collision", "warrior",
+        "battle", "war ", "yuddha", "प्रहार", "गदा", "युद्ध",
+    )):
+        cues.append("weapon_clash")
+
+    if any(k in text for k in (
+        "thunder", "lightning", "storm", "cloudburst", "earthquake", "shockwave", "explosion",
+        "blast", "artillery", "bomb", "crater", "impact", "crash", "roar",
+    )) or "climax" in phase_low:
+        cues.append("thunder")
+
+    if any(k in text for k in ("war drum", "battlefield", "kurukshetra", "army", "march", "troops", "siege", "charge", "war ", "duel", "yuddha")):
+        cues.append("war_drums")
+
+    if any(k in text for k in ("fire", "flame", "torch", "embers", "pyre", "burning", "lava", "blaze", "inferno", "agni", "smoke")):
+        cues.append("fire")
+
+    if any(k in text for k in ("horror", "haunted", "ghost", "demon", "creak", "mansion", "corridor", "shadow", "eerie", "curse", "supernatural", "scream", "nightmare", "crypt")):
+        cues.append("horror")
+
+    if any(k in text for k in ("shankh", "conch", "temple", "mandir", "aarti", "divine", "krishna", "shyam", "sacred", "bell", "gong", "dharma", "mantra")):
+        cues.append("temple")
+
+    if any(k in text for k in ("footstep", "walking", "running", "charging", "gravel", "dust", "earth", "ground", "step", "kneel")):
+        cues.append("footsteps")
+
+    return cues
 
 
 def _compute_wav_rms(wav_path: Path) -> float:
@@ -524,11 +887,18 @@ def synthesize_scene_foley_fallback(
     sfx_profile: str = "auto",
 ) -> Optional[Path]:
     """
-    Synthesizes realistic, script-synced Hollywood cinema Foley & transition impacts when native
-    Omni/Veo Foley is unavailable. Matches physical & documentary cues (helicopter rotor, teletype/radio,
-    artillery/war boom, ticking suspense clock, crowd street ambience, arrows, chakra, thunder, fire,
-    rain, temple resonance, optics/tech whoosh) + beat-synced cinema risers & sub-bass hits +
-    optional reference-channel editorial SFX profiles (`tech_ui`, `finance_editorial`, `science_lab`, `geo_documentary`).
+    Hybrid Real-Recorded CC0 + Physical Cinema Foley Engine:
+    1. Automatically matches the scene's visual environment & action (`detect_scene_sfx_cues`):
+       - Open-ground / battlefield / storm / ruins / exterior -> REAL field-recorded howling wind
+         (`howling_wind` + `wind_gusts` cached in `storage/sfx_cache/`) with smooth physical wind fallback!
+       - Combat / mace / sword / duel / battle -> REAL recorded `weapon_clash` + `war_drums` + heavy bronze impact!
+       - Thunder / lightning / shockwave / climax -> REAL recorded `thunderclap` / `thunderstorm`!
+       - Fire / embers / torches -> REAL recorded `forge_fire`!
+       - Horror / haunted / supernatural -> REAL recorded `horror_creak` + howling wind + dread heartbeat!
+       - Temple / sacred / divine -> REAL recorded `temple_gong` + subtle sacred ambience!
+       - Gravel footsteps / earth movement -> REAL recorded `gravel_footsteps`!
+    2. Layers specialized documentary / editorial SFX (`tech_ui`, `finance_editorial`, `science_lab`,
+       `geo_documentary`, helicopter, teletype, ticking clock, arrow whoosh, Sudarshan chakra vortex).
     """
     text = f"{sfx_cue or ''} {visual_prompt or ''} {voiceover_text or ''}".lower()
     phase_low = (beat_phase or "").lower()
@@ -537,9 +907,90 @@ def synthesize_scene_foley_fallback(
     buf = [0.0] * n_samples
     rng = random.Random(1009 + scene_index * 97)
     triggered = False
+    detected_cues = detect_scene_sfx_cues(sfx_cue, visual_prompt, voiceover_text, beat_phase)
 
     if sfx_profile and sfx_profile != "auto":
         if _add_reference_channel_sfx_layer(buf, dur, sfx_profile, rng=rng):
+            triggered = True
+
+    # 1. Open-Ground Howling Wind & Battlefield Atmosphere (REAL CC0 field recordings -> howling synth fallback)
+    if "open_ground_wind" in detected_cues:
+        got_real_wind = _mix_real_sfx_into_buf(
+            buf,
+            "howling_wind",
+            start_sec=0.0,
+            duration_sec=dur,
+            gain=0.46,
+            loop_bed=True,
+            gust_mod_hz=0.18,
+            seed=scene_index * 31 + 7,
+        )
+        got_gusts = _mix_real_sfx_into_buf(
+            buf,
+            "wind_gusts",
+            start_sec=0.0,
+            duration_sec=dur,
+            gain=0.30,
+            loop_bed=True,
+            gust_mod_hz=0.29,
+            seed=scene_index * 53 + 11,
+        )
+        if not (got_real_wind or got_gusts):
+            _add_open_ground_howling_wind(buf, dur, rng=rng)
+        triggered = True
+
+    # 2. Combat / Mace / Sword Weapon Clashes (REAL CC0 clash + heavy bronze impact body!)
+    if "weapon_clash" in detected_cues:
+        hit_times = [min(dur * 0.22, 1.8)]
+        if dur >= 6.0:
+            hit_times.append(min(dur * 0.56, dur - 1.8))
+        if dur >= 10.0:
+            hit_times.append(min(dur * 0.80, dur - 1.4))
+        for h_i, ht in enumerate(hit_times):
+            _mix_real_sfx_into_buf(buf, "weapon_clash", start_sec=ht, duration_sec=2.0, gain=0.68 if h_i == 0 else 0.58)
+            _add_heavy_mace_or_steel_clash(buf, ht + 0.02, rng=rng)
+        triggered = True
+
+    # 3. War Drums on Battlefield / Duel / Siege scenes
+    if "war_drums" in detected_cues:
+        if _mix_real_sfx_into_buf(buf, "war_drums", start_sec=0.0, duration_sec=dur, gain=0.34, loop_bed=True, seed=scene_index * 19):
+            triggered = True
+
+    # 4. Real Thunderclap / Storm Rumble
+    if "thunder" in detected_cues:
+        got_th = _mix_real_sfx_into_buf(buf, "thunderclap", start_sec=min(0.65, dur * 0.10), duration_sec=min(dur, 4.5), gain=0.64)
+        if dur >= 7.5:
+            _mix_real_sfx_into_buf(buf, "thunderstorm", start_sec=0.0, duration_sec=dur, gain=0.24, loop_bed=True, seed=scene_index * 13)
+        if not got_th:
+            _add_thunder_or_war_impact(buf, min(0.8, dur * 0.12), rng=rng)
+        triggered = True
+
+    # 5. Real Roaring Forge Fire & Embers
+    if "fire" in detected_cues:
+        got_fire = _mix_real_sfx_into_buf(buf, "forge_fire", start_sec=0.0, duration_sec=dur, gain=0.34, loop_bed=True, seed=scene_index * 23)
+        if not got_fire:
+            _add_fire_crackle_bed(buf, dur, rng=rng)
+        triggered = True
+
+    # 6. Horror & Supernatural Dread (REAL creaking door + howling wind + dread heartbeat)
+    if "horror" in detected_cues:
+        _mix_real_sfx_into_buf(buf, "horror_creak", start_sec=min(1.4, dur * 0.25), duration_sec=3.0, gain=0.58)
+        if "open_ground_wind" not in detected_cues:
+            if not _mix_real_sfx_into_buf(buf, "howling_wind", start_sec=0.0, duration_sec=dur, gain=0.36, loop_bed=True, gust_mod_hz=0.14, seed=scene_index * 41):
+                _add_open_ground_howling_wind(buf, dur, rng=rng)
+        _add_horror_dread_ambience(buf, dur, rng=rng)
+        triggered = True
+
+    # 7. Sacred Temple Gong & Resonance
+    if "temple" in detected_cues:
+        got_gong = _mix_real_sfx_into_buf(buf, "temple_gong", start_sec=0.35, duration_sec=min(dur, 6.0), gain=0.42)
+        if not got_gong:
+            _add_sacred_temple_resonance(buf, dur, rng=rng)
+        triggered = True
+
+    # 8. Gravel / Battlefield Earth Footsteps
+    if "footsteps" in detected_cues:
+        if _mix_real_sfx_into_buf(buf, "gravel_footsteps", start_sec=min(0.4, dur * 0.08), duration_sec=min(dur, 4.5), gain=0.32):
             triggered = True
 
     # Beat-synced Hollywood cinema impact on Hook, Climax, or Micro-Retention shifts
@@ -548,7 +999,7 @@ def synthesize_scene_foley_fallback(
         _add_cinema_riser_and_sub_drop(buf, hit_at, rng=rng)
         triggered = True
 
-    if any(k in text for k in ("helicopter", "huey", "chopper", "evacuat", "airlift", "rooftop")):
+    if any(k in text for k in ("helicopter", "huey", "chopper", "evacuat", "airlift")):
         _add_helicopter_rotor_thump(buf, dur, rng=rng)
         triggered = True
 
@@ -564,7 +1015,7 @@ def synthesize_scene_foley_fallback(
         _add_crowd_street_ambience(buf, dur, rng=rng)
         triggered = True
 
-    if any(k in text for k in ("arrow", "bowstring", "bow ", "baana", "teer", "barbarik", "archery", "spear", "sword", "blade")):
+    if any(k in text for k in ("arrow", "bowstring", "bow ", "baana", "teer", "barbarik", "archery")):
         flaming = any(k in text for k in ("flam", "fire", "glow", "burn", "spark", "agni"))
         _add_arrow_release_whoosh(buf, min(1.1, dur * 0.18), flaming=flaming, rng=rng)
         if dur >= 6.5 and any(k in text for k in ("three", "3 ", "arrows", "volley", "barrage", "pierc")):
@@ -576,19 +1027,7 @@ def synthesize_scene_foley_fallback(
         _add_revolving_chakra_vortex(buf, dur, rng=rng)
         triggered = True
 
-    if any(k in text for k in ("thunder", "lightning", "storm", "war drum", "battle", "explosion", "impact", "crash", "earthquake", "blast", "artillery", "bomb", "gunfire", "vietnam", "war ", "invasion", "siege", "fall of", "communist", "tank")):
-        _add_thunder_or_war_impact(buf, min(0.8, dur * 0.12), rng=rng)
-        triggered = True
-
-    if any(k in text for k in ("shankh", "conch", "temple", "mandir", "aarti", "divine", "krishna", "shyam", "sacred", "bell")):
-        _add_sacred_temple_resonance(buf, dur, rng=rng)
-        triggered = True
-
-    if any(k in text for k in ("fire", "flame", "torch", "embers", "sparks", "lava", "burning")):
-        _add_fire_crackle_bed(buf, dur, rng=rng)
-        triggered = True
-
-    if any(k in text for k in ("rain", "wet asphalt", "monsoon", "ocean", "river", "waterfall", "wind", "mist", "jungle")):
+    if "rain" in text or any(k in text for k in ("wet asphalt", "monsoon", "ocean", "river", "waterfall")):
         _add_rain_wind_ambience(buf, dur, rng=rng)
         triggered = True
 
@@ -604,11 +1043,11 @@ def synthesize_scene_foley_fallback(
         else:
             return None
 
-    # Normalize gently to peak ~0.58 (-4.7 dBFS) with smooth 60ms fade-in/out (zero clicks!)
+    # Soft-clip gently & normalize to rich cinema peak ~0.68 (-3.3 dBFS) with smooth 60ms edge fades (zero clicks!)
     peak = max((abs(x) for x in buf), default=0.0)
     if peak < 1e-4:
         return None
-    scale = (0.58 * 32767.0) / peak
+    scale = (0.68 * 32767.0) / peak
     fade_n = min(n_samples // 4, int(0.06 * SAMPLE_RATE))
 
     out_bytes = bytearray(n_samples * 2)

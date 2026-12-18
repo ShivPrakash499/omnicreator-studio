@@ -39,6 +39,8 @@ from backend.config import (
     get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
+    get_comic_style_profile,
+    is_comic_visual_preset,
     resolve_current_model,
     sanitize_policy_safe_visual_text,
     sanitize_slug,
@@ -144,6 +146,73 @@ def _build_baseline_series_bible(
                 ),
             ),
         ]
+    elif "horror" in low or "supernatural" in low or "ghost" in low or "mystery" in low:
+        world_rules = (
+            "Haunted moonlit supernatural thriller world: mist-shrouded crumbling manor corridors, desolate wind-swept "
+            "open fields, flickering antique brass lanterns, stark shadows, creeping fog, strictly PG-13 psychological "
+            "dread with zero cameras or studio gear."
+        )
+        cast_pool = [
+            SeriesCharacterLock(
+                name="Dev",
+                role="Lead Protagonist / Paranormal Investigator",
+                visual_description=(
+                    "32-year-old intense investigator with messy dark hair, tired piercing eyes, light beard stubble, "
+                    "weathered dark olive field coat over black turtleneck, holding a warm glowing vintage brass lantern"
+                ),
+            ),
+            SeriesCharacterLock(
+                name="Ananya",
+                role="Key Ally / Archivist & Folklore Historian",
+                visual_description=(
+                    "29-year-old sharp-witted historian with dark braided hair, round tortoise-shell glasses, "
+                    "deep burgundy wool shawl over cream blouse, clutching an ancient leather-bound folklore journal"
+                ),
+            ),
+            SeriesCharacterLock(
+                name="The Shadow Keeper",
+                role="Antagonist / Spectral Entity",
+                visual_description=(
+                    "Tall gaunt shrouded figure in tattered midnight-black ancient cloak with glowing pale amber eyes "
+                    "barely visible beneath a deep hood, surrounded by curling cold silver mist"
+                ),
+            ),
+        ]
+    elif "religious" in low or "devotional" in low or "myth" in low or "dharm" in low or "mahabharat" in low:
+        world_rules = (
+            "Sacred ancient Indian mythological epic world: twilight Kurukshetra battlegrounds, carved sandstone "
+            "temples glowing with brass oil diyas, golden chariots, authentic silk dhotis, ornate gold crowns, "
+            "strictly ancient era-authentic with zero modern items or cameras."
+        )
+        cast_pool = [
+            SeriesCharacterLock(
+                name="Bheem",
+                role="Lead Hero / Mighty Warrior",
+                visual_description=(
+                    "Titanic broad-shouldered ancient Indian warrior with thick dark flowing hair, fierce determined eyes, "
+                    "trimmed dark warrior beard, bold crimson forehead tilak, gleaming golden armlets, vibrant saffron silk "
+                    "dhoti with ornate golden waist belt, wielding a colossal engraved golden mace"
+                ),
+            ),
+            SeriesCharacterLock(
+                name="Duryodhana",
+                role="Main Rival / Proud Crown Prince",
+                visual_description=(
+                    "Imposing muscular royal warrior prince with arched fierce brows, thick curled dark mustache and trimmed "
+                    "royal beard, towering ornate golden crown, gleaming crimson-and-gold chest armor, billowing crimson cloak, "
+                    "gripping a heavy spiked golden mace"
+                ),
+            ),
+            SeriesCharacterLock(
+                name="Shri Krishna",
+                role="Divine Guide / Strategist",
+                visual_description=(
+                    "Serene radiant blue-hued divine figure with calm compassionate eyes, golden crown adorned with a "
+                    "vibrant peacock feather, luminous white U-shaped forehead tilak, shimmering golden yellow pitambara "
+                    "silk dhoti and royal garlands surrounded by subtle golden aura"
+                ),
+            ),
+        ]
     elif "medieval" in low or "dynasty" in low:
         world_rules = (
             "Medieval stone fortress & dynastic war world: torchlit war rooms with parchment maps, cold overcast skies, "
@@ -219,12 +288,22 @@ def _build_baseline_series_bible(
         ]
 
     selected_cast = cast_pool[: max(2, min(4, int(num_characters)))]
+    is_comic_series = is_comic_visual_preset(cinema_preset)
+    c_prof_series = get_comic_style_profile(cinema_preset, sub_niche) if is_comic_series else {}
     for ch in selected_cast:
-        ch.portrait_prompt = (
-            f"Photorealistic 8K cinematic character portrait of {ch.name} ({ch.role}), "
-            f"{ch.visual_description}, three-quarter angle against a plain warm dark-gray neutral studio backdrop, "
-            f"soft dramatic rim key light, natural skin pores, zero text, zero cameras, zero watermarks."
-        )
+        if is_comic_series:
+            ch.portrait_prompt = (
+                f"{c_prof_series.get('style_name', 'Graphic Novel & Comic Book Art')} character reference sheet portrait of "
+                f"{ch.name} ({ch.role}), {ch.visual_description}, {c_prof_series.get('art_direction', 'bold black ink linework')}, "
+                f"waist-up three-quarter angle against a {c_prof_series.get('portrait_bg', 'clean neutral parchment-slate backdrop')}, "
+                f"ZERO speech bubbles, ZERO text, ZERO cameras, ZERO watermarks."
+            )
+        else:
+            ch.portrait_prompt = (
+                f"Photorealistic 8K cinematic character portrait of {ch.name} ({ch.role}), "
+                f"{ch.visual_description}, three-quarter angle against a plain warm dark-gray neutral studio backdrop, "
+                f"soft dramatic rim key light, natural skin pores, zero text, zero cameras, zero watermarks."
+            )
 
     return SeriesBible(
         series_id=series_id,
@@ -354,12 +433,13 @@ def generate_locked_character_portrait(
     *,
     mode: str = "auto",
     flow_mcp_url: str = "",
+    cinema_preset: Optional[str] = None,
+    niche: str = "",
     config: Optional[OmniStudioConfig] = None,
 ) -> Tuple[Path, str]:
     """
-    Generates an immutable 1:1 studio reference portrait PNG for one character on the fly:
-    - `flow_0cr` (or `auto` when local `flow-mcp` is reachable): uses Flow Nano Banana 2.1 (0 credits!)
-    - `vertex`: uses Vertex AI (`gemini-3-pro-image` -> `gemini-nano-banana-2.1` -> `imagen-3.0-generate-002`)
+    Generates an immutable 1:1 reference portrait PNG for one recurring character (supporting BOTH
+    Photorealistic Cinema AND Universal Comic / Graphic Novel series!) saved permanently under `series_dir/cast/`.
     """
     cfg = config or OmniStudioConfig()
     cast_dir = Path(series_dir) / "cast"
@@ -367,13 +447,23 @@ def generate_locked_character_portrait(
     out_png = cast_dir / f"{sanitize_slug(character.name, max_len=32)}.png"
 
     desc = sanitize_policy_safe_visual_text(character.portrait_prompt or character.visual_description)
-    studio_prompt = (
-        f"Photorealistic 8K cinematic character reference portrait of {character.name} ({character.role}), "
-        f"{desc}. Three-quarter head-and-shoulders framing looking clearly toward viewer, sharp facial features, "
-        f"natural human skin texture, soft even studio key light against a plain dark-gray neutral studio backdrop "
-        f"(NO scenery, NO crowd, NO film camera, NO text, NO watermarks, single person only). "
-        f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
-    )
+    if is_comic_visual_preset(cinema_preset):
+        c_prof = get_comic_style_profile(cinema_preset, niche)
+        studio_prompt = (
+            f"{c_prof['style_name']} character design reference sheet portrait of {character.name} ({character.role}), "
+            f"{desc}. Three-quarter head-and-shoulders framing looking clearly forward, {c_prof['art_direction']}, "
+            f"palette: {c_prof['palette']}, clean unobstructed facial features, exact iconic hair/markings/costume "
+            f"against a {c_prof['portrait_bg']} (NO scenery, NO crowd, NO speech bubbles, NO text, NO watermarks, single character only). "
+            f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
+        )
+    else:
+        studio_prompt = (
+            f"Photorealistic 8K cinematic character reference portrait of {character.name} ({character.role}), "
+            f"{desc}. Three-quarter head-and-shoulders framing looking clearly toward viewer, sharp facial features, "
+            f"natural human skin texture, soft even studio key light against a plain dark-gray neutral studio backdrop "
+            f"(NO scenery, NO crowd, NO film camera, NO text, NO watermarks, single person only). "
+            f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
+        )
 
     use_flow = mode == "flow_0cr"
     if mode == "auto":
@@ -532,6 +622,11 @@ def build_series_episode_context(bible: SeriesBible, episode_number: int) -> Dic
     if lead_char and (lead_char.portrait_path or "").strip() and Path(lead_char.portrait_path).exists():
         lead_portrait = str(lead_char.portrait_path)
 
+    cast_portraits: Dict[str, str] = {}
+    for ch in bible.characters or []:
+        if (ch.portrait_path or "").strip() and Path(ch.portrait_path).exists():
+            cast_portraits[ch.name] = str(ch.portrait_path)
+
     return {
         "series_id": bible.series_id,
         "series_title": bible.title,
@@ -548,6 +643,7 @@ def build_series_episode_context(bible: SeriesBible, episode_number: int) -> Dic
         ),
         "lead_character_name": lead_char.name if lead_char else "",
         "lead_portrait_path": lead_portrait,
+        "cast_portraits": cast_portraits,
         "previous_episode_recap": prev_recap,
         "previous_cliffhanger": prev_cliff,
     }

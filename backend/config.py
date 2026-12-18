@@ -141,7 +141,9 @@ SUPPORTED_NICHES: List[str] = [
     "Business & Startups",
     "History & Geopolitics",
     "Stories & Mysteries",
+    "Horror & Supernatural",
     "Religious & Devotional",
+    "Comic & Graphic Novel",
     "Entertainment & Pop Culture",
     "Science & Space",
     "Health & Psychology",
@@ -277,6 +279,30 @@ NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {
         "badge_prefix": "TRUE MYSTERY",
         "preferred_graphics": "timeline_chart",
     },
+    "Horror & Supernatural": {
+        "visual_style": (
+            "Chilling gothic supernatural horror aesthetic, moonlit fog-shrouded ancient corridors and desolate open "
+            "grounds, stark chiaroscuro silhouettes, eerie cold cyan moonlight contrasting flickering warm lantern "
+            "glow, creeping mist, unsettling shadows, atmospheric psychological dread, strictly PG-13 suspense"
+        ),
+        "music_vibe": "Eerie atmospheric horror score with deep sub-bass dread drones, tense bowed strings, sparse haunting piano, and sudden chilling swells, strictly instrumental",
+        "accent_hex": "#DC2626",
+        "secondary_hex": "#38BDF8",
+        "badge_prefix": "DARK HORROR",
+        "preferred_graphics": "timeline_chart",
+    },
+    "Comic & Graphic Novel": {
+        "visual_style": (
+            "Bold hand-inked modern graphic novel and illustrated comic book cinema aesthetic, expressive crisp black "
+            "ink linework, rich cel-shaded painterly gouache colors, dynamic heroic low-angle panel staging, "
+            "dramatic ink shadows and vivid kinetic motion lines, strictly textless without speech bubbles"
+        ),
+        "music_vibe": "High-impact graphic novel cinema orchestral-hybrid score with bold drums, soaring heroic brass, and dynamic tension swells, strictly instrumental",
+        "accent_hex": "#F59E0B",
+        "secondary_hex": "#EF4444",
+        "badge_prefix": "MOTION COMIC",
+        "preferred_graphics": "timeline_chart",
+    },
     "Religious & Devotional": {
         "visual_style": (
             "Epic sacred Indian mythological theatrical film aesthetic, golden-hour ancient sandstone temple architecture, "
@@ -389,7 +415,9 @@ _TUTORIAL_NICHES = {
 _STORY_NARRATIVE_NICHES = {
     "history & geopolitics",
     "stories & mysteries",
+    "horror & supernatural",
     "religious & devotional",
+    "comic & graphic novel",
     "1920s crime saga (peaky blinders)",
     "prison escape thriller (prison break)",
     "medieval dynasty & empire",
@@ -473,21 +501,115 @@ CINEMA_STYLE_PRESETS: Dict[str, Dict[str, str]] = {
         "color_grade": "Desaturated concrete steel-teal, stark chalky highlights, brooding thriller contrast",
         "motion_feel": "Urgent tight tracking turns, tense overhead blueprint reveals, and high-pressure close perspectives",
     },
+    "🎨 Graphic Novel & Comic Art (Universal — Auto-Matched to Any Genre)": {
+        "camera_rig": "Hand-inked prestige graphic novel & illustrated comic book art style automatically tailored to the story's genre (mythic epic, dark horror, noir crime, sci-fi cyberpunk, or historical), bold crisp black ink linework, rich cel-shaded painterly coloring, dynamic comic-panel staging, zero speech bubbles",
+        "lighting_signature": "Dramatic graphic-novel chiaroscuro ink shadows, vivid motivated rim lighting, atmospheric mist/embers, subtle kinetic ink speed-lines",
+        "color_grade": "Rich genre-authentic comic book palette with crisp deep ink shadows, bold highlights, and tactile illustrated texture",
+        "motion_feel": "Punchy motion-comic panel zooms, layered parallax glides, and dramatic impact reveals",
+    },
     "🎨 Indian Mythic Comic & Graphic Novel (DharmaGatha · Amar Chitra Katha)": {
         "camera_rig": "Hand-inked Indian mythological graphic novel and classic comic book art aesthetic (Amar Chitra Katha meets Graphic India & Ramayana animated epic), bold crisp black ink linework, expressive painterly cel-shading, dynamic heroic panel composition, zero speech bubbles",
         "lighting_signature": "Radiant golden divine aura haloes, bold chiaroscuro ink shadows, glowing cel-shaded brass temple lamps, dramatic saffron-and-indigo mythic rim light, subtle kinetic impact lines",
         "color_grade": "Vivid royal saffron gold, deep twilight temple indigo, vermilion crimson, peacock teal, and rich warm parchment highlights with crisp comic ink outlines",
         "motion_feel": "Punchy motion-comic panel glides, dramatic heroic zoom-ins, layered parallax pushes, and mythic reveal beats",
     },
+    "🕯️ Dark Horror & Noir Comic (Junji Ito / Hellboy Graphic Novel)": {
+        "camera_rig": "Dark gothic horror and noir graphic novel illustration (Hellboy meets Vertigo & Junji Ito dense ink crosshatching), heavy obsidian ink shadows, stark eerie high-contrast framing, unsettling supernatural silhouettes, zero speech bubbles",
+        "lighting_signature": "Cold pale moonlight piercing swirling fog, flickering amber lantern glow in pitch-black ink shadow, eerie blood-crimson & sickly-teal rim highlights",
+        "color_grade": "Deep abyssal ink blacks, pale ghostly moonlight slate, blood crimson accents, desaturated haunted parchment texture",
+        "motion_feel": "Creeping slow zoom-ins, tense ominous panel pushes, and chilling reveal beats",
+    },
 }
 
 DEFAULT_CINEMA_PRESET: str = "🎬 Hollywood IMAX Documentary (Default)"
+UNIVERSAL_COMIC_PRESET: str = "🎨 Graphic Novel & Comic Art (Universal — Auto-Matched to Any Genre)"
 DHARMAGATHA_COMIC_PRESET: str = "🎨 Indian Mythic Comic & Graphic Novel (DharmaGatha · Amar Chitra Katha)"
+HORROR_COMIC_PRESET: str = "🕯️ Dark Horror & Noir Comic (Junji Ito / Hellboy Graphic Novel)"
 
 
 def is_comic_visual_preset(cinema_preset: Optional[str]) -> bool:
     low = (cinema_preset or "").strip().lower()
-    return any(tok in low for tok in ("comic", "graphic novel", "amar chitra", "dharmagatha", "anime", "illustrated"))
+    return any(tok in low for tok in ("comic", "graphic novel", "amar chitra", "dharmagatha", "anime", "illustrated", "hellboy", "junji"))
+
+
+def get_comic_style_profile(cinema_preset: Optional[str], niche: str = "") -> Dict[str, str]:
+    """
+    Returns genre-authentic Graphic Novel / Comic art direction, color palette, portrait styling,
+    and Motion-Comic border hex color so ANY genre (Horror, Religious/Mythic, Crime, Sci-Fi,
+    History, Action) renders in an iconic, cohesive comic style.
+    """
+    p_low = (cinema_preset or "").strip().lower()
+    n_low = (niche or "").strip().lower()
+
+    if any(k in p_low for k in ("horror", "hellboy", "junji", "noir")) or any(
+        k in n_low for k in ("horror", "supernatural", "mysteries", "mystery")
+    ):
+        return {
+            "style_name": "Dark Gothic Horror & Suspense Graphic Novel (Hellboy / Vertigo / Junji Ito ink style)",
+            "art_direction": (
+                "Hand-inked dark gothic horror graphic novel illustration with heavy obsidian ink shadows, "
+                "dense atmospheric crosshatching, eerie moonlit fog, unsettling silhouettes, and dramatic high-contrast coloring"
+            ),
+            "palette": "deep abyssal ink black, cold moonlight slate-teal, flickering lantern amber, and stark crimson highlights",
+            "border_hex": "0xDC2626",
+            "portrait_bg": "plain dark charcoal-slate ink backdrop",
+        }
+    if any(k in p_low for k in ("dharmagatha", "amar chitra", "indian mythic")) or any(
+        k in n_low for k in ("religious", "devotional", "myth")
+    ):
+        return {
+            "style_name": "Indian Mythological Graphic Novel (Amar Chitra Katha meets Graphic India)",
+            "art_direction": (
+                "Hand-inked Indian mythological comic book & graphic novel illustration with bold crisp black ink linework, "
+                "vibrant cel-shaded painterly gouache colors, radiant divine golden haloes, and heroic mythic proportions"
+            ),
+            "palette": "vivid royal saffron gold, deep twilight temple indigo, vermilion crimson, peacock teal, and warm parchment glow",
+            "border_hex": "0xF59E0B",
+            "portrait_bg": "plain warm neutral parchment-slate backdrop",
+        }
+    if any(k in n_low for k in ("crime", "peaky", "prison", "heist", "underworld")):
+        return {
+            "style_name": "Gritty Neo-Noir Graphic Novel (Sin City / European Crime Comic)",
+            "art_direction": (
+                "Gritty noir graphic novel illustration with razor-sharp high-contrast black ink shadows, "
+                "rain-slicked crosshatched textures, moody cigarette-smoke atmosphere, and selective amber/crimson accents"
+            ),
+            "palette": "crushed soot-black ink, rainy steel blue-grey, tungsten gaslight amber, and selective crimson highlights",
+            "border_hex": "0xD97706",
+            "portrait_bg": "plain dark weathered slate backdrop",
+        }
+    if any(k in n_low for k in ("ai", "tech", "science", "space", "gadget")):
+        return {
+            "style_name": "Sci-Fi Graphic Novel & Cyberpunk Comic (Moebius / Akira illustrated style)",
+            "art_direction": (
+                "Ultra-crisp futuristic graphic novel illustration (Moebius meets Akira detailed ink linework), "
+                "luminous cel-shaded reflections, intricate sci-fi machinery, and bold glowing rim lighting"
+            ),
+            "palette": "deep obsidian space navy, electric cyan, molten amber, and vibrant neon magenta highlights",
+            "border_hex": "0x38BDF8",
+            "portrait_bg": "plain sleek obsidian-navy backdrop",
+        }
+    if any(k in n_low for k in ("history", "geopolitics", "medieval", "dynasty")):
+        return {
+            "style_name": "Epic Historical Graphic Novel (Bandes Dessinées / Painterly Ink Comic)",
+            "art_direction": (
+                "Sweeping historical graphic novel illustration with expressive hand-drawn black ink contours, "
+                "rich painterly watercolor-gouache textures, period-authentic armor and architecture, and monumental framing"
+            ),
+            "palette": "warm weathered bronze, burnt sienna, deep slate twilight, torchlight amber, and rich parchment gold",
+            "border_hex": "0xEA580C",
+            "portrait_bg": "plain warm parchment-umber backdrop",
+        }
+    return {
+        "style_name": "Modern Prestige Motion-Comic & Graphic Novel (Bold Ink & Vibrant Cel-Shading)",
+        "art_direction": (
+            "Bold hand-inked modern graphic novel & prestige comic book illustration with crisp black ink outlines, "
+            "expressive cel-shaded painterly lighting, dynamic cinematic panel composition, and vivid color depth"
+        ),
+        "palette": "vibrant cinematic saffron amber, deep cobalt shadow, crisp highlights, and bold comic ink contrast",
+        "border_hex": "0xF59E0B",
+        "portrait_bg": "plain clean neutral dark-slate backdrop",
+    }
 
 
 def is_dharmagatha_channel(channel_title: str = "", niche: str = "") -> bool:
@@ -521,6 +643,11 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "Gripping investigative thriller documentary score at 96 BPM, crisp subtle clockwork ticking percussion, "
         "deep atmospheric sub-bass pulse, tense muted cello and dark piano motifs building continuous curiosity, "
         "strictly instrumental, no vocals"
+    ),
+    "👻 Dark Horror & Supernatural Dread (Deep Drone, Eerie Strings & Heartbeat)": (
+        "Chilling dark horror cinema soundtrack at 72 BPM, deep brooding sub-bass dread drone, unsettling bowed "
+        "high violin harmonics, slow tense heartbeat percussion, sparse haunting minor piano notes, "
+        "eerie supernatural suspense atmosphere, strictly instrumental, no vocals"
     ),
     "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)": (
         "Ultra-clean modern software architecture explainer score at 112 BPM, subtle glassy synth arpeggio, "
@@ -844,10 +971,12 @@ def build_cinematic_video_prompt(
         tok in low for tok in ("chiaroscuro", "volumetric", "color grade", "film aesthetic", "dynamic range", "rim light", "sunbeams", "ink linework", "graphic novel", "cel-shad")
     )
     if is_comic_look:
+        c_prof = get_comic_style_profile(cinema_preset, niche)
         parts.append(
-            f"Art Style & Comic Look: {preset['camera_rig']}; {preset['lighting_signature']}; {preset['color_grade']}. "
-            "Strictly hand-inked 2D/2.5D Indian mythological graphic novel illustration — bold black ink outlines, "
-            "expressive cel-shaded gouache brushwork, heroic mythic proportions, ZERO speech bubbles, ZERO comic caption boxes, ZERO sound-effect text."
+            f"Art Style & Comic Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
+            f"Color palette: {c_prof['palette']}. "
+            "Strictly hand-inked 2D/2.5D graphic novel illustration — bold black ink outlines, "
+            "expressive cel-shaded painterly brushwork, ZERO speech bubbles, ZERO comic caption boxes, ZERO sound-effect text."
         )
     elif not has_lighting_grade:
         parts.append(
@@ -896,6 +1025,7 @@ def parse_characters_from_bible(
     character_bible: str,
     character_anchor_prompt: str = "",
     cinema_preset: Optional[str] = None,
+    niche: str = "",
 ) -> List[Dict[str, Any]]:
     """
     Parses one or more recurring characters from `character_bible` (e.g.,
@@ -943,14 +1073,15 @@ def parse_characters_from_bible(
     for idx, (c_name, c_desc) in enumerate(raw_entries):
         tag_slug = re.sub(r"[^A-Za-z0-9]+", "", c_name) or f"Character{idx + 1}"
         tag = f"@{tag_slug}"
-        # Build matching tokens (full name + distinctive proper-noun words)
+        # Build matching tokens (full name + distinctive proper-noun words, supporting 3-letter names like Dev/Ram/Leo)
         tokens: List[str] = []
+        short_stop = {"the", "and", "for", "man", "boy", "old", "new", "sir", "one", "two", "her", "his", "she", "him"}
         full_norm = re.sub(r"\s+", " ", re.sub(r"\([^)]*\)", "", c_name)).strip().lower()
-        if full_norm and len(full_norm) >= 4:
+        if full_norm and len(full_norm) >= 3 and full_norm not in short_stop:
             tokens.append(full_norm)
-        for w in re.findall(r"[A-Za-z]{4,}", c_name):
+        for w in re.findall(r"[A-Za-z]{3,}", c_name):
             wl = w.lower()
-            if wl not in stop_w and wl not in tokens:
+            if wl not in stop_w and wl not in short_stop and wl not in tokens:
                 tokens.append(wl)
                 if wl.endswith("ik") and len(wl) >= 7:
                     tokens.append(wl[:-2])
@@ -962,11 +1093,12 @@ def parse_characters_from_bible(
             portrait_body = _scrub_camera_gear_and_anachronisms(f"{c_name}, {c_desc}").rstrip(".")
 
         if is_comic_visual_preset(cinema_preset):
+            c_prof = get_comic_style_profile(cinema_preset, niche)
             portrait_prompt = (
-                "Hand-inked Indian mythological graphic novel character design portrait (Amar Chitra Katha meets Graphic India style), "
-                "waist-up three-quarter angle looking clearly forward, bold crisp black ink linework, vibrant cel-shaded gouache colors, "
-                "clear unobstructed facial features, authentic tilak and traditional ornaments against a clean plain warm parchment-slate "
-                f"backdrop (no scenery, no crowd, single character only): {portrait_body}. "
+                f"{c_prof['style_name']} character design reference portrait, "
+                f"waist-up three-quarter angle looking clearly forward, {c_prof['art_direction']}, "
+                f"clear unobstructed facial features, exact signature hair, markings, and wardrobe against a {c_prof['portrait_bg']} "
+                f"(no scenery, no crowd, single character only): {portrait_body}. "
                 "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
             )
         else:
@@ -1055,7 +1187,7 @@ def format_flow_agent_memory_block(
     """
     prof = get_niche_profile(niche)
     preset = get_cinema_preset(cinema_preset)
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset, niche=niche)
     foley_palette = (custom_audio_lock or "").strip() or _default_soundscape_lock_for_niche(niche)
     if audio_lock_mode == "foley_and_bgm":
         bgm_desc = (bgm_style_reference or "").strip() or "subtle continuous cinematic underscore matching the story mood"
@@ -1072,10 +1204,11 @@ def format_flow_agent_memory_block(
         )
 
     is_comic_mem = is_comic_visual_preset(cinema_preset)
+    c_prof_mem = get_comic_style_profile(cinema_preset, niche) if is_comic_mem else {}
     lines: List[str] = [
         f"PROJECT: {topic} ({niche})",
         (
-            f"VISUAL STYLE: 16:9 widescreen Indian mythological graphic novel & motion-comic animation, {preset['camera_rig']}. {preset['color_grade']}. ZERO speech bubbles, ZERO text boxes."
+            f"VISUAL STYLE: 16:9 widescreen {c_prof_mem.get('style_name', 'graphic novel')} motion-comic animation, {c_prof_mem.get('art_direction', preset['camera_rig'])}. Palette: {c_prof_mem.get('palette', preset['color_grade'])}. ZERO speech bubbles, ZERO text boxes."
             if is_comic_mem
             else f"VISUAL STYLE: 16:9 widescreen theatrical cinema, {preset['camera_rig']}. {prof['visual_style']}."
         ),
@@ -1113,7 +1246,7 @@ def format_flow_phase3_short_video_prompt(
     perfect for YouTube Shorts' 10–20s curiosity hook window!) using locked `@Characters`.
     """
     prof = get_niche_profile(niche)
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset, niche=niche)
 
     def _get_field(sc: Any, key: str, default: Any = "") -> Any:
         return getattr(sc, key, default) if hasattr(sc, key) else sc.get(key, default)
@@ -1219,7 +1352,7 @@ def format_flow_phase4_thumbnails_prompt(
     YouTube Shorts thumbnail in PG-13 policy-safe, ultra-high-CTR theatrical quality.
     """
     prof = get_niche_profile(niche)
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset, niche=niche)
     safe_concept = sanitize_policy_safe_visual_text(
         _scrub_camera_gear_and_anachronisms(thumbnail_graphic_concept or f"Dramatic epic cinematic key art representing {topic}")
     )
@@ -1269,12 +1402,13 @@ def format_flow_agent_kickoff_prompt(
     character_anchor_prompt: str = "",
     batch_size: int = 6,
     cinema_preset: Optional[str] = None,
+    niche: str = "",
 ) -> str:
     """
     Returns a short, crystal-clear kickoff prompt to paste into Google Flow's
     Agent bar (`Describe your goal`) right after uploading the Holistic Master File.
     """
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset, niche=niche)
     first_end = min(total_scenes, batch_size)
     if chars:
         tag_list = ", ".join(ch["tag"] for ch in chars)
@@ -1445,7 +1579,7 @@ def build_flow_agent_copy_blocks(
     - `phase4_thumbnails_prompt`: Prompt instructing Flow Agent to generate BOTH 16:9 & 9:16 thumbnails with Nano Banana Pro
     - `kickoff`: Short kickoff prompt when uploading the full Master `.txt` file via `+`
     """
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset, niche=niche)
     memory_txt = format_flow_agent_memory_block(
         topic=topic,
         niche=niche,
@@ -1550,6 +1684,7 @@ def build_flow_agent_copy_blocks(
         thumbnail_badge_label=thumbnail_badge_label,
         thumbnail_graphic_concept=thumbnail_graphic_concept,
         language_tone=language_tone,
+        cinema_preset=cinema_preset,
     )
     kickoff_txt = format_flow_agent_kickoff_prompt(
         topic=topic,
@@ -1557,6 +1692,8 @@ def build_flow_agent_copy_blocks(
         character_bible=character_bible,
         character_anchor_prompt=character_anchor_prompt,
         batch_size=batch_size,
+        cinema_preset=cinema_preset,
+        niche=niche,
     )
     return {
         "characters": chars,
@@ -1592,7 +1729,7 @@ def format_flow_prompts_export_txt(
     - Phase 3: Sewing prompt to assemble all clips in Flow's `Scenes` builder into ONE 16:9 master MP4
     - Phase 4: Thumbnail prompts for BOTH 16:9 Long Video & 9:16 Shorts covers (`Nano Banana Pro`)
     """
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset, niche=niche)
     memory_block = format_flow_agent_memory_block(
         topic=topic,
         niche=niche,
