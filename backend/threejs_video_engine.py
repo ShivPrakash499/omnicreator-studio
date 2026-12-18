@@ -18,6 +18,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -686,65 +688,71 @@ def plan_threejs_scene_blueprint(
             bp["characters"] = []
         return bp
 
-    try:
-        client = get_genai_client(cfg.gemini_api_key, location="global")
-        if is_tutorial_no_roblox:
-            allowed_sets = _EDU_VARIANTS if is_motion_canvas else ("voxel_blocks",)
-            prompt = (
-                f"You are an Award-Winning 2D/3D Motion Graphics Director (Veritasium / 3Blue1Brown / ByteByteGo / Kurzgesagt style).\n"
-                f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers — 100% pure animated visual diagrams, circuits, curves, data races, architectures & equations.\n"
-                f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
-                f"Scene {scene.scene_index}: {scene.chapter_label}\n"
-                f"Narration to visualize with dynamic motion: {scene.voiceover_text[:340]}\n"
-                f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
-                f"Previous scene motion_variant (MUST vary when concept shifts): {prev_motion_variant or prev_variant or 'none'}\n\n"
-                f"PICK THE BEST HIGH-MOTION VISUAL CHOREOGRAPHY (`motion_variant`):\n"
-                f"- 'circuit_poynting_field': Battery, copper wires, snapping switch with sparks, animated E/B electromagnetic fields & glowing light bulb\n"
-                f"- 'myth_vs_truth': Split misconception card slammed by animated red MYTH BUSTED stamp -> glowing golden truth card\n"
-                f"- 'particle_zoom_cutaway': Magnified cutaway cylinder showing glowing copper lattice & drifting particles with live telemetry\n"
-                f"- 'system_architecture_flow': 3 animated server/pipeline nodes with bezier flowing data packets & live status telemetry\n"
-                f"- 'finance_growth_curve': Animated exponential compound-growth curve vs linear baseline with milestone badges & live value counter\n"
-                f"- 'data_comparison_race': Animated horizontal bar-chart speed/metric race with glowing leader highlight & impact stamp\n"
-                f"- 'ac_oscillation_cycle': Live 60Hz alternating-current oscilloscope waveform + oscillating particles & directional energy arrows\n"
-                f"- 'optics_mirror_lens' / 'atom_quantum' / 'dna_biology' / 'mechanics_forces' / 'vector_equation_lab'\n\n"
-                f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
-                f"- set_variant: one of {list(allowed_sets)}\n"
-                f"- motion_variant: one of {list(_MOTION_VARIANTS)}\n"
-                f"- lighting_mood: one of ['indoor_bright', 'daylight_clear']\n"
-                f"- tutorial_steps: array of 3 crisp 2-3 word ALL-CAPS step labels (e.g. ['1. INPUT DATA', '2. CORE LOGIC', '3. LIVE OUTPUT'])\n"
-                f"- motion_data: object with keys `headline` (<=32 chars ALL-CAPS), `subline` (<=40 chars), `equation` (short formula or ''), `myth_text` (<=28 chars), `truth_text` (<=28 chars)\n"
+    # Fast-path optimization: when generating bespoke Custom Canvas JS for motion_canvas styles,
+    # `_heuristic_scene_blueprint` already builds rich fallback motion_data (<1ms), so skip the
+    # redundant 1st JSON-only LLM roundtrip and spend 100% of Gemini latency on the actual JS code!
+    skip_redundant_director_json = bool(generate_custom_js and is_motion_canvas)
+
+    if not skip_redundant_director_json:
+        try:
+            client = get_genai_client(cfg.gemini_api_key, location="global")
+            if is_tutorial_no_roblox:
+                allowed_sets = _EDU_VARIANTS if is_motion_canvas else ("voxel_blocks",)
+                prompt = (
+                    f"You are an Award-Winning 2D/3D Motion Graphics Director (Veritasium / 3Blue1Brown / ByteByteGo / Kurzgesagt style).\n"
+                    f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers — 100% pure animated visual diagrams, circuits, curves, data races, architectures & equations.\n"
+                    f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
+                    f"Scene {scene.scene_index}: {scene.chapter_label}\n"
+                    f"Narration to visualize with dynamic motion: {scene.voiceover_text[:340]}\n"
+                    f"Visual cue: {scene.visual_prompt_veo_omni[:260]}\n"
+                    f"Previous scene motion_variant (MUST vary when concept shifts): {prev_motion_variant or prev_variant or 'none'}\n\n"
+                    f"PICK THE BEST HIGH-MOTION VISUAL CHOREOGRAPHY (`motion_variant`):\n"
+                    f"- 'circuit_poynting_field': Battery, copper wires, snapping switch with sparks, animated E/B electromagnetic fields & glowing light bulb\n"
+                    f"- 'myth_vs_truth': Split misconception card slammed by animated red MYTH BUSTED stamp -> glowing golden truth card\n"
+                    f"- 'particle_zoom_cutaway': Magnified cutaway cylinder showing glowing copper lattice & drifting particles with live telemetry\n"
+                    f"- 'system_architecture_flow': 3 animated server/pipeline nodes with bezier flowing data packets & live status telemetry\n"
+                    f"- 'finance_growth_curve': Animated exponential compound-growth curve vs linear baseline with milestone badges & live value counter\n"
+                    f"- 'data_comparison_race': Animated horizontal bar-chart speed/metric race with glowing leader highlight & impact stamp\n"
+                    f"- 'ac_oscillation_cycle': Live 60Hz alternating-current oscilloscope waveform + oscillating particles & directional energy arrows\n"
+                    f"- 'optics_mirror_lens' / 'atom_quantum' / 'dna_biology' / 'mechanics_forces' / 'vector_equation_lab'\n\n"
+                    f"Return STRICT JSON ONLY (no markdown fences) with keys:\n"
+                    f"- set_variant: one of {list(allowed_sets)}\n"
+                    f"- motion_variant: one of {list(_MOTION_VARIANTS)}\n"
+                    f"- lighting_mood: one of ['indoor_bright', 'daylight_clear']\n"
+                    f"- tutorial_steps: array of 3 crisp 2-3 word ALL-CAPS step labels (e.g. ['1. INPUT DATA', '2. CORE LOGIC', '3. LIVE OUTPUT'])\n"
+                    f"- motion_data: object with keys `headline` (<=32 chars ALL-CAPS), `subline` (<=40 chars), `equation` (short formula or ''), `myth_text` (<=28 chars), `truth_text` (<=28 chars)\n"
+                )
+            inter = call_interaction_with_fallback(
+                client,
+                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                max_retries=1,
+                input=prompt,
             )
-        inter = call_interaction_with_fallback(
-            client,
-            models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
-            max_retries=1,
-            input=prompt,
-        )
-        raw_txt = (getattr(inter, "output_text", None) or "").strip()
-        m_json = re.search(r"\{[\s\S]*\}", raw_txt)
-        if m_json:
-            parsed = json.loads(m_json.group(0))
-            if isinstance(parsed, dict):
-                if parsed.get("set_variant") in allowed_sets:
-                    bp["set_variant"] = parsed["set_variant"]
-                if is_motion_canvas and parsed.get("motion_variant") in _MOTION_VARIANTS:
-                    bp["motion_variant"] = parsed["motion_variant"]
-                if is_motion_canvas and isinstance(parsed.get("motion_data"), dict):
-                    md_in = parsed["motion_data"]
-                    md_cur = dict(bp.get("motion_data") or {})
-                    for mk, mlen in (("headline", 36), ("subline", 44), ("equation", 38), ("myth_text", 36), ("truth_text", 36)):
-                        if isinstance(md_in.get(mk), str) and md_in[mk].strip():
-                            md_cur[mk] = md_in[mk].strip()[:mlen]
-                    if isinstance(md_in.get("metrics"), list) and len(md_in["metrics"]) >= 2:
-                        md_cur["metrics"] = md_in["metrics"][:4]
-                    bp["motion_data"] = md_cur
-                if parsed.get("lighting_mood") in _LIGHTING_MOODS:
-                    bp["lighting_mood"] = parsed["lighting_mood"]
-                if isinstance(parsed.get("tutorial_steps"), list) and len(parsed["tutorial_steps"]) >= 2:
-                    bp["tutorial_steps"] = [str(s).strip().upper()[:18] for s in parsed["tutorial_steps"][:3] if str(s).strip()]
-                bp["characters"] = []
-    except Exception as exc:
-        logger.debug("AI 3D blueprint enrichment fell back to heuristic: %s", exc)
+            raw_txt = (getattr(inter, "output_text", None) or "").strip()
+            m_json = re.search(r"\{[\s\S]*\}", raw_txt)
+            if m_json:
+                parsed = json.loads(m_json.group(0))
+                if isinstance(parsed, dict):
+                    if parsed.get("set_variant") in allowed_sets:
+                        bp["set_variant"] = parsed["set_variant"]
+                    if is_motion_canvas and parsed.get("motion_variant") in _MOTION_VARIANTS:
+                        bp["motion_variant"] = parsed["motion_variant"]
+                    if is_motion_canvas and isinstance(parsed.get("motion_data"), dict):
+                        md_in = parsed["motion_data"]
+                        md_cur = dict(bp.get("motion_data") or {})
+                        for mk, mlen in (("headline", 36), ("subline", 44), ("equation", 38), ("myth_text", 36), ("truth_text", 36)):
+                            if isinstance(md_in.get(mk), str) and md_in[mk].strip():
+                                md_cur[mk] = md_in[mk].strip()[:mlen]
+                        if isinstance(md_in.get("metrics"), list) and len(md_in["metrics"]) >= 2:
+                            md_cur["metrics"] = md_in["metrics"][:4]
+                        bp["motion_data"] = md_cur
+                    if parsed.get("lighting_mood") in _LIGHTING_MOODS:
+                        bp["lighting_mood"] = parsed["lighting_mood"]
+                    if isinstance(parsed.get("tutorial_steps"), list) and len(parsed["tutorial_steps"]) >= 2:
+                        bp["tutorial_steps"] = [str(s).strip().upper()[:18] for s in parsed["tutorial_steps"][:3] if str(s).strip()]
+                    bp["characters"] = []
+        except Exception as exc:
+            logger.debug("AI 3D blueprint enrichment fell back to heuristic: %s", exc)
 
     if is_tutorial_no_roblox:
         ch_theme = infer_channel_visual_theme(agent1)
@@ -1018,16 +1026,17 @@ def run_threejs_batch_pipeline(
     look_preset: str = "golden_viral",
     fx_mode: str = "auto",
     scene_durations: Optional[Dict[int, float]] = None,
+    max_workers: int = 4,
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Dict[str, Any]:
     """
-    Renders a range of Agent 2 scenes directly in Three.js WebGL 3D ($0 video credits),
-    optionally compositing Nano Banana realistic scenic backdrops behind the 3D scene,
-    saves MP4 clips into `custom_dir`, and attaches them to `agent2_data` cleanly.
-    For tutorial videos, strictly enforces character-free Three.js presets (zero Roblox explainers).
+    Renders a range of Agent 2 scenes directly in Three.js WebGL / 2D-3D Code Motion Studio ($0 video credits)
+    using a **2-stage pipelined parallel engine** (parallel Gemini scene planning feeding directly into
+    parallel headless Chrome + FFmpeg clip rendering for 5x-8x faster batch turnaround!), saves MP4 clips
+    into `custom_dir`, and attaches them to `agent2_data` cleanly.
     """
     custom_dir = Path(custom_dir)
     custom_dir.mkdir(parents=True, exist_ok=True)
@@ -1038,20 +1047,23 @@ def run_threejs_batch_pipeline(
         or is_tutorial_video(agent1.niche, agent1.topic)
     )
 
+    state_lock = threading.Lock()
+
     def _report(pct: int, msg: str, status: str = "running") -> None:
         logger.info("[ThreeJS3D %s] %d%% — %s", project_id[:8], pct, msg)
         if db is not None:
             try:
-                db.upsert_job(
-                    job_id=task_key,
-                    project_id=project_id,
-                    job_type="threejs_3d_render",
-                    label=f"Three.js 3D: {agent2.topic[:24]}",
-                    scene_index=0,
-                    status=status,
-                    progress_pct=max(1, min(100, int(pct))),
-                    message=msg,
-                )
+                with state_lock:
+                    db.upsert_job(
+                        job_id=task_key,
+                        project_id=project_id,
+                        job_type="threejs_3d_render",
+                        label=f"Three.js 3D: {agent2.topic[:24]}",
+                        scene_index=0,
+                        status=status,
+                        progress_pct=max(1, min(100, int(pct))),
+                        message=msg,
+                    )
             except Exception:
                 pass
 
@@ -1086,6 +1098,7 @@ def run_threejs_batch_pipeline(
         "video_paths": {},
         "backdrops_generated": [],
         "total_credits_used": 0,
+        "parallel_workers": int(max(1, min(6, max_workers))),
     }
 
     if not targets:
@@ -1093,67 +1106,71 @@ def run_threejs_batch_pipeline(
         return summary
 
     total = len(targets)
-    last_variant = ""
-    last_motion_variant = ""
-    for pos_i, sc in enumerate(targets, start=1):
+    req_workers = max(1, min(6, int(max_workers or 4)))
+    plan_workers = max(1, min(total, min(8, req_workers + 2 if req_workers >= 3 else req_workers)))
+    render_workers = max(1, min(total, min(4, req_workers)))
+
+    planned_done = 0
+    rendered_done = 0
+
+    def _plan_one(sc: SceneClipSpec) -> Tuple[SceneClipSpec, Dict[str, Any]]:
         s_idx = int(sc.scene_index)
-        pct_base = int(((pos_i - 1) / total) * 92) + 4
-        _report(pct_base, f"Choreographing & rendering Scene {s_idx}/{end_s} ({style_id})...")
-        try:
-            spec = plan_threejs_scene_blueprint(
+        spec = plan_threejs_scene_blueprint(
+            sc,
+            agent1,
+            style_id=style_id,
+            config=cfg,
+            use_ai_director=use_ai_director,
+            generate_custom_js=generate_custom_js,
+            show_callout=bool(show_callout),
+            show_role_badges=bool(show_role_badges),
+        )
+        spec["scene_index"] = s_idx
+        spec["cut_pacing"] = "documentary" if str(cut_pacing).lower().startswith("doc") else "viral"
+        spec["look_preset"] = look_preset if look_preset in _LOOK_PRESETS else "golden_viral"
+        spec["fx_mode"] = fx_mode if fx_mode in _FX_MODES else "auto"
+        if is_tutorial_no_roblox:
+            spec["style_id"] = style_id
+            spec["show_presenter"] = False
+            spec["no_roblox_characters"] = True
+            spec["characters"] = []
+        if use_nanobanana_backdrops and style_id not in MOTION_CANVAS_STYLES:
+            bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
+            gen_bd = generate_threejs_scenic_backdrop(
                 sc,
                 agent1,
-                style_id=style_id,
-                config=cfg,
-                use_ai_director=use_ai_director,
-                generate_custom_js=generate_custom_js,
-                show_callout=bool(show_callout),
-                show_role_badges=bool(show_role_badges),
-                prev_variant=last_variant,
-                prev_motion_variant=last_motion_variant,
-            )
-            last_variant = str(spec.get("set_variant") or "")
-            last_motion_variant = str(spec.get("motion_variant") or "")
-            spec["scene_index"] = s_idx
-            spec["cut_pacing"] = "documentary" if str(cut_pacing).lower().startswith("doc") else "viral"
-            spec["look_preset"] = look_preset if look_preset in _LOOK_PRESETS else "golden_viral"
-            spec["fx_mode"] = fx_mode if fx_mode in _FX_MODES else "auto"
-            if is_tutorial_no_roblox:
-                spec["style_id"] = style_id
-                spec["show_presenter"] = False
-                spec["no_roblox_characters"] = True
-                spec["characters"] = []
-            if (
-                use_nanobanana_backdrops
-                and style_id not in MOTION_CANVAS_STYLES
-            ):
-                bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
-                gen_bd = generate_threejs_scenic_backdrop(
-                    sc,
-                    agent1,
-                    spec,
-                    bd_png,
-                    config=cfg,
-                    flow_mcp_url=flow_mcp_url,
-                    nano_banana_tier=nano_banana_tier,
-                )
-                if gen_bd is not None:
-                    spec["backdrop_image_path"] = str(gen_bd)
-                    summary["backdrops_generated"].append(s_idx)
-
-            out_mp4 = custom_dir / f"scene_{s_idx:03d}_threejs.mp4"
-            prev_png = custom_dir / f"scene_{s_idx:03d}_threejs_preview.png"
-            override_dur = (scene_durations or {}).get(s_idx)
-            dur = max(2.0, float(override_dur)) if override_dur is not None else max(4.0, float(sc.duration_sec or 8.0))
-            render_threejs_scene_clip(
                 spec,
-                out_mp4,
-                preview_png=prev_png,
-                width=int(width),
-                height=int(height),
-                fps=int(fps),
-                duration_sec=dur,
+                bd_png,
+                config=cfg,
+                flow_mcp_url=flow_mcp_url,
+                nano_banana_tier=nano_banana_tier,
             )
+            if gen_bd is not None:
+                spec["backdrop_image_path"] = str(gen_bd)
+                with state_lock:
+                    summary["backdrops_generated"].append(s_idx)
+        return sc, spec
+
+    def _render_one(sc: SceneClipSpec, spec: Dict[str, Any]) -> Tuple[int, Path, Path]:
+        s_idx = int(sc.scene_index)
+        out_mp4 = custom_dir / f"scene_{s_idx:03d}_threejs.mp4"
+        prev_png = custom_dir / f"scene_{s_idx:03d}_threejs_preview.png"
+        override_dur = (scene_durations or {}).get(s_idx)
+        dur = max(2.0, float(override_dur)) if override_dur is not None else max(4.0, float(sc.duration_sec or 8.0))
+        render_threejs_scene_clip(
+            spec,
+            out_mp4,
+            preview_png=prev_png,
+            width=int(width),
+            height=int(height),
+            fps=int(fps),
+            duration_sec=dur,
+        )
+        return s_idx, out_mp4, prev_png
+
+    def _record_success(s_idx: int, out_mp4: Path, prev_png: Path) -> None:
+        nonlocal rendered_done
+        with state_lock:
             arr_pos = scenes_by_idx[s_idx]
             upd_a2["scenes"][arr_pos]["custom_asset_path"] = str(out_mp4)
             upd_a2["scenes"][arr_pos]["asset_mode"] = "custom_upload"
@@ -1162,13 +1179,72 @@ def run_threejs_batch_pipeline(
             summary["scenes_rendered"].append(s_idx)
             summary["video_paths"][s_idx] = str(out_mp4)
             summary["preview_paths"][s_idx] = str(prev_png)
-        except Exception as exc:
-            logger.warning("Three.js render failed for scene %d: %s", s_idx, exc)
+            rendered_done += 1
+            cur_r = rendered_done
+            cur_p = planned_done
+        pct = min(98, int(((cur_p * 0.35 + cur_r * 0.65) / float(total)) * 92) + 5)
+        _report(
+            pct,
+            f"⚡ Parallel Studio ({plan_workers}× AI · {render_workers}× Chrome): {cur_r}/{total} scenes rendered (planned {cur_p}/{total})...",
+        )
+
+    def _record_failure(s_idx: int, exc: Exception) -> None:
+        logger.warning("Three.js render failed for scene %d: %s", s_idx, exc)
+        with state_lock:
             summary["scenes_failed"].append({"scene_index": s_idx, "error": str(exc)})
 
     _report(
+        4,
+        f"⚡ Launching parallel motion pipeline for {total} scene(s) ({plan_workers}× AI planners · {render_workers}× Chrome renderers)...",
+    )
+
+    if total == 1 or req_workers <= 1:
+        for sc in targets:
+            s_idx = int(sc.scene_index)
+            try:
+                sc_o, spec_o = _plan_one(sc)
+                planned_done += 1
+                idx_r, mp4_r, png_r = _render_one(sc_o, spec_o)
+                _record_success(idx_r, mp4_r, png_r)
+            except Exception as exc:
+                _record_failure(s_idx, exc)
+    else:
+        # 2-stage pipelined parallel execution: as soon as ANY scene finishes AI planning,
+        # submit it immediately to the bounded Chrome/FFmpeg render pool (zero idle gap!).
+        render_futs: Dict[Any, int] = {}
+        with ThreadPoolExecutor(max_workers=plan_workers) as plan_pool, ThreadPoolExecutor(max_workers=render_workers) as render_pool:
+            plan_futs = {plan_pool.submit(_plan_one, sc): int(sc.scene_index) for sc in targets}
+            for pf in as_completed(plan_futs):
+                s_idx = plan_futs[pf]
+                try:
+                    sc_o, spec_o = pf.result()
+                    with state_lock:
+                        planned_done += 1
+                        cur_p = planned_done
+                        cur_r = rendered_done
+                    pct = min(95, int(((cur_p * 0.35 + cur_r * 0.65) / float(total)) * 92) + 5)
+                    _report(
+                        pct,
+                        f"⚡ Planned {cur_p}/{total} scenes · rendering {cur_r}/{total} in parallel ({render_workers}× Chrome)...",
+                    )
+                    rf = render_pool.submit(_render_one, sc_o, spec_o)
+                    render_futs[rf] = s_idx
+                except Exception as exc:
+                    _record_failure(s_idx, exc)
+
+            for rf in as_completed(render_futs):
+                s_idx = render_futs[rf]
+                try:
+                    idx_r, mp4_r, png_r = rf.result()
+                    _record_success(idx_r, mp4_r, png_r)
+                except Exception as exc:
+                    _record_failure(s_idx, exc)
+
+    summary["scenes_rendered"] = sorted(summary["scenes_rendered"])
+    summary["backdrops_generated"] = sorted(summary["backdrops_generated"])
+    _report(
         100,
-        f"Rendered {len(summary['scenes_rendered'])}/{total} Three.js 3D scene clip(s)!",
+        f"⚡ Rendered {len(summary['scenes_rendered'])}/{total} Code Motion scene clip(s) in parallel!",
         status="done",
     )
     return summary

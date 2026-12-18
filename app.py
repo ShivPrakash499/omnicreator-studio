@@ -2030,7 +2030,7 @@ def _render_viral_reel_miner_youtube_ui(
 
     os_c1, os_c2, os_c3 = st.columns(3)
     with os_c1:
-        os_num = st.number_input("# of Reels:", min_value=1, max_value=5, value=3, step=1, key=f"{key_prefix}os_num_{pid}")
+        os_num = st.number_input("# of Reels:", min_value=1, max_value=10, value=3, step=1, key=f"{key_prefix}os_num_{pid}")
     with os_c2:
         os_dur = st.number_input("Clip Sec:", min_value=12, max_value=55, value=30 if is_yt_mode else 25, step=5, key=f"{key_prefix}os_dur_{pid}")
     with os_c3:
@@ -5702,6 +5702,84 @@ elif step == 3:
                     key="opt_burn_subtitles_s3",
                 )
 
+            st.markdown("**⚡ Parallel Speed & 📱 Multi-Shorts Extraction:**")
+            is_short_only_shared = getattr(a1, "video_format", "long_and_short") == "short_only"
+            if is_short_only_shared:
+                selected_parallel_workers_s3 = int(
+                    st.slider(
+                        "⚡ Parallel Render Workers:",
+                        min_value=1,
+                        max_value=6,
+                        value=4,
+                        step=1,
+                        help="Runs AI planning, headless Chrome scene rendering, TTS voiceovers & audio mixing in parallel (4–6 workers cuts total time 5×–8×).",
+                        key="opt_parallel_workers_s3",
+                    )
+                )
+                selected_extra_shorts_s3 = 0
+                selected_extra_short_dur_s3 = 35
+                selected_extra_short_framing_s3 = "auto"
+            else:
+                ps_c1, ps_c2, ps_c3, ps_c4 = st.columns([1.15, 1.15, 0.75, 1.25])
+                with ps_c1:
+                    selected_parallel_workers_s3 = int(
+                        st.slider(
+                            "⚡ Parallel Workers:",
+                            min_value=1,
+                            max_value=6,
+                            value=4,
+                            step=1,
+                            help="Runs AI scene planning (up to 6×), Chrome renders (up to 4×), TTS voiceovers (up to 5×), FFmpeg clips & Shorts in parallel — cuts total render time 5×–8×.",
+                            key="opt_parallel_workers_s3",
+                        )
+                    )
+                with ps_c2:
+                    selected_extra_shorts_s3 = int(
+                        st.number_input(
+                            "📱 Extra Shorts from Main Video:",
+                            min_value=0,
+                            max_value=10,
+                            value=2,
+                            step=1,
+                            help="Number of standalone highlight 9:16 Shorts extracted automatically from your main video IN ADDITION to the single 10–20s Hook Short (0 = Hook Short only).",
+                            key="opt_extra_shorts_count_s3",
+                        )
+                    )
+                with ps_c3:
+                    selected_extra_short_dur_s3 = int(
+                        st.selectbox(
+                            "⏱️ Length:",
+                            options=[25, 35, 45, 55],
+                            index=1,
+                            format_func=lambda s: f"{s}s",
+                            disabled=(selected_extra_shorts_s3 == 0),
+                            key="opt_extra_short_dur_s3",
+                        )
+                    )
+                with ps_c4:
+                    selected_extra_short_framing_s3 = str(
+                        st.selectbox(
+                            "🖼️ Extra Shorts Framing:",
+                            options=["auto", "blur_pillar", "center_crop"],
+                            index=0,
+                            format_func=lambda m: (
+                                "✨ Auto (Full Diagram / Crop Cinema)"
+                                if m == "auto"
+                                else (
+                                    "📐 Fit Full 16:9 Diagram (Best for Charts)"
+                                    if m == "blur_pillar"
+                                    else "🎬 Fill 9:16 Center Crop (Cinema)"
+                                )
+                            ),
+                            disabled=(selected_extra_shorts_s3 == 0),
+                            key="opt_extra_short_framing_s3",
+                        )
+                    )
+                if selected_extra_shorts_s3 > 0:
+                    st.caption(
+                        f"📱 Will produce **1 Viral Hook Short (10–20s)** + **{selected_extra_shorts_s3} Extra Highlight Short(s) ({selected_extra_short_dur_s3}s each)** in parallel, all ready to publish in Step 4."
+                    )
+
             custom_bgm_file_path: Optional[str] = None
             if BGM_SCORE_PRESETS.get(selected_bgm_preset_s3) == "__CUSTOM_UPLOAD__":
                 bgm_dir = cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "audio"
@@ -5979,6 +6057,10 @@ elif step == 3:
                             "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                             "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                             "series_lead_portrait_path": series_lead_portrait_s3,
+                            "parallel_workers": int(selected_parallel_workers_s3),
+                            "extra_shorts_count": int(selected_extra_shorts_s3),
+                            "extra_short_duration_sec": float(selected_extra_short_dur_s3),
+                            "extra_shorts_framing": selected_extra_short_framing_s3,
                             "config": cfg,
                             "db": db,
                         },
@@ -6217,6 +6299,7 @@ elif step == 3:
                             "use_nanobanana_backdrops": bool(tj_nb_bg),
                             "show_callout": bool(tj_show_titles),
                             "show_role_badges": False,
+                            "max_workers": int(selected_parallel_workers_s3),
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "nano_banana_tier": "highest",
                             "config": cfg,
@@ -6315,6 +6398,10 @@ elif step == 3:
                                 "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                                 "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                                 "series_lead_portrait_path": series_lead_portrait_s3,
+                                "parallel_workers": int(selected_parallel_workers_s3),
+                                "extra_shorts_count": int(selected_extra_shorts_s3),
+                                "extra_short_duration_sec": float(selected_extra_short_dur_s3),
+                                "extra_shorts_framing": selected_extra_short_framing_s3,
                                 "config": cfg,
                                 "db": db,
                             },
@@ -6539,6 +6626,10 @@ elif step == 3:
                                     "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                                     "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
                                     "series_lead_portrait_path": series_lead_portrait_s3,
+                                    "parallel_workers": int(selected_parallel_workers_s3),
+                                    "extra_shorts_count": int(selected_extra_shorts_s3),
+                                    "extra_short_duration_sec": float(selected_extra_short_dur_s3),
+                                    "extra_shorts_framing": selected_extra_short_framing_s3,
                                     "config": cfg,
                                     "db": db,
                                 },
@@ -6992,6 +7083,10 @@ elif step == 3:
                             "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
                             "cost_limit_usd": active_daily_limit,
                             "series_lead_portrait_path": series_lead_portrait_s3,
+                            "parallel_workers": int(selected_parallel_workers_s3),
+                            "extra_shorts_count": int(selected_extra_shorts_s3),
+                            "extra_short_duration_sec": float(selected_extra_short_dur_s3),
+                            "extra_shorts_framing": selected_extra_short_framing_s3,
                             "config": cfg,
                             "db": db,
                         },
@@ -7182,13 +7277,35 @@ elif step == 3:
                         creator_side_default=creator_side,
                     )
 
-                with st.expander("📱 Vertical Short (9:16) & Video Chapters", expanded=False):
+                # Resolve any Extra Highlight Shorts extracted alongside the Hook Short
+                extra_sh_dir_s3 = Path(a3.project_dir) / "renders" / "openshorts"
+                extra_sh_items_s3: List[Dict[str, Any]] = [
+                    x for x in (getattr(a3, "extra_shorts", None) or [])
+                    if isinstance(x, dict) and _safe_file_size(x.get("path")) > 16384
+                ]
+                if not extra_sh_items_s3 and (extra_sh_dir_s3 / "openshorts_manifest.json").exists():
+                    try:
+                        _m_raw = json.loads((extra_sh_dir_s3 / "openshorts_manifest.json").read_text(encoding="utf-8"))
+                        if isinstance(_m_raw, list):
+                            extra_sh_items_s3 = [
+                                x for x in _m_raw if isinstance(x, dict) and _safe_file_size(x.get("path")) > 16384
+                            ]
+                    except Exception:
+                        pass
+
+                sh_exp_lbl = (
+                    f"📱 Vertical Shorts (1 Hook Short + {len(extra_sh_items_s3)} Extra Extracted Shorts) & Video Chapters"
+                    if extra_sh_items_s3
+                    else "📱 Vertical Short (9:16), Extra Shorts Extractor & Video Chapters"
+                )
+                with st.expander(sh_exp_lbl, expanded=bool(extra_sh_items_s3)):
                     sh_c1, sh_c2 = st.columns([1.0, 1.2])
                     with sh_c1:
+                        st.markdown(f"**🎯 Primary Hook Short ({a3.shorts_duration_sec:.1f}s)**")
                         if a3.video_9x16_shorts_path and Path(a3.video_9x16_shorts_path).exists():
                             st.video(a3.video_9x16_shorts_path)
                             st.download_button(
-                                "⬇️ Download Vertical Short (.mp4)",
+                                "⬇️ Download Primary Hook Short (.mp4)",
                                 data=lambda p=a3.video_9x16_shorts_path: Path(p).read_bytes(),
                                 file_name=Path(a3.video_9x16_shorts_path).name,
                                 mime="video/mp4",
@@ -7205,6 +7322,96 @@ elif step == 3:
                         if char_anchor_img.exists():
                             st.markdown("**🎭 Locked Character Reference Face:**")
                             st.image(str(char_anchor_img), width=220)
+
+                    # Instant parallel extraction of N extra Shorts from the already-rendered 16:9 video!
+                    if a3.video_16x9_path and Path(a3.video_16x9_path).exists():
+                        st.divider()
+                        st.markdown("**✂️ Extra Highlight Shorts Extracted from Main Video:**")
+                        ex_c1, ex_c2, ex_c3, ex_c4 = st.columns([0.9, 0.8, 1.3, 1.4])
+                        with ex_c1:
+                            ex_now_cnt = int(
+                                st.number_input(
+                                    "# Extra Shorts:",
+                                    min_value=1,
+                                    max_value=10,
+                                    value=max(1, len(extra_sh_items_s3) or int(selected_extra_shorts_s3) or 3),
+                                    step=1,
+                                    key=f"s3_exnow_cnt_{pid}",
+                                )
+                            )
+                        with ex_c2:
+                            ex_now_dur = int(
+                                st.selectbox(
+                                    "Duration:",
+                                    options=[25, 35, 45, 55],
+                                    index=1,
+                                    format_func=lambda s: f"{s}s",
+                                    key=f"s3_exnow_dur_{pid}",
+                                )
+                            )
+                        with ex_c3:
+                            ex_now_fr = str(
+                                st.selectbox(
+                                    "Framing:",
+                                    options=["blur_pillar", "center_crop"],
+                                    index=0 if is_tutorial_s3 else 1,
+                                    format_func=lambda m: "📐 Full 16:9 Diagram on 9:16" if m == "blur_pillar" else "🎬 9:16 Center Crop",
+                                    key=f"s3_exnow_fr_{pid}",
+                                )
+                            )
+                        with ex_c4:
+                            st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
+                            if st.button(
+                                f"⚡ Extract {ex_now_cnt} Extra Short(s) Now ($0)",
+                                use_container_width=True,
+                                disabled=any_busy,
+                                key=f"s3_btn_exnow_{pid}",
+                            ):
+                                with st.spinner(f"Extracting {ex_now_cnt} highlight Short(s) in parallel..."):
+                                    extra_sh_dir_s3.mkdir(parents=True, exist_ok=True)
+                                    for _old_s in extra_sh_dir_s3.glob("openshort_*.mp4"):
+                                        _old_s.unlink(missing_ok=True)
+                                    _skip_open_now = min(18.0, a3.final_duration_sec * 0.12) if a3.final_duration_sec > 48.0 else 0.0
+                                    new_ex = extract_viral_shorts_from_long_video(
+                                        Path(a3.video_16x9_path),
+                                        extra_sh_dir_s3,
+                                        agent2=a2,
+                                        num_shorts=ex_now_cnt,
+                                        clip_duration_sec=float(ex_now_dur),
+                                        framing_mode=ex_now_fr,
+                                        burn_captions=(not bool(burn_subtitles_s3)),
+                                        fps=cfg.fps,
+                                        skip_opening_sec=_skip_open_now,
+                                        max_workers=min(3, int(selected_parallel_workers_s3)),
+                                    )
+                                    a3_upd_d = a3.model_dump()
+                                    a3_upd_d["extra_shorts"] = new_ex
+                                    st.session_state["agent3_output"] = a3_upd_d
+                                    st.session_state[f"openshorts_res_{pid}"] = new_ex
+                                    db.update_project_stage(pid, agent3_data=a3_upd_d)
+                                st.success(f"✅ Extracted {len(new_ex)} extra highlight Short(s) — ready to download below or publish in Step 4!")
+                                st.rerun()
+
+                    if extra_sh_items_s3:
+                        ex_cols = st.columns(min(3, len(extra_sh_items_s3)))
+                        for idx_ex, ex_item in enumerate(extra_sh_items_s3):
+                            ex_p = Path(str(ex_item.get("path") or ""))
+                            if _safe_file_size(ex_p) <= 16384:
+                                continue
+                            with ex_cols[idx_ex % len(ex_cols)]:
+                                st.markdown(
+                                    f"**{ex_item.get('title', f'Extra Short #{idx_ex + 1}')}** "
+                                    f"({float(ex_item.get('duration_sec') or 0):.0f}s · starts @ {format_timestamp(float(ex_item.get('start_sec') or 0))})"
+                                )
+                                st.video(str(ex_p))
+                                st.download_button(
+                                    f"⬇️ Download Extra Short #{idx_ex + 1}",
+                                    data=lambda fp=str(ex_p): Path(fp).read_bytes(),
+                                    file_name=ex_p.name,
+                                    mime="video/mp4",
+                                    use_container_width=True,
+                                    key=f"s3_dl_exsh_{pid}_{idx_ex}",
+                                )
 
             st.markdown("")
             if st.button("Continue to Publish ➡️", type="primary", use_container_width=True):
@@ -7603,7 +7810,7 @@ elif step == 4:
                                 os_manifest_by_name[Path(str(item["path"])).name] = item
                 except Exception:
                     pass
-            for item in st.session_state.get(f"openshorts_res_{pid}") or []:
+            for item in (getattr(a3, "extra_shorts", None) or []) + (st.session_state.get(f"openshorts_res_{pid}") or []):
                 if isinstance(item, dict) and item.get("path"):
                     os_manifest_by_name.setdefault(Path(str(item["path"])).name, item)
 

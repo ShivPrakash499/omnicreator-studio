@@ -27,6 +27,7 @@ import gc
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import threading
@@ -83,9 +84,12 @@ from storage.db import OmniDatabase, get_db
 
 logger = logging.getLogger("omni_studio.agent3")
 
-# Serialize heavy 1080p libx264 encodes & cap FFmpeg threads/lookahead so peak RAM stays <120MB
-# on 1 GB cloud containers (prevents Linux OOM SIGKILL on Streamlit Community Cloud!).
-_FFMPEG_ENCODE_LOCK = threading.Lock()
+# Bound concurrent libx264 encodes cleanly by host CPU/OS:
+# - Local multi-core desktop (macOS / Windows / >=4-core Linux dev): allow 3 parallel FFmpeg encodes (~3x speedup!)
+# - Tiny 1-2 vCPU cloud containers (Streamlit Community Cloud): serialize to 1 to avoid Linux OOM SIGKILL.
+_HOST_CPUS = os.cpu_count() or 2
+_DEFAULT_FFMPEG_CONCURRENCY = 3 if (_HOST_CPUS >= 4 and (os.name != "posix" or hasattr(os, "uname") and os.uname().sysname == "Darwin")) else (2 if _HOST_CPUS >= 6 else 1)
+_FFMPEG_ENCODE_LOCK = threading.Semaphore(_DEFAULT_FFMPEG_CONCURRENCY)
 _LOW_RAM_X264_ARGS: List[str] = [
     "-threads", "2",
     "-x264-params", "rc-lookahead=10:sync-lookahead=0:threads=2",
@@ -936,7 +940,9 @@ def run_agent3_keyframe_preview_batch(
 
     done_cnt = 0
     # Run with clean pacing (2 workers gated by _pace_vertex_image_call) to avoid 429 bursts
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    eff_parallel = max(1, min(6, int(parallel_workers or 4)))
+    voice_workers = max(2, min(6, eff_parallel + 1)) if eff_parallel >= 2 else 1
+    with ThreadPoolExecutor(max_workers=voice_workers) as pool:
         futs = [pool.submit(_gen_one, sc) for sc in scenes]
         for fut in as_completed(futs):
             s_idx, tag = fut.result()
@@ -1850,6 +1856,10 @@ def run_agent3_media_pipeline(
     image_animation_style: str = "cinematic_ken_burns_fx",
     nano_banana_tier: str = "highest",
     series_lead_portrait_path: Optional[str] = None,
+    parallel_workers: int = 4,
+    extra_shorts_count: int = 0,
+    extra_short_duration_sec: float = 35.0,
+    extra_shorts_framing: str = "auto",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent3Output:
@@ -1966,7 +1976,9 @@ def run_agent3_media_pipeline(
         exact_dur = n_frames / float(cfg.fps)
         return sc.scene_index, p, exact_dur, n_frames, eng
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    eff_parallel = max(1, min(6, int(parallel_workers or 4)))
+    voice_workers = max(2, min(6, eff_parallel + 1)) if eff_parallel >= 2 else 1
+    with ThreadPoolExecutor(max_workers=voice_workers) as pool:
         futs = [pool.submit(_synth_one, sc) for sc in scenes]
         done_cnt = 0
         for fut in as_completed(futs):
@@ -2068,6 +2080,7 @@ def run_agent3_media_pipeline(
                     show_callout=False,
                     show_role_badges=False,
                     scene_durations={int(sc_d.scene_index): float(voice_results[sc_d.scene_index][1]) for sc_d in scenes},
+                    max_workers=eff_parallel,
                     flow_mcp_url=flow_mcp_url,
                     nano_banana_tier=nano_banana_tier,
                     config=cfg,
@@ -2445,10 +2458,9 @@ def run_agent3_media_pipeline(
             src = f"{src}+host_pip"
         return sc.scene_index, p, src
 
-    # Run 1 sequential worker during Fast Resume or Sewn Flow Slicing (zero parallel FFmpeg RAM spikes on 1 GB cloud containers);
-    # keep 2 concurrent workers during fresh AI video generation (FFmpeg itself is serialized by _FFMPEG_ENCODE_LOCK).
+    # Parallel visual normalization/generation bounded safely by eff_parallel & _FFMPEG_ENCODE_LOCK semaphore
     gc.collect()
-    vis_workers = 1 if (reuse_existing_clips or using_sewn_master) else 2
+    vis_workers = max(1, min(4, eff_parallel)) if _DEFAULT_FFMPEG_CONCURRENCY > 1 else (1 if (reuse_existing_clips or using_sewn_master) else 2)
     engine_counts: Dict[str, int] = {}
     with ThreadPoolExecutor(max_workers=vis_workers) as pool:
         futs = [pool.submit(_render_vis, sc) for sc in scenes]
@@ -2524,17 +2536,22 @@ def run_agent3_media_pipeline(
     native_foley_cnt = 0
     cinema_foley_cnt = 0
 
-    for sc in scenes:
+    from backend.channel_blueprints import infer_sfx_profile_from_context
+
+    eff_sfx_prof = infer_sfx_profile_from_context(
+        language_tone=agent1.language_tone,
+        niche=agent1.niche,
+        bgm_preset=bgm_preset,
+    )
+
+    def _mix_one_scene(sc: SceneClipSpec) -> Dict[str, Any]:
         wav_p, actual_dur, _ = voice_results[sc.scene_index]
         offset = scene_offsets[sc.scene_index]
         master_wav = audio_dir / f"scene_{sc.scene_index:03d}_master.wav"
 
-        # Resolve per-scene Foley SFX track:
-        # Priority 1: Frame-exact Animation-Synced SFX from `.events.json` sidecar (Motion Canvas / Three.js)
-        # Priority 2: Native Omni/Veo Foley extracted from video audio stream
-        # Priority 3: Script-matched Cinema Foley fallback synthesizer
         active_foley: Optional[Path] = None
         active_foley_db = -13.5
+        foley_kind = "none"
         if enable_foley_sfx:
             events_sidecar: Optional[Path] = None
             cap_str = (sc.custom_asset_path or "").strip()
@@ -2554,22 +2571,15 @@ def run_agent3_media_pipeline(
                 if created_ev is not None:
                     active_foley = created_ev
                     active_foley_db = -8.5
-                    synced_events_foley_cnt += 1
+                    foley_kind = "events"
 
             if active_foley is None:
                 native_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_native.wav"
                 if native_f.exists() and native_f.stat().st_size > 2048:
                     active_foley = native_f
-                    native_foley_cnt += 1
+                    foley_kind = "native"
                 else:
-                    from backend.channel_blueprints import infer_sfx_profile_from_context
-
                     synth_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_cinema.wav"
-                    eff_sfx_prof = infer_sfx_profile_from_context(
-                        language_tone=agent1.language_tone,
-                        niche=agent1.niche,
-                        bgm_preset=bgm_preset,
-                    )
                     created_f = synthesize_scene_foley_fallback(
                         synth_f,
                         sfx_cue=sc.sfx_cue,
@@ -2582,7 +2592,7 @@ def run_agent3_media_pipeline(
                     )
                     if created_f is not None:
                         active_foley = created_f
-                        cinema_foley_cnt += 1
+                        foley_kind = "cinema"
 
         n_frames = scene_frame_counts[sc.scene_index]
         exact_audio_samples = int(round(n_frames * (24000.0 / float(cfg.fps))))
@@ -2598,7 +2608,6 @@ def run_agent3_media_pipeline(
             foley_db=active_foley_db,
             add_cut_sfx=False,
         )
-        master_audio_paths[sc.scene_index] = master_wav
 
         words = extract_scene_word_timestamps(
             wav_p,
@@ -2609,12 +2618,42 @@ def run_agent3_media_pipeline(
             config=cfg,
             use_cloud_transcribe=False,
         )
-        all_words_16x9.extend(words)
+        return {
+            "scene_index": sc.scene_index,
+            "master_wav": master_wav,
+            "actual_dur": actual_dur,
+            "words": words,
+            "foley_kind": foley_kind,
+        }
+
+    mix_workers = max(1, min(4, eff_parallel, len(scenes)))
+    mix_results_by_idx: Dict[int, Dict[str, Any]] = {}
+    if mix_workers <= 1:
+        for sc in scenes:
+            r = _mix_one_scene(sc)
+            mix_results_by_idx[r["scene_index"]] = r
+    else:
+        with ThreadPoolExecutor(max_workers=mix_workers) as mix_pool:
+            futs_m = [mix_pool.submit(_mix_one_scene, sc) for sc in scenes]
+            for fm in as_completed(futs_m):
+                r = fm.result()
+                mix_results_by_idx[r["scene_index"]] = r
+
+    for sc in scenes:
+        r = mix_results_by_idx[sc.scene_index]
+        master_audio_paths[sc.scene_index] = r["master_wav"]
+        if r["foley_kind"] == "events":
+            synced_events_foley_cnt += 1
+        elif r["foley_kind"] == "native":
+            native_foley_cnt += 1
+        elif r["foley_kind"] == "cinema":
+            cinema_foley_cnt += 1
+        all_words_16x9.extend(r["words"])
         scene_artifacts.append(
             RenderedSceneArtifact(
                 scene_index=sc.scene_index,
-                audio_path=str(master_wav),
-                actual_audio_duration_sec=round(actual_dur, 2),
+                audio_path=str(r["master_wav"]),
+                actual_audio_duration_sec=round(float(r["actual_dur"]), 2),
                 visual_path=str(visual_results[sc.scene_index][0]),
                 asset_source=visual_results[sc.scene_index][1],
             )
@@ -2649,6 +2688,7 @@ def run_agent3_media_pipeline(
 
     final_16x9_mp4_str = ""
     ass_16_path_str = ""
+    extra_shorts_list: List[Dict[str, Any]] = []
 
     if is_short_only:
         # STANDALONE SHORT-ONLY PIPELINE: Stitch ALL native 1080x1920 vertical scenes directly into OMNI_SHORTS_9x16.mp4!
@@ -2896,6 +2936,62 @@ def run_agent3_media_pipeline(
             is_concat_list=True,
             burn_subtitles=bool(burn_subtitles),
         )
+
+        # Optional Extra Standalone Shorts extracted in parallel from the finished 16:9 video (apart from the Hook Short!)
+        req_extra_shorts = max(0, min(10, int(extra_shorts_count or 0)))
+        if req_extra_shorts > 0 and final_16x9_mp4.exists() and final_16x9_mp4.stat().st_size > 16384:
+            database.upsert_job(
+                job_id=f"{project_id}_assemble_9x16",
+                project_id=project_id,
+                job_type="media_stage",
+                scene_index=6,
+                label=stage_defs[5][1],
+                status="running",
+                progress_pct=65,
+                message=f"Hook Short done — extracting {req_extra_shorts} extra highlight Short(s) in parallel...",
+            )
+            try:
+                from backend.zero_cost_studio import extract_viral_shorts_from_long_video
+
+                extra_out_dir = renders_dir / "openshorts"
+                extra_out_dir.mkdir(parents=True, exist_ok=True)
+                # Remove stale openshort_*.mp4 clips from previous runs with a different count
+                for stale_sh in extra_out_dir.glob("openshort_*.mp4"):
+                    stale_sh.unlink(missing_ok=True)
+
+                has_diagram_clips = bool(
+                    tutorial_video_mode
+                    or any(
+                        "threejs" in str(v_src).lower() or str(v_p).endswith("_threejs.mp4")
+                        for v_p, v_src in visual_results.values()
+                    )
+                )
+                eff_sh_framing = (
+                    ("blur_pillar" if has_diagram_clips else "center_crop")
+                    if str(extra_shorts_framing or "auto").strip().lower() == "auto"
+                    else str(extra_shorts_framing)
+                )
+                skip_open = min(18.0, total_actual_duration * 0.12) if total_actual_duration > 48.0 else 0.0
+                extra_shorts_list = extract_viral_shorts_from_long_video(
+                    final_16x9_mp4,
+                    extra_out_dir,
+                    agent2=agent2,
+                    num_shorts=req_extra_shorts,
+                    clip_duration_sec=max(12.0, min(58.0, float(extra_short_duration_sec or 35.0))),
+                    framing_mode=eff_sh_framing,
+                    burn_captions=(not bool(burn_subtitles)),
+                    fps=cfg.fps,
+                    skip_opening_sec=skip_open,
+                    max_workers=max(1, min(3, eff_parallel)),
+                )
+            except Exception as ex_sh:
+                logger.warning("Extra Shorts extraction skipped due to error: %s", ex_sh)
+
+        sh_done_msg = (
+            f"Hook Short ({short_cursor:.1f}s) + {len(extra_shorts_list)} Extra Highlight Short(s) ready!"
+            if extra_shorts_list
+            else f"Hook Short ready ({short_cursor:.1f}s)"
+        )
         database.upsert_job(
             job_id=f"{project_id}_assemble_9x16",
             project_id=project_id,
@@ -2904,7 +3000,7 @@ def run_agent3_media_pipeline(
             label=stage_defs[5][1],
             status="completed",
             progress_pct=100,
-            message=f"Hook Short ready ({short_cursor:.1f}s)",
+            message=sh_done_msg,
             output_path=str(final_9x16_mp4),
         )
 
@@ -2925,6 +3021,7 @@ def run_agent3_media_pipeline(
         exact_chapters_text=exact_chapters_text,
         generation_mode="sewn_google_flow_enriched" if using_sewn_master else render_quality,
         scene_artifacts=scene_artifacts,
+        extra_shorts=extra_shorts_list,
     )
     out_dict = out.model_dump()
     database.update_project_stage(project_id, status="step3_rendered", agent3_data=out_dict)

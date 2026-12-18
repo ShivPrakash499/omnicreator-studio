@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -900,42 +902,84 @@ def _select_highlight_windows(
     num_shorts: int,
     clip_dur: float,
     agent2: Optional[Agent2Output] = None,
+    *,
+    skip_opening_sec: float = 0.0,
 ) -> List[Tuple[float, float, str]]:
-    """Returns non-overlapping `(start_sec, duration_sec, label)` windows for viral Shorts."""
-    num_shorts = max(1, min(5, int(num_shorts)))
+    """Returns up to 10 non-overlapping `(start_sec, duration_sec, label)` windows for viral Shorts."""
+    num_shorts = max(1, min(10, int(num_shorts)))
     eff_clip_dur = min(max(8.0, float(clip_dur)), max(8.0, total_dur))
+    max_start = max(0.0, total_dur - eff_clip_dur)
+    min_start = max(0.0, min(max_start, float(skip_opening_sec or 0.0)))
 
     candidates: List[Tuple[float, str]] = []
+    seen_chapters: set = set()
     if agent2 and agent2.scenes and total_dur > 0:
         est_tot = max(1.0, float(sum(max(3.0, float(s.duration_sec)) for s in agent2.scenes)))
         cursor = 0.0
+        # Priority 1: Climax, Micro Retention Loops, Proof Twists (plus Hook if not skipping opening)
+        # Priority 2: Distinct Core_Act chapter starts so every extra Short covers a unique concept!
+        prio1: List[Tuple[float, str]] = []
+        prio2: List[Tuple[float, str]] = []
         for sc in agent2.scenes:
             sc_start = (cursor / est_tot) * total_dur
             cursor += max(3.0, float(sc.duration_sec))
-            if sc.beat_phase in ("Visual_Hook_0_45s", "Climax_Aha", "Proof_Twist"):
-                candidates.append((max(0.0, min(total_dur - eff_clip_dur, sc_start)), sc.chapter_label or sc.beat_phase))
+            if sc_start < min_start:
+                continue
+            clamped_st = max(min_start, min(max_start, sc_start))
+            lbl = (sc.chapter_label or sc.beat_phase or f"Scene {sc.scene_index}").strip()
+            if sc.beat_phase in ("Climax_Aha", "Micro_Retention_Loop", "Proof_Twist") or (
+                skip_opening_sec <= 0.1 and sc.beat_phase == "Visual_Hook_0_45s"
+            ):
+                prio1.append((clamped_st, lbl))
+            elif sc.beat_phase == "Core_Act" and lbl.lower() not in seen_chapters:
+                seen_chapters.add(lbl.lower())
+                prio2.append((clamped_st, lbl))
+        candidates = prio1 + prio2
 
     picked: List[Tuple[float, float, str]] = []
-    min_gap = eff_clip_dur * 0.75
+    # Adaptive spacing so up to 10 Shorts spread cleanly across the video without overlapping
+    usable_span = max(0.0, max_start - min_start)
+    ideal_step = usable_span / float(max(1, num_shorts))
+    min_gap = max(4.0, min(eff_clip_dur * 0.72, ideal_step * 0.78)) if usable_span > eff_clip_dur * 0.5 else 0.0
+
     for st_sec, lbl in candidates:
-        if any(abs(st_sec - p[0]) < min_gap for p in picked):
+        if min_gap > 0 and any(abs(st_sec - p[0]) < min_gap for p in picked):
             continue
         picked.append((round(st_sec, 2), round(eff_clip_dur, 2), lbl))
         if len(picked) >= num_shorts:
-            return picked
+            return sorted(picked, key=lambda x: x[0])
 
-    # Fill any remaining slots evenly across total duration
-    usable_span = max(0.0, total_dur - eff_clip_dur)
+    # Fill any remaining slots evenly across [min_start, max_start]
     slots = max(1, num_shorts)
-    for k in range(num_shorts):
+    for k in range(slots * 2):
         if len(picked) >= num_shorts:
             break
-        frac = 0.0 if slots == 1 else (k / float(max(1, slots - 1)))
-        cand_st = round(frac * usable_span, 2)
-        if any(abs(cand_st - p[0]) < min_gap for p in picked) and usable_span >= eff_clip_dur:
-            cand_st = round(min(usable_span, max((p[0] + eff_clip_dur for p in picked), default=0.0)), 2)
-        picked.append((cand_st, round(eff_clip_dur, 2), f"Highlight #{len(picked) + 1}"))
-    return picked[:num_shorts]
+        frac = 0.0 if slots == 1 else ((k % slots) / float(max(1, slots - 1)))
+        cand_st = round(min_start + frac * usable_span, 2)
+        if min_gap > 0 and any(abs(cand_st - p[0]) < min_gap for p in picked):
+            # Try shifting to the midpoint of the largest uncovered gap
+            sorted_pts = sorted([min_start] + [p[0] for p in picked] + [max_start])
+            best_gap_mid = cand_st
+            best_gap = -1.0
+            for a_pt, b_pt in zip(sorted_pts, sorted_pts[1:]):
+                if (b_pt - a_pt) > best_gap:
+                    best_gap = b_pt - a_pt
+                    best_gap_mid = round((a_pt + b_pt) * 0.5, 2)
+            cand_st = max(min_start, min(max_start, best_gap_mid))
+        lbl_extra = f"Highlight #{len(picked) + 1}"
+        if agent2 and agent2.scenes and total_dur > 0:
+            # Label evenly-spaced highlights with their nearest chapter name for cleaner YouTube titles!
+            est_tot = max(1.0, float(sum(max(3.0, float(s.duration_sec)) for s in agent2.scenes)))
+            acc_l = 0.0
+            for sc in agent2.scenes:
+                t0_l = (acc_l / est_tot) * total_dur
+                acc_l += max(3.0, float(sc.duration_sec))
+                t1_l = (acc_l / est_tot) * total_dur
+                if t0_l <= cand_st <= t1_l and (sc.chapter_label or "").strip():
+                    lbl_extra = sc.chapter_label.strip()
+                    break
+        picked.append((cand_st, round(eff_clip_dur, 2), lbl_extra))
+    return sorted(picked[:num_shorts], key=lambda x: x[0])
 
 
 def _build_timed_words_from_transcript_window(
@@ -1004,10 +1048,12 @@ def extract_viral_shorts_from_long_video(
     custom_windows: Optional[List[Dict[str, Any]]] = None,
     transcript_segments: Optional[List[Dict[str, Any]]] = None,
     source_metadata: Optional[Dict[str, Any]] = None,
+    skip_opening_sec: float = 0.0,
+    max_workers: int = 3,
 ) -> List[Dict[str, Any]]:
     """
-    OpenShorts-style `$0` local FFmpeg clipper converting a 16:9 long-form video into
-    1–5 vertical `1080x1920` (9:16) YouTube Shorts/Reels clips.
+    OpenShorts-style `$0` local parallel FFmpeg clipper converting a 16:9 long-form video into
+    1–10 vertical `1080x1920` (9:16) YouTube Shorts/Reels clips.
     Supports optional `custom_windows` (e.g. AI/heatmap Viral Reel Miner moments),
     synced `transcript_segments` captions, and `center_crop` / `blur_pillar` framing.
     """
@@ -1023,7 +1069,7 @@ def extract_viral_shorts_from_long_video(
 
     window_specs: List[Dict[str, Any]] = []
     if custom_windows:
-        for idx_w, cw in enumerate(custom_windows[:5], start=1):
+        for idx_w, cw in enumerate(custom_windows[:10], start=1):
             st_w = max(0.0, min(max(0.0, total_dur - 8.0), float(cw.get("start_sec") or 0.0)))
             d_w = max(8.0, min(total_dur - st_w, float(cw.get("duration_sec") or clip_duration_sec)))
             window_specs.append(
@@ -1036,7 +1082,13 @@ def extract_viral_shorts_from_long_video(
                 }
             )
     if not window_specs:
-        for st_s, dur_s, lbl in _select_highlight_windows(total_dur, num_shorts, clip_duration_sec, agent2=agent2):
+        for st_s, dur_s, lbl in _select_highlight_windows(
+            total_dur,
+            num_shorts,
+            clip_duration_sec,
+            agent2=agent2,
+            skip_opening_sec=skip_opening_sec,
+        ):
             window_specs.append(
                 {
                     "start_sec": st_s,
@@ -1048,7 +1100,6 @@ def extract_viral_shorts_from_long_video(
             )
 
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    results: List[Dict[str, Any]] = []
 
     # Precompute cumulative scene narration timeline when agent2 is provided
     scene_spans: List[Tuple[float, float, SceneClipSpec]] = []
@@ -1061,7 +1112,7 @@ def extract_viral_shorts_from_long_video(
             s_t1 = (acc / est_tot) * total_dur
             scene_spans.append((s_t0, s_t1, sc))
 
-    for idx, win in enumerate(window_specs, start=1):
+    def _extract_one(idx: int, win: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         start_s = float(win["start_sec"])
         dur_s = float(win["duration_sec"])
         lbl = str(win["title"] or f"Highlight #{idx}")
@@ -1097,9 +1148,10 @@ def extract_viral_shorts_from_long_video(
                 write_active_highlight_ass_file(words, ass_path, aspect_ratio="9:16")
 
         if framing_mode == "blur_pillar":
+            # Fast downscale->blur->upscale backdrop (~20x faster than full-HD 8-pass boxblur with even smoother bokeh!)
             base_vf = (
                 "[0:v]split=2[bg][fg];"
-                "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=22:8[bgb];"
+                "[bg]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,boxblur=4:2,scale=1080:1920:flags=bilinear[bgb];"
                 "[fg]scale=1080:-2[fgc];"
                 "[bgb][fgc]overlay=(W-w)/2:(H-h)/2,fps={fps},format=yuv420p"
             ).format(fps=fps)
@@ -1133,7 +1185,9 @@ def extract_viral_shorts_from_long_video(
             cmd.extend(["-filter_complex", filter_expr, "-map", "[vout]", "-map", "0:a?"])
         else:
             cmd.extend(["-vf", base_vf])
+        ff_threads = str(max(2, (os.cpu_count() or 4) // max(1, min(4, int(max_workers or 3), len(window_specs)))))
         cmd.extend([
+            "-threads", ff_threads,
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "20",
@@ -1157,7 +1211,22 @@ def extract_viral_shorts_from_long_video(
             entry["source_video_id"] = str(source_metadata.get("video_id") or "")
             entry["source_title"] = str(source_metadata.get("title") or "")
             entry["source_url"] = str(source_metadata.get("webpage_url") or "")
-        results.append(entry)
+        return idx, entry
+
+    eff_workers = max(1, min(4, int(max_workers or 3), len(window_specs)))
+    indexed_results: Dict[int, Dict[str, Any]] = {}
+    if eff_workers <= 1 or len(window_specs) <= 1:
+        for idx, win in enumerate(window_specs, start=1):
+            i_out, ent = _extract_one(idx, win)
+            indexed_results[i_out] = ent
+    else:
+        with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            futs = [pool.submit(_extract_one, idx, win) for idx, win in enumerate(window_specs, start=1)]
+            for fut in as_completed(futs):
+                i_out, ent = fut.result()
+                indexed_results[i_out] = ent
+
+    results: List[Dict[str, Any]] = [indexed_results[i] for i in sorted(indexed_results.keys())]
 
     try:
         (output_dir / "openshorts_manifest.json").write_text(

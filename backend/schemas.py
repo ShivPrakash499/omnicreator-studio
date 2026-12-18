@@ -204,6 +204,7 @@ class Agent3Output(BaseModel):
     exact_chapters_text: str
     generation_mode: str = "hybrid_ai_and_procedural"
     scene_artifacts: List[RenderedSceneArtifact] = Field(default_factory=list)
+    extra_shorts: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 # ==============================================================================

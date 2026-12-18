@@ -126,6 +126,62 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
         self.assertIn("3BLUE1BROWN", g_sci)
         self.assertIn("WENDOVER", g_geo)
 
+    def test_select_highlight_windows_supports_up_to_ten_shorts_with_skip_opening(self) -> None:
+        from backend.schemas import Agent2Output, SceneClipSpec
+        from backend.zero_cost_studio import _select_highlight_windows
+
+        a1 = _mk_agent1("AI & Future Tech", "How Stripe Works", "English")
+        scenes = [
+            SceneClipSpec(
+                scene_index=i,
+                beat_phase="Visual_Hook_0_45s" if i == 1 else ("Climax_Aha" if i == 6 else "Core_Act"),
+                chapter_label=f"Stage {i} Architecture",
+                start_sec=float((i - 1) * 30),
+                duration_sec=10.0,
+                visual_prompt_veo_omni="Crisp whiteboard system design animation showing server pipeline.",
+                voiceover_text=f"Stage {i} processes incoming requests cleanly with atomic locks.",
+            )
+            for i in range(1, 11)
+        ]
+        a2 = Agent2Output(
+            topic=a1.topic,
+            niche=a1.niche,
+            language_tone=a1.language_tone,
+            total_scenes=len(scenes),
+            total_estimated_duration_sec=100.0,
+            scenes=scenes,
+        )
+        wins = _select_highlight_windows(360.0, 8, 30.0, agent2=a2, skip_opening_sec=18.0)
+        self.assertEqual(len(wins), 8)
+        self.assertTrue(all(w[0] >= 18.0 for w in wins))
+        # Must be sorted chronologically
+        starts = [w[0] for w in wins]
+        self.assertEqual(starts, sorted(starts))
+
+    def test_agent3_output_serializes_extra_shorts(self) -> None:
+        from backend.schemas import Agent3Output
+
+        a3 = Agent3Output(
+            project_dir="/tmp/proj",
+            video_16x9_path="/tmp/proj/final.mp4",
+            video_9x16_shorts_path="/tmp/proj/hook.mp4",
+            thumbnail_16x9_path="/tmp/proj/thumb.png",
+            ass_subtitles_9x16_path="/tmp/proj/s9.ass",
+            bgm_stem_path="/tmp/proj/bgm.wav",
+            final_duration_sec=180.0,
+            shorts_duration_sec=16.0,
+            scene_count_rendered=18,
+            exact_chapters_text="00:00 - Intro",
+            extra_shorts=[
+                {"path": "/tmp/proj/openshort_01.mp4", "title": "Short #01 — Key Lock", "start_sec": 24.0, "duration_sec": 35.0},
+                {"path": "/tmp/proj/openshort_02.mp4", "title": "Short #02 — Ledger", "start_sec": 90.0, "duration_sec": 35.0},
+            ],
+        )
+        dumped = a3.model_dump()
+        self.assertEqual(len(dumped["extra_shorts"]), 2)
+        reloaded = Agent3Output.model_validate(dumped)
+        self.assertEqual(reloaded.extra_shorts[1]["title"], "Short #02 — Ledger")
+
 
 if __name__ == "__main__":
     unittest.main()
