@@ -2646,66 +2646,126 @@ def run_agent3_media_pipeline(
                 except Exception:
                     zero_cost_backdrop = None
 
-    if custom_t16 and custom_t16.exists() and custom_t16.stat().st_size > 2048:
+    t9_dest = renders_dir / "thumbnail_9x16_short.png"
+    has_valid_cached_t9 = False
+    if reuse_existing_clips and t9_dest.exists() and t9_dest.stat().st_size > 16384:
         try:
-            with Image.open(custom_t16) as im_t16:
-                im_t16.convert("RGB").save(thumb_path, format="PNG")
-            thumb_engine = "custom_flow_thumbnail_16x9"
+            with Image.open(t9_dest) as im_chk9:
+                has_valid_cached_t9 = im_chk9.height > im_chk9.width
         except Exception:
-            thumb_path.write_bytes(custom_t16.read_bytes())
-            thumb_engine = "custom_flow_thumbnail_16x9"
-    elif reuse_existing_clips and thumb_path.exists() and thumb_path.stat().st_size > 16384:
-        thumb_engine = "cached_thumbnail"
-    else:
-        thumb_path, thumb_engine = generate_high_ctr_thumbnail(
-            thumb_path,
-            topic=agent1.topic,
-            niche=agent1.niche,
-            headline=agent1.thumbnail_hook_headline,
-            badge_label=agent1.thumbnail_badge_label,
-            graphic_concept=agent1.thumbnail_graphic_concept,
-            include_creator_avatar=include_avatar_in_thumbnail,
-            avatar_mode=avatar_thumbnail_mode,
-            creator_side=creator_side,
-            config=cfg,
-            use_ai_image_api=use_ai_thumbnail,
-            custom_backdrop_path=zero_cost_backdrop,
-            nano_banana_tier=nano_banana_tier,
-            flow_mcp_url=flow_mcp_url,
-            prefer_flow_local=is_zero_cost_mode,
-            cinema_preset=cinema_preset,
-        )
+            has_valid_cached_t9 = False
 
-    if custom_t9 and custom_t9.exists() and custom_t9.stat().st_size > 2048:
-        t9_dest = renders_dir / "thumbnail_9x16_short.png"
-        try:
-            with Image.open(custom_t9) as im_t9:
-                im_t9.convert("RGB").save(t9_dest, format="PNG")
-        except Exception:
-            t9_dest.write_bytes(custom_t9.read_bytes())
-        thumb_9x16_path_str = str(t9_dest)
-    elif (renders_dir / "thumbnail_9x16_short.png").exists() and (renders_dir / "thumbnail_9x16_short.png").stat().st_size > 2048:
-        thumb_9x16_path_str = str(renders_dir / "thumbnail_9x16_short.png")
-    elif is_short_only and thumb_path.exists() and thumb_path.stat().st_size > 2048:
-        # Derive a crisp native 1080x1920 vertical Shorts cover from the generated thumbnail
-        t9_dest = renders_dir / "thumbnail_9x16_short.png"
-        try:
-            with Image.open(thumb_path) as im_src:
-                im_rgb = im_src.convert("RGB")
-                sw, sh = im_rgb.size
-                target_ratio = 9.0 / 16.0
-                if (sw / max(1, sh)) > target_ratio:
-                    new_w = max(1, int(round(sh * target_ratio)))
-                    x0 = max(0, (sw - new_w) // 2)
-                    im_crop = im_rgb.crop((x0, 0, x0 + new_w, sh))
-                else:
-                    new_h = max(1, int(round(sw / target_ratio)))
-                    y0 = max(0, (sh - new_h) // 2)
-                    im_crop = im_rgb.crop((0, y0, sw, y0 + new_h))
-                im_crop.resize((1080, 1920), Image.Resampling.LANCZOS).save(t9_dest, format="PNG")
+    if is_short_only:
+        # SHORT-ONLY MODE: Generate NATIVE 9:16 (1080x1920) vertical Shorts cover FIRST — never crop a 16:9 thumbnail!
+        if custom_t9 and custom_t9.exists() and custom_t9.stat().st_size > 2048:
+            try:
+                with Image.open(custom_t9) as im_t9:
+                    im_t9.convert("RGB").save(t9_dest, format="PNG")
+            except Exception:
+                t9_dest.write_bytes(custom_t9.read_bytes())
+            thumb_engine = "custom_flow_thumbnail_9x16"
             thumb_9x16_path_str = str(t9_dest)
-        except Exception:
-            thumb_9x16_path_str = ""
+        elif has_valid_cached_t9:
+            thumb_engine = "cached_thumbnail_9x16"
+            thumb_9x16_path_str = str(t9_dest)
+        else:
+            t9_out, thumb_engine = generate_high_ctr_thumbnail(
+                t9_dest,
+                topic=agent1.topic,
+                niche=agent1.niche,
+                headline=agent1.thumbnail_hook_headline,
+                badge_label=agent1.thumbnail_badge_label,
+                graphic_concept=agent1.thumbnail_graphic_concept,
+                include_creator_avatar=include_avatar_in_thumbnail,
+                avatar_mode=avatar_thumbnail_mode,
+                creator_side=creator_side,
+                config=cfg,
+                use_ai_image_api=use_ai_thumbnail,
+                custom_backdrop_path=zero_cost_backdrop,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
+                prefer_flow_local=is_zero_cost_mode,
+                cinema_preset=cinema_preset,
+                aspect_ratio="9:16",
+            )
+            thumb_9x16_path_str = str(t9_out)
+        # Keep `thumbnail_16x9.png` cleanly populated as a fallback preview pointer if missing (zero extra API cost)
+        if custom_t16 and custom_t16.exists() and custom_t16.stat().st_size > 2048:
+            try:
+                with Image.open(custom_t16) as im_t16:
+                    im_t16.convert("RGB").save(thumb_path, format="PNG")
+            except Exception:
+                thumb_path.write_bytes(custom_t16.read_bytes())
+        elif not (thumb_path.exists() and thumb_path.stat().st_size > 2048) and t9_dest.exists():
+            thumb_path.write_bytes(t9_dest.read_bytes())
+    else:
+        # LONG + SHORT MODE: Generate NATIVE 16:9 (1920x1080) AND NATIVE 9:16 (1080x1920) Shorts cover!
+        if custom_t16 and custom_t16.exists() and custom_t16.stat().st_size > 2048:
+            try:
+                with Image.open(custom_t16) as im_t16:
+                    im_t16.convert("RGB").save(thumb_path, format="PNG")
+                thumb_engine = "custom_flow_thumbnail_16x9"
+            except Exception:
+                thumb_path.write_bytes(custom_t16.read_bytes())
+                thumb_engine = "custom_flow_thumbnail_16x9"
+        elif reuse_existing_clips and thumb_path.exists() and thumb_path.stat().st_size > 16384:
+            thumb_engine = "cached_thumbnail"
+        else:
+            thumb_path, thumb_engine = generate_high_ctr_thumbnail(
+                thumb_path,
+                topic=agent1.topic,
+                niche=agent1.niche,
+                headline=agent1.thumbnail_hook_headline,
+                badge_label=agent1.thumbnail_badge_label,
+                graphic_concept=agent1.thumbnail_graphic_concept,
+                include_creator_avatar=include_avatar_in_thumbnail,
+                avatar_mode=avatar_thumbnail_mode,
+                creator_side=creator_side,
+                config=cfg,
+                use_ai_image_api=use_ai_thumbnail,
+                custom_backdrop_path=zero_cost_backdrop,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
+                prefer_flow_local=is_zero_cost_mode,
+                cinema_preset=cinema_preset,
+                aspect_ratio="16:9",
+            )
+
+        if custom_t9 and custom_t9.exists() and custom_t9.stat().st_size > 2048:
+            try:
+                with Image.open(custom_t9) as im_t9:
+                    im_t9.convert("RGB").save(t9_dest, format="PNG")
+            except Exception:
+                t9_dest.write_bytes(custom_t9.read_bytes())
+            thumb_9x16_path_str = str(t9_dest)
+        elif has_valid_cached_t9:
+            thumb_9x16_path_str = str(t9_dest)
+        else:
+            # Generate a true native 1080x1920 vertical Shorts cover thumbnail (using clean textless backdrop when $0/offline!)
+            t9_backdrop = zero_cost_backdrop
+            clean_base_16 = thumb_path.with_name(f"{thumb_path.stem}_clean_base.png")
+            if t9_backdrop is None and clean_base_16.exists() and clean_base_16.stat().st_size > 4096:
+                t9_backdrop = clean_base_16
+            t9_out, _ = generate_high_ctr_thumbnail(
+                t9_dest,
+                topic=agent1.topic,
+                niche=agent1.niche,
+                headline=agent1.thumbnail_hook_headline,
+                badge_label=agent1.thumbnail_badge_label,
+                graphic_concept=agent1.thumbnail_graphic_concept,
+                include_creator_avatar=include_avatar_in_thumbnail,
+                avatar_mode=avatar_thumbnail_mode,
+                creator_side=creator_side,
+                config=cfg,
+                use_ai_image_api=use_ai_thumbnail,
+                custom_backdrop_path=t9_backdrop,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
+                prefer_flow_local=is_zero_cost_mode,
+                cinema_preset=cinema_preset,
+                aspect_ratio="9:16",
+            )
+            thumb_9x16_path_str = str(t9_out)
 
     database.upsert_job(
         job_id=f"{project_id}_thumbnail",
@@ -2715,8 +2775,8 @@ def run_agent3_media_pipeline(
         label=stage_defs[1][1],
         status="completed",
         progress_pct=100,
-        message="Custom Flow 16:9 + 9:16 thumbnails ready" if (thumb_engine.startswith("custom_flow") and thumb_9x16_path_str) else "Thumbnail ready",
-        output_path=str(thumb_path),
+        message="Native 9:16 Shorts cover ready" if is_short_only else ("16:9 + 9:16 thumbnails ready" if thumb_9x16_path_str else "Thumbnail ready"),
+        output_path=str(t9_dest if is_short_only else thumb_path),
     )
 
     # ------------------------------------------------------------------

@@ -77,6 +77,10 @@ def _load_bold_font(size: int, text: str = "") -> ImageFont.FreeTypeFont | Image
         ]
     else:
         candidates = [
+            "/System/Library/Fonts/Supplemental/Impact.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Black.ttf",
+            "/System/Library/Fonts/Supplemental/DIN Alternate Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
             "C:/Windows/Fonts/impact.ttf",
             "C:/Windows/Fonts/segoeuib.ttf",
             "C:/Windows/Fonts/arialbd.ttf",
@@ -117,23 +121,88 @@ def _draw_glowing_text(
     return out
 
 
+def _fit_cover_rgba(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    """
+    Aspect-ratio-preserving cover resize into `(target_w, target_h)` RGBA.
+    Guarantees characters, posters, and backdrops NEVER squish or stretch even when
+    a model or fallback returns a slightly different aspect ratio.
+    """
+    rgba = img.convert("RGBA")
+    src_w, src_h = rgba.size
+    if src_w == target_w and src_h == target_h:
+        return rgba
+    target_ratio = float(target_w) / float(max(1, target_h))
+    cur_ratio = float(src_w) / float(max(1, src_h))
+    if abs(cur_ratio - target_ratio) < 0.015:
+        return rgba.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    if cur_ratio > target_ratio:
+        new_w = max(1, int(round(src_h * target_ratio)))
+        x0 = max(0, (src_w - new_w) // 2)
+        cropped = rgba.crop((x0, 0, x0 + new_w, src_h))
+    else:
+        new_h = max(1, int(round(src_w / target_ratio)))
+        y0 = max(0, (src_h - new_h) // 2)
+        cropped = rgba.crop((0, y0, src_w, y0 + new_h))
+    return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
 def _paste_clean_real_portrait(
     bg_img: Image.Image,
     portrait_path: Path,
     *,
     creator_side: str = "left",
     accent_rgb: Tuple[int, int, int] = (0, 229, 255),
+    aspect_ratio: str = "16:9",
 ) -> Image.Image:
     """
     Composites the user's 100% authentic studio portrait (`image_13.png`) cleanly onto the
-    cinematic backdrop with soft elliptical edge feathering and subtle backlight glow — zero AI face distortion!
+    cinematic backdrop with soft edge feathering and subtle backlight glow — supports BOTH
+    16:9 (1920x1080) and native 9:16 Shorts (1080x1920) vertical posters!
     """
-    w, h = 1920, 1080
-    canvas = bg_img.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+    is_vert = str(aspect_ratio or "16:9").strip() == "9:16"
+    w, h = (1080, 1920) if is_vert else (1920, 1080)
+    canvas = _fit_cover_rgba(bg_img, w, h)
     if not portrait_path.exists():
         return canvas
 
     p_img = Image.open(portrait_path).convert("RGBA")
+    if is_vert:
+        # Vertical 9:16 Shorts: place presenter cleanly in lower-center foreground below top headline band
+        target_h = int(h * 0.50)
+        target_w = int(p_img.width * (target_h / float(max(1, p_img.height))))
+        if target_w > int(w * 0.86):
+            target_w = int(w * 0.86)
+            target_h = int(p_img.height * (target_w / float(max(1, p_img.width))))
+        p_img = p_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        p_img = ImageEnhance.Contrast(p_img).enhance(1.06)
+        p_img = ImageEnhance.Sharpness(p_img).enhance(1.10)
+
+        mask = Image.new("L", p_img.size, 255)
+        m_draw = ImageDraw.Draw(mask)
+        fade_side = int(target_w * 0.14)
+        for dx in range(fade_side):
+            a = int(255 * (dx / float(max(1, fade_side))))
+            m_draw.line([(dx, 0), (dx, target_h)], fill=a)
+            m_draw.line([(target_w - 1 - dx, 0), (target_w - 1 - dx, target_h)], fill=a)
+        fade_top = int(target_h * 0.12)
+        for dy in range(fade_top):
+            a = int(255 * (dy / float(max(1, fade_top))))
+            for x in range(target_w):
+                mask.putpixel((x, dy), min(mask.getpixel((x, dy)), a))
+
+        glow_bg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow_bg, "RGBA")
+        gx = w // 2
+        gy = int(h * 0.72)
+        gd.ellipse([gx - 380, gy - 380, gx + 380, gy + 380], fill=(*accent_rgb, 62))
+        glow_bg = glow_bg.filter(ImageFilter.GaussianBlur(radius=60))
+        canvas = Image.alpha_composite(canvas, glow_bg)
+
+        px = max(0, (w - target_w) // 2)
+        py = max(0, h - target_h - 140)  # Keep above Shorts bottom caption/UI zone
+        canvas.paste(p_img, (px, py), mask)
+        return canvas
+
     target_h = int(h * 0.96)
     target_w = int(p_img.width * (target_h / float(p_img.height)))
     p_img = p_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
@@ -180,18 +249,137 @@ def _apply_high_ctr_typography_overlay(
     niche: str,
     include_creator_avatar: bool = False,
     creator_side: str = "left",
+    aspect_ratio: str = "16:9",
 ) -> Image.Image:
     """
     Overlays crisp, auto-fitted neon-highlighted typography, badge pill, and topic strap.
-    - When `include_creator_avatar=False` (Faceless Cinema): positions headline cleanly in the
-      upper-left cinematic focal band with generous breathing room.
-    - When `include_creator_avatar=True`: positions headline strictly opposite the creator half.
+    - `16:9` (1920x1080): Left-half or opposite-avatar editorial split layout.
+    - `9:16` (1080x1920): Native vertical YouTube Shorts poster layout (centered badge + huge
+      punchy headline in upper safe zone y=110..520, clean dramatic artwork in center, subtle
+      topic strap safely above YouTube's bottom 320px Shorts UI overlay!).
     """
-    w, h = 1920, 1080
-    canvas = bg_img.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+    is_vert = str(aspect_ratio or "16:9").strip() == "9:16"
+    w, h = (1080, 1920) if is_vert else (1920, 1080)
+    canvas = _fit_cover_rgba(bg_img, w, h)
     prof = get_niche_profile(niche)
     acc_rgb = _hex_to_rgb(prof["accent_hex"])
     sec_rgb = _hex_to_rgb(prof["secondary_hex"])
+
+    if is_vert:
+        # Top-down & gentle bottom dark scrim so text pops effortlessly on mobile Shorts feeds!
+        scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        s_draw = ImageDraw.Draw(scrim, "RGBA")
+        top_scrim_h = int(h * 0.40)
+        for y in range(top_scrim_h):
+            a = int(205 * (1.0 - (y / float(top_scrim_h)) ** 1.35))
+            s_draw.line([(0, y), (w, y)], fill=(5, 8, 16, a))
+        bot_scrim_y = int(h * 0.72)
+        for y in range(bot_scrim_y, h):
+            ratio = (y - bot_scrim_y) / float(max(1, h - bot_scrim_y))
+            a = int(175 * (ratio ** 1.2))
+            s_draw.line([(0, y), (w, y)], fill=(5, 8, 16, a))
+        canvas = Image.alpha_composite(canvas, scrim)
+        draw = ImageDraw.Draw(canvas, "RGBA")
+
+        max_text_w = w - 120  # 960px safe width inside 1080px canvas
+
+        # Centered top crimson/accent badge pill (safely below top status bar)
+        niche_short = niche.split("&")[0].strip().upper()
+        badge_text = f"{niche_short}  •  {badge_label.upper()}" if not _contains_devanagari(badge_label) else badge_label.strip()
+        f_badge = _load_bold_font(34, text=badge_text)
+        while draw.textbbox((0, 0), badge_text, font=f_badge)[2] > max_text_w - 80 and len(badge_text) > 8:
+            badge_text = badge_text[:-1].rstrip()
+        b_box = draw.textbbox((0, 0), badge_text, font=f_badge)
+        bw = (b_box[2] - b_box[0]) + 56
+        bh = max(64, (b_box[3] - b_box[1]) + 28)
+        bx1 = max(54, (w - bw) // 2)
+        by1 = 112
+        draw.rounded_rectangle(
+            [bx1, by1, min(w - 54, bx1 + bw), by1 + bh],
+            radius=16,
+            fill=(220, 28, 52, 242),
+            outline=(*sec_rgb, 255),
+            width=4,
+        )
+        b_tx = bx1 + max(20, (bw - (b_box[2] - b_box[0])) // 2) - b_box[0]
+        b_ty = by1 + (bh - (b_box[3] - b_box[1])) // 2 - b_box[1]
+        draw.text((b_tx, b_ty), badge_text, fill=(255, 255, 255, 255), font=f_badge)
+
+        # Split headline into 2 balanced centered punchy lines
+        words = [w_tok for w_tok in headline.strip().split() if w_tok][:6]
+        if not _contains_devanagari(headline):
+            words = [w_tok.upper() for w_tok in words]
+        if len(words) <= 1:
+            line1 = words[0] if words else "HIDDEN TRUTH!"
+            line2 = ""
+        elif len(words) == 2:
+            line1, line2 = words[0], words[1]
+        else:
+            mid = (len(words) + 1) // 2
+            line1 = " ".join(words[:mid])
+            line2 = " ".join(words[mid:])
+
+        def _fit_v_font(text_line: str, start_sz: int = 116, min_sz: int = 52) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+            sz = start_sz
+            while sz > min_sz:
+                fnt = _load_bold_font(sz, text=text_line)
+                tw = draw.textbbox((0, 0), text_line, font=fnt)[2]
+                if tw <= max_text_w:
+                    return fnt
+                sz -= 6
+            return _load_bold_font(min_sz, text=text_line)
+
+        f_line1 = _fit_v_font(line1, 118)
+        l1_box = draw.textbbox((0, 0), line1, font=f_line1)
+        l1_w = l1_box[2] - l1_box[0]
+        l1_h = l1_box[3] - l1_box[1]
+        y_l1 = by1 + bh + 30
+        canvas = _draw_glowing_text(
+            canvas,
+            (max(54, (w - l1_w) // 2), y_l1),
+            line1,
+            f_line1,
+            fill_rgba=(255, 236, 40, 255),
+            glow_rgb=sec_rgb,
+            glow_radius=14,
+        )
+        if line2:
+            f_line2 = _fit_v_font(line2, 108)
+            l2_box = draw.textbbox((0, 0), line2, font=f_line2)
+            l2_w = l2_box[2] - l2_box[0]
+            canvas = _draw_glowing_text(
+                canvas,
+                (max(54, (w - l2_w) // 2), y_l1 + l1_h + 26),
+                line2,
+                f_line2,
+                fill_rgba=(255, 255, 255, 255),
+                glow_rgb=acc_rgb,
+                glow_radius=14,
+            )
+
+        # Clean glowing topic strap parked safely above YouTube Shorts bottom UI (`y = 1510..1588`)
+        draw2 = ImageDraw.Draw(canvas, "RGBA")
+        strap_y = h - 385
+        strap_x1, strap_x2 = 60, w - 60
+        draw2.rounded_rectangle(
+            [strap_x1, strap_y, strap_x2, strap_y + 78],
+            radius=16,
+            fill=(8, 14, 28, 228),
+            outline=(*acc_rgb, 240),
+            width=3,
+        )
+        strap_txt = topic.strip() if _contains_devanagari(topic) else topic.upper().strip()
+        strap_max_w = (strap_x2 - strap_x1) - 44
+        f_strap = _fit_v_font(strap_txt, 34, 22)
+        while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > strap_max_w:
+            strap_txt = strap_txt[:-4].rstrip() + "..."
+        st_box = draw2.textbbox((0, 0), strap_txt, font=f_strap)
+        st_w = st_box[2] - st_box[0]
+        st_h = st_box[3] - st_box[1]
+        st_tx = max(strap_x1 + 20, (w - st_w) // 2) - st_box[0]
+        st_ty = strap_y + (78 - st_h) // 2 - st_box[1]
+        draw2.text((st_tx, st_ty), strap_txt, fill=(*acc_rgb, 255), font=f_strap)
+        return canvas
 
     # Soft directional gradient scrim behind typography side for effortless mobile readability
     scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -321,8 +509,10 @@ def _build_local_fallback_backdrop(
     include_creator_avatar: bool,
     creator_side: str,
     portrait_path: Optional[Path],
+    aspect_ratio: str = "16:9",
 ) -> Image.Image:
-    w, h = 1920, 1080
+    is_vert = str(aspect_ratio or "16:9").strip() == "9:16"
+    w, h = (1080, 1920) if is_vert else (1920, 1080)
     prof = get_niche_profile(niche)
     acc_rgb = _hex_to_rgb(prof["accent_hex"])
     sec_rgb = _hex_to_rgb(prof["secondary_hex"])
@@ -330,10 +520,11 @@ def _build_local_fallback_backdrop(
     canvas = Image.new("RGBA", (w, h), (7, 12, 22, 255))
     draw = ImageDraw.Draw(canvas, "RGBA")
 
-    gx = int(w * (0.72 if (not include_creator_avatar or creator_side == "left") else 0.28))
-    gy = int(h * 0.54)
-    for r in range(720, 50, -40):
-        t = 1.0 - (r / 720.0)
+    gx = int(w * 0.50) if is_vert else int(w * (0.72 if (not include_creator_avatar or creator_side == "left") else 0.28))
+    gy = int(h * 0.56) if is_vert else int(h * 0.54)
+    max_r = 560 if is_vert else 720
+    for r in range(max_r, 50, -40):
+        t = 1.0 - (r / float(max_r))
         draw.ellipse(
             [gx - r, gy - r, gx + r, gy + r],
             fill=(int(8 + acc_rgb[0] * 0.34 * t), int(14 + acc_rgb[1] * 0.34 * t), int(26 + acc_rgb[2] * 0.42 * t), 255),
@@ -349,7 +540,9 @@ def _build_local_fallback_backdrop(
         draw.ellipse([x2 - 12, y2 - 12, x2 + 12, y2 + 12], fill=(*sec_rgb, 255))
 
     if include_creator_avatar and portrait_path and portrait_path.exists():
-        canvas = _paste_clean_real_portrait(canvas, portrait_path, creator_side=creator_side, accent_rgb=acc_rgb)
+        canvas = _paste_clean_real_portrait(
+            canvas, portrait_path, creator_side=creator_side, accent_rgb=acc_rgb, aspect_ratio=aspect_ratio
+        )
     return canvas
 
 
@@ -439,12 +632,20 @@ def _call_ai_image_generation(
             )
         return None, ""
 
-    # Enforce zero Chinese/Japanese/Korean/foreign glyphs & Hollywood photography polish on every thumbnail
-    guarded_prompt = (
-        f"{prompt} Shot on ARRI Alexa 65 theatrical poster photography, sculpted volumetric rim lighting, "
-        f"rich shallow depth of field, zero flat 2D clipart or wireframe grids. "
-        f"NEVER render Chinese, Mandarin, Japanese, Korean, or gibberish symbols anywhere."
-    )
+    # Enforce zero foreign glyphs; preserve stylized art (comic/anime/3D cartoon) without forcing live-action photo!
+    p_low = (prompt or "").lower()
+    is_stylized_prompt = any(k in p_low for k in ("comic", "graphic novel", "anime", "cel-shaded", "3d stylized", "pixar", "little krishna"))
+    if is_stylized_prompt:
+        guarded_prompt = (
+            f"{prompt} Ultra-crisp vibrant theatrical poster artwork, dramatic rim lighting, zero flat wireframe grids. "
+            f"NEVER render Chinese, Mandarin, Japanese, Korean, or gibberish symbols anywhere."
+        )
+    else:
+        guarded_prompt = (
+            f"{prompt} Shot on ARRI Alexa 65 theatrical poster photography, sculpted volumetric rim lighting, "
+            f"rich shallow depth of field, zero flat 2D clipart or wireframe grids. "
+            f"NEVER render Chinese, Mandarin, Japanese, Korean, or gibberish symbols anywhere."
+        )
     prompt = guarded_prompt
 
     img_models = get_nano_banana_model_chain(nano_banana_tier)
@@ -518,19 +719,20 @@ def generate_high_ctr_thumbnail(
     flow_mcp_url: str = "",
     prefer_flow_local: bool = False,
     cinema_preset: str = "",
+    aspect_ratio: str = "16:9",
 ) -> Tuple[Path, str]:
     """
-    Generates a crisp High-CTR 16:9 YouTube thumbnail.
-    - `include_creator_avatar=False`: Pure faceless cinematic artwork + bold neon typography.
-    - `include_creator_avatar=True, avatar_mode="real_photo"`: AI cinematic backdrop + authentic real photo cutout.
-    - `include_creator_avatar=True, avatar_mode="ai_pro"`: `gemini-3-pro-image` portrait using clean studio refs.
-    - Native Devanagari rendering via `gemini-3-pro-image` whenever Hindi script is detected (zero tofu boxes!).
+    Generates a crisp High-CTR YouTube thumbnail in native `16:9` (1920x1080) OR native `9:16`
+    vertical Shorts cover (1080x1920 — full vertical poster layout with zero cropped headlines!).
     """
     cfg = config or OmniStudioConfig()
     prof = get_niche_profile(niche)
     acc_rgb = _hex_to_rgb(prof["accent_hex"])
     clean_portraits = _get_clean_studio_portraits(cfg)
     has_hindi_script = _contains_devanagari(headline) or _contains_devanagari(badge_label)
+    ar = "9:16" if str(aspect_ratio or "16:9").strip() == "9:16" else "16:9"
+    is_vert = ar == "9:16"
+    out_w, out_h = (1080, 1920) if is_vert else (1920, 1080)
     output_png_path.parent.mkdir(parents=True, exist_ok=True)
 
     if use_ai_image_api and (cfg.has_valid_gemini_key or prefer_flow_local):
@@ -540,8 +742,47 @@ def generate_high_ctr_thumbnail(
         if not include_creator_avatar:
             is_comic_thumb = is_stylized_animation_preset(cinema_preset)
             c_th = get_comic_style_profile(cinema_preset, niche) if is_comic_thumb else {}
-            # FACELESS CINEMA / UNIVERSAL GRAPHIC NOVEL COMIC COVER MODE
-            if has_hindi_script:
+            # FACELESS CINEMA / COMIC / ANIME / 3D CARTOON COVER MODE (Native 16:9 OR Native 9:16 Shorts Poster!)
+            if is_vert:
+                if has_hindi_script:
+                    if is_comic_thumb:
+                        prompt = (
+                            f"Create an iconic, ultra-high-CTR 9:16 VERTICAL portrait {c_th['style_name']} YouTube Shorts poster cover "
+                            f"for '{topic}' ({niche}). Feature vivid {c_th['art_direction']} with the dramatic focal hero/scene centered "
+                            f"prominently across the middle and lower-center 70% of the vertical frame: {graphic_concept}. "
+                            f"Palette: {c_th['palette']}. Keep the top 28% as deep dark dramatic atmospheric sky/shadow. "
+                            f"Centered cleanly inside the upper dark 25% area (with generous left/right margins), render razor-sharp, bold, "
+                            f"accurately spelled Hindi Devanagari poster title '{headline}' in glowing metallic gold and white with dark outline, "
+                            f"plus a sleek small crimson badge above it reading '{badge_label}'. "
+                            f"Keep the bottom 20% uncluttered. ZERO speech bubbles, zero random words, zero watermarks."
+                        )
+                    else:
+                        prompt = (
+                            f"Create a dramatic, ultra-high-CTR 9:16 VERTICAL portrait YouTube Shorts poster cover for '{topic}' ({niche}). "
+                            f"Feature breathtaking vertical cinematic focal visuals centered prominently across the middle and lower-center 70%: {graphic_concept}. "
+                            f"Visual style: {prof['visual_style']}. Keep the top 28% as deep dark obsidian atmospheric sky/glow. "
+                            f"Centered cleanly inside the upper dark 25% area (with generous side margins), render razor-sharp, bold, "
+                            f"accurately spelled Hindi Devanagari poster title '{headline}' in glowing metallic gold and white with dark drop-shadow, "
+                            f"plus a sleek small red badge above it reading '{badge_label}'. "
+                            f"Keep the bottom 20% uncluttered. No other random words or watermarks."
+                        )
+                else:
+                    if is_comic_thumb:
+                        prompt = (
+                            f"Create an iconic, dramatic 9:16 VERTICAL portrait {c_th['style_name']} poster illustration "
+                            f"({c_th['art_direction']}) representing '{topic}' ({niche}). "
+                            f"Center the main dramatic hero/focal subject prominently across the middle and lower-center of the vertical frame: {graphic_concept}. "
+                            f"Palette: {c_th['palette']}. Keep the top 30% as deep dark dramatic atmospheric sky with clean negative space. "
+                            f"STRICTLY PURE TEXTLESS ARTWORK ONLY — zero speech bubbles, zero letters, zero words, zero labels, zero captions anywhere."
+                        )
+                    else:
+                        prompt = (
+                            f"Create a breathtaking, dramatic 9:16 VERTICAL portrait cinematic photograph representing '{topic}' ({niche}). "
+                            f"Center the main dramatic glowing focal subject prominently across the middle and lower-center of the vertical frame: {graphic_concept}. "
+                            f"Visual style: {prof['visual_style']}. Keep the top 30% as deep dark dramatic atmospheric sky/bokeh with clean negative space. "
+                            f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere."
+                        )
+            elif has_hindi_script:
                 if is_comic_thumb:
                     prompt = (
                         f"Create an iconic, ultra-high-CTR 16:9 {c_th['style_name']} comic book cover poster "
@@ -586,18 +827,16 @@ def generate_high_ctr_thumbnail(
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
                 prefer_flow_local=prefer_flow_local,
+                aspect_ratio=ar,
             )
             if raw_bytes:
-                ai_pil = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+                ai_pil = _fit_cover_rgba(Image.open(io.BytesIO(raw_bytes)), out_w, out_h)
                 if has_hindi_script:
-                    # Gemini 3 Pro Image rendered properly-shaped Devanagari natively!
-                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(
-                        output_png_path, format="PNG", optimize=True
-                    )
-                    return output_png_path, f"faceless_native_hindi_{eng}"
+                    ai_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
+                    return output_png_path, f"faceless_native_hindi_{ar}_{eng}"
                 try:
                     clean_base_p = output_png_path.with_name(f"{output_png_path.stem}_clean_base.png")
-                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(clean_base_p, format="PNG", optimize=True)
+                    ai_pil.convert("RGB").save(clean_base_p, format="PNG", optimize=True)
                 except Exception:
                     pass
                 final_pil = _apply_high_ctr_typography_overlay(
@@ -608,13 +847,31 @@ def generate_high_ctr_thumbnail(
                     niche=niche,
                     include_creator_avatar=False,
                     creator_side="right",
+                    aspect_ratio=ar,
                 )
                 final_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
-                return output_png_path, f"faceless_cinema_{eng}"
+                return output_png_path, f"faceless_cinema_{ar}_{eng}"
 
         elif avatar_mode == "real_photo":
-            # REAL STUDIO PHOTO CUTOUT MODE: AI generates epic topic scene; authentic real portrait composited!
-            if has_hindi_script:
+            # REAL STUDIO PHOTO CUTOUT MODE
+            if is_vert:
+                if has_hindi_script:
+                    prompt = (
+                        f"Create a dramatic 9:16 VERTICAL portrait YouTube Shorts thumbnail background for '{topic}' ({niche}). "
+                        f"Keep the upper 30% as deep dark dramatic bokeh atmosphere. Center dramatic glowing 3D visuals "
+                        f"in the middle background: {graphic_concept}. Style: {prof['visual_style']}. "
+                        f"Centered cleanly in the upper dark 25% area, render bold glowing metallic gold and white Hindi "
+                        f"Devanagari headline '{headline}' with a small crimson badge reading '{badge_label}' above it. "
+                        f"No human faces in the image, no extra random words."
+                    )
+                else:
+                    prompt = (
+                        f"Create a dramatic 9:16 VERTICAL portrait cinematic background artwork representing '{topic}' ({niche}). "
+                        f"Keep the upper 32% dark atmospheric studio bokeh. In the middle background, render rich glowing 3D "
+                        f"conceptual visuals: {graphic_concept}. Style: {prof['visual_style']}. "
+                        f"STRICTLY PURE TEXTLESS BACKGROUND ARTWORK — zero humans, zero words, zero letters, zero labels anywhere."
+                    )
+            elif has_hindi_script:
                 prompt = (
                     f"Create a dramatic 16:9 YouTube thumbnail background for '{topic}' ({niche}). "
                     f"Keep the {side_word} as deep dark blurred bokeh atmosphere. "
@@ -638,20 +895,21 @@ def generate_high_ctr_thumbnail(
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
                 prefer_flow_local=prefer_flow_local,
+                aspect_ratio=ar,
             )
             if raw_bytes:
-                ai_pil = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+                ai_pil = _fit_cover_rgba(Image.open(io.BytesIO(raw_bytes)), out_w, out_h)
                 primary_portrait = clean_portraits[0] if clean_portraits else None
                 if primary_portrait:
                     ai_pil = _paste_clean_real_portrait(
-                        ai_pil, primary_portrait, creator_side=creator_side, accent_rgb=acc_rgb
+                        ai_pil, primary_portrait, creator_side=creator_side, accent_rgb=acc_rgb, aspect_ratio=ar
                     )
                 if has_hindi_script:
                     ai_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
-                    return output_png_path, f"real_photo_hindi_{eng}"
+                    return output_png_path, f"real_photo_hindi_{ar}_{eng}"
                 try:
                     clean_base_p = output_png_path.with_name(f"{output_png_path.stem}_clean_base.png")
-                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(clean_base_p, format="PNG", optimize=True)
+                    ai_pil.convert("RGB").save(clean_base_p, format="PNG", optimize=True)
                 except Exception:
                     pass
                 final_pil = _apply_high_ctr_typography_overlay(
@@ -662,33 +920,39 @@ def generate_high_ctr_thumbnail(
                     niche=niche,
                     include_creator_avatar=True,
                     creator_side=creator_side,
+                    aspect_ratio=ar,
                 )
                 final_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
-                return output_png_path, f"real_photo_cutout_{eng}"
+                return output_png_path, f"real_photo_cutout_{ar}_{eng}"
 
         else:
-            # AI STUDIO PORTRAIT MODE (`gemini-3-pro-image` using ONLY clean studio photos image_13 & image_14)
+            # AI STUDIO PORTRAIT MODE (`gemini-3-pro-image`)
+            orient_phrase = "9:16 VERTICAL portrait YouTube Shorts" if is_vert else "16:9 widescreen YouTube"
+            pos_phrase = (
+                "Position him centered in the lower half looking up toward dramatic glowing visuals"
+                if is_vert
+                else f"Position him on the {side_word} gesturing smoothly toward the {other_side}"
+            )
+            text_zone = "centered cleanly inside the upper dark 25% area" if is_vert else f"on the upper {other_side}"
             if has_hindi_script:
                 prompt = (
-                    f"Create an ultra-polished 16:9 YouTube thumbnail featuring the exact Indian male creator "
+                    f"Create an ultra-polished {orient_phrase} thumbnail featuring the exact Indian male creator "
                     f"from these two reference studio portraits — preserving his exact natural face, glasses, "
                     f"neatly trimmed beard, youthful warm skin tone, and hairstyle with flattering soft key lighting. "
-                    f"Position him on the {side_word} wearing a crisp tailored dark charcoal Nehru jacket over a "
-                    f"black collared shirt, with a warm, confident, engaging smile, gesturing smoothly toward the {other_side}. "
-                    f"On the lower {other_side}, render dramatic glowing 3D visuals representing '{topic}': {graphic_concept}. "
-                    f"On the upper {other_side}, render bold, accurately spelled glowing gold & white Hindi Devanagari "
+                    f"{pos_phrase}, wearing a crisp tailored dark charcoal Nehru jacket over a black collared shirt. "
+                    f"Render dramatic glowing 3D visuals representing '{topic}': {graphic_concept}. "
+                    f"{text_zone}, render bold, accurately spelled glowing gold & white Hindi Devanagari "
                     f"title '{headline}' with a small crimson pill badge '{badge_label}' above it. "
                     f"Style: {prof['visual_style']}. Zero other random text or watermarks."
                 )
             else:
                 prompt = (
-                    f"Create an ultra-polished 16:9 widescreen studio photograph featuring the exact Indian male creator "
+                    f"Create an ultra-polished {orient_phrase} studio photograph featuring the exact Indian male creator "
                     f"from these two reference portraits — preserving his exact natural face, glasses, neatly trimmed beard, "
                     f"youthful flattering skin tone, and hairstyle with soft commercial key lighting and rim glow. "
-                    f"Position him on the {side_word} wearing a sharp tailored dark charcoal Nehru jacket over a black shirt, "
-                    f"with a warm confident charismatic expression, gesturing smoothly toward the lower {other_side}. "
-                    f"On the lower {other_side}, render vivid glowing 3D conceptual visuals representing '{topic}': {graphic_concept}. "
-                    f"Keep the upper {other_side} as deep dark empty starry/bokeh negative atmosphere. "
+                    f"{pos_phrase}, wearing a sharp tailored dark charcoal Nehru jacket over a black shirt. "
+                    f"Render vivid glowing 3D conceptual visuals representing '{topic}': {graphic_concept}. "
+                    f"Keep the {'top 30%' if is_vert else f'upper {other_side}'} as deep dark empty bokeh negative atmosphere. "
                     f"Style: {prof['visual_style']}. STRICTLY COMPLETELY TEXTLESS PHOTOGRAPH — zero words, zero letters, zero labels anywhere."
                 )
             raw_bytes, eng = _call_ai_image_generation(
@@ -698,17 +962,16 @@ def generate_high_ctr_thumbnail(
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
                 prefer_flow_local=prefer_flow_local,
+                aspect_ratio=ar,
             )
             if raw_bytes:
-                ai_pil = Image.open(io.BytesIO(raw_bytes)).convert("RGBA")
+                ai_pil = _fit_cover_rgba(Image.open(io.BytesIO(raw_bytes)), out_w, out_h)
                 if has_hindi_script:
-                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(
-                        output_png_path, format="PNG", optimize=True
-                    )
-                    return output_png_path, f"ai_pro_avatar_hindi_{eng}"
+                    ai_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
+                    return output_png_path, f"ai_pro_avatar_hindi_{ar}_{eng}"
                 try:
                     clean_base_p = output_png_path.with_name(f"{output_png_path.stem}_clean_base.png")
-                    ai_pil.resize((1920, 1080), Image.Resampling.LANCZOS).convert("RGB").save(clean_base_p, format="PNG", optimize=True)
+                    ai_pil.convert("RGB").save(clean_base_p, format="PNG", optimize=True)
                 except Exception:
                     pass
                 final_pil = _apply_high_ctr_typography_overlay(
@@ -719,55 +982,47 @@ def generate_high_ctr_thumbnail(
                     niche=niche,
                     include_creator_avatar=True,
                     creator_side=creator_side,
+                    aspect_ratio=ar,
                 )
                 final_pil.convert("RGB").save(output_png_path, format="PNG", optimize=True)
-                return output_png_path, f"ai_pro_avatar_{eng}"
+                return output_png_path, f"ai_pro_avatar_{ar}_{eng}"
 
-    # $0 Real Scene Backdrop Compositor (uses attached Flow 0-cr image, stock photo, or extracted video frame)
+    # $0 Real Scene Backdrop Compositor (native 16:9 OR native 9:16 vertical poster — NEVER crops text!)
     primary_portrait = clean_portraits[0] if (include_creator_avatar and clean_portraits) else None
     if custom_backdrop_path is not None and Path(custom_backdrop_path).exists():
         try:
             with Image.open(custom_backdrop_path) as raw_bd:
-                bd_rgba = raw_bd.convert("RGBA")
-                src_w, src_h = bd_rgba.size
-                target_ratio = 1920.0 / 1080.0
-                cur_ratio = src_w / float(max(1, src_h))
-                if cur_ratio > target_ratio:
-                    new_w = int(round(src_h * target_ratio))
-                    x0 = max(0, (src_w - new_w) // 2)
-                    bd_cropped = bd_rgba.crop((x0, 0, x0 + new_w, src_h))
-                else:
-                    new_h = int(round(src_w / target_ratio))
-                    y0 = max(0, (src_h - new_h) // 2)
-                    bd_cropped = bd_rgba.crop((0, y0, src_w, y0 + new_h))
-                bd_1080 = bd_cropped.resize((1920, 1080), Image.Resampling.LANCZOS)
+                bd_sized = _fit_cover_rgba(raw_bd, out_w, out_h)
             if include_creator_avatar and primary_portrait and primary_portrait.exists():
-                bd_1080 = _paste_clean_real_portrait(
-                    bd_1080,
+                bd_sized = _paste_clean_real_portrait(
+                    bd_sized,
                     primary_portrait,
                     creator_side=creator_side,
                     accent_rgb=acc_rgb,
+                    aspect_ratio=ar,
                 )
             final_bd = _apply_high_ctr_typography_overlay(
-                bd_1080,
+                bd_sized,
                 headline=headline,
                 badge_label=badge_label,
                 topic=topic,
                 niche=niche,
                 include_creator_avatar=include_creator_avatar,
                 creator_side=creator_side,
+                aspect_ratio=ar,
             )
             final_bd.convert("RGB").save(output_png_path, format="PNG", optimize=True)
-            return output_png_path, "zero_cost_scene_backdrop"
+            return output_png_path, ("zero_cost_scene_backdrop_9:16" if is_vert else "zero_cost_scene_backdrop")
         except Exception as exc:
             logger.debug("Custom scene backdrop thumbnail fell back to studio compositor: %s", exc)
 
-    # Offline / local studio compositor fallback
+    # Offline / local studio compositor fallback (native 16:9 OR native 9:16!)
     fallback_bg = _build_local_fallback_backdrop(
         niche=niche,
         include_creator_avatar=include_creator_avatar,
         creator_side=creator_side,
         portrait_path=primary_portrait,
+        aspect_ratio=ar,
     )
     final_fb = _apply_high_ctr_typography_overlay(
         fallback_bg,
@@ -777,6 +1032,7 @@ def generate_high_ctr_thumbnail(
         niche=niche,
         include_creator_avatar=include_creator_avatar,
         creator_side=creator_side,
+        aspect_ratio=ar,
     )
     final_fb.convert("RGB").save(output_png_path, format="PNG", optimize=True)
-    return output_png_path, "local_studio_compositor"
+    return output_png_path, ("local_studio_compositor_9:16" if is_vert else "local_studio_compositor")

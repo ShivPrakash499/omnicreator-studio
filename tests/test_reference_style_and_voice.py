@@ -432,6 +432,71 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
             self.assertIn("● सूत्रधार", txt)
             self.assertIn("● Bal Krishna", txt)
 
+    def test_native_9x16_shorts_thumbnail_generation_and_cover_fit(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from render_engine.thumbnail_studio import _fit_cover_rgba, generate_high_ctr_thumbnail
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1) Offline compositor native 9:16 Shorts cover -> exact 1080x1920
+            out_9x16 = td_p / "thumb_9x16.png"
+            p9, eng9 = generate_high_ctr_thumbnail(
+                out_9x16,
+                topic="How Stripe Handles 10,000 Payments/Sec",
+                niche="AI & Tech Explained",
+                headline="10,000 TPS SECRET",
+                badge_label="SYSTEM DESIGN",
+                graphic_concept="Glowing payment pipeline",
+                use_ai_image_api=False,
+                aspect_ratio="9:16",
+            )
+            self.assertEqual(p9, out_9x16)
+            self.assertIn("9:16", eng9)
+            with Image.open(p9) as im9:
+                self.assertEqual(im9.size, (1080, 1920))
+
+            # 2) Landscape 16:9 custom backdrop -> cover-fitted native 1080x1920 (no squishing!)
+            bd_16x9 = td_p / "scene_frame_16x9.png"
+            Image.new("RGB", (1920, 1080), (18, 42, 84)).save(bd_16x9, format="PNG")
+            out_9x16_bd = td_p / "thumb_9x16_from_bd.png"
+            p9_bd, eng9_bd = generate_high_ctr_thumbnail(
+                out_9x16_bd,
+                topic="Why 30-Year Mortgages Cost Double",
+                niche="Personal Finance & Investing",
+                headline="MORTGAGE TRAP",
+                badge_label="MONEY MATH",
+                graphic_concept="Compound curve",
+                use_ai_image_api=False,
+                custom_backdrop_path=bd_16x9,
+                aspect_ratio="9:16",
+            )
+            self.assertIn("9:16", eng9_bd)
+            with Image.open(p9_bd) as im9_bd:
+                self.assertEqual(im9_bd.size, (1080, 1920))
+
+            # 3) Standard 16:9 Long Video thumbnail -> exact 1920x1080
+            out_16x9 = td_p / "thumb_16x9.png"
+            p16, eng16 = generate_high_ctr_thumbnail(
+                out_16x9,
+                topic="How Stripe Handles 10,000 Payments/Sec",
+                niche="AI & Tech Explained",
+                headline="10,000 TPS SECRET",
+                badge_label="SYSTEM DESIGN",
+                graphic_concept="Glowing payment pipeline",
+                use_ai_image_api=False,
+                aspect_ratio="16:9",
+            )
+            self.assertEqual(eng16, "local_studio_compositor")
+            with Image.open(p16) as im16:
+                self.assertEqual(im16.size, (1920, 1080))
+
+            # 4) Aspect-preserving cover-fit check (1:1 -> 9:16 preserves exact target size)
+            sq = Image.new("RGBA", (1024, 1024), (20, 40, 80, 255))
+            fitted = _fit_cover_rgba(sq, 1080, 1920)
+            self.assertEqual(fitted.size, (1080, 1920))
+
 
 if __name__ == "__main__":
     unittest.main()

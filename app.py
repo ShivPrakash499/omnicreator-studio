@@ -1621,11 +1621,14 @@ def _render_thumbnail_regenerator_box(
     avatar_mode_default: str = "real_photo",
     creator_side_default: str = "left",
     backdrop_hint: Optional[Path] = None,
+    aspect_ratio: str = "16:9",
 ) -> None:
-    """Universal Nano Banana Thumbnail Regenerator (works in $0 Animated, Flow, Cloud, & Step 4)."""
-    with st.expander("🔄 Regenerate Thumbnail (Nano Banana Highest Tier)", expanded=False):
+    """Universal Nano Banana Thumbnail Regenerator — supports BOTH 16:9 HD & native 9:16 Shorts vertical covers."""
+    is_vert = str(aspect_ratio or "16:9").strip() == "9:16"
+    ar_lbl = "9:16 Shorts Cover" if is_vert else "16:9 Thumbnail"
+    with st.expander(f"🔄 Regenerate {ar_lbl} (Nano Banana Highest Tier)", expanded=False):
         st.caption(
-            f"Auto-selects highest Nano Banana model for your subscription: "
+            f"Generates a native `{'1080×1920 (9:16 Vertical)' if is_vert else '1920×1080 (16:9 HD)'}` poster using "
             f"`{' → '.join(get_nano_banana_model_chain('highest'))}` (or `Nano Banana 3 → Pro → 2.1` on local Flow)."
         )
         r_c1, r_c2 = st.columns([1.4, 1.0])
@@ -1660,7 +1663,7 @@ def _render_thumbnail_regenerator_box(
             key=f"{key_prefix}in_th_concept_{pid}",
         )
         if st.button(
-            "🔄 Regenerate High-CTR Thumbnail Now",
+            f"🔄 Regenerate Native {ar_lbl} Now",
             type="primary",
             use_container_width=True,
             key=f"{key_prefix}btn_regen_th_box_{pid}",
@@ -1679,7 +1682,7 @@ def _render_thumbnail_regenerator_box(
 
             mcp_u = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_ok = bool((probe_flow_mcp(mcp_u, fetch_status=False) or {}).get("reachable"))
-            with st.spinner("Generating fresh Nano Banana High-CTR thumbnail..."):
+            with st.spinner(f"Generating fresh Nano Banana native {ar_lbl}..."):
                 out_th_p, th_eng = generate_high_ctr_thumbnail(
                     thumb_dest,
                     topic=a1_upd.topic,
@@ -1697,14 +1700,18 @@ def _render_thumbnail_regenerator_box(
                     flow_mcp_url=mcp_u,
                     prefer_flow_local=mcp_ok,
                     cinema_preset=st.session_state.get("omni_cinema_preset", ""),
+                    aspect_ratio="9:16" if is_vert else "16:9",
                 )
             # Update agent3_output if already present
             cur_a3 = st.session_state.get("agent3_output")
             if isinstance(cur_a3, dict):
-                cur_a3["thumbnail_16x9_path"] = str(out_th_p)
+                if is_vert:
+                    cur_a3["thumbnail_9x16_path"] = str(out_th_p)
+                else:
+                    cur_a3["thumbnail_16x9_path"] = str(out_th_p)
                 st.session_state["agent3_output"] = cur_a3
                 db.update_project_stage(pid, agent3_data=cur_a3)
-            st.toast(f"Thumbnail regenerated via {th_eng}!", icon="🖼️")
+            st.toast(f"{ar_lbl} regenerated via {th_eng}!", icon="🖼️")
             st.rerun()
 
 
@@ -7297,12 +7304,20 @@ elif step == 3:
 
             if regen_thumb:
                 a3_existing = st.session_state.get("agent3_output")
-                thumb_dest = (
-                    Path(a3_existing["thumbnail_16x9_path"])
-                    if a3_existing and a3_existing.get("thumbnail_16x9_path")
-                    else cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "renders" / "thumbnail_16x9.png"
-                )
-                with st.status("🖼️ Designing your new thumbnail...", expanded=True) as th_st:
+                regen_ar = "9:16" if is_short_only_s3 else "16:9"
+                if is_short_only_s3:
+                    thumb_dest = (
+                        Path(a3_existing["thumbnail_9x16_path"])
+                        if a3_existing and a3_existing.get("thumbnail_9x16_path")
+                        else cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "renders" / "thumbnail_9x16_short.png"
+                    )
+                else:
+                    thumb_dest = (
+                        Path(a3_existing["thumbnail_16x9_path"])
+                        if a3_existing and a3_existing.get("thumbnail_16x9_path")
+                        else cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "renders" / "thumbnail_16x9.png"
+                    )
+                with st.status(f"🖼️ Designing your new {regen_ar} thumbnail...", expanded=True) as th_st:
                     st.write("🎨 Composing high-contrast artwork & headline...")
                     t_path, _ = generate_high_ctr_thumbnail(
                         thumb_dest,
@@ -7319,9 +7334,17 @@ elif step == 3:
                         nano_banana_tier="highest",
                         flow_mcp_url=st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                         cinema_preset=cinema_preset_s3,
+                        aspect_ratio=regen_ar,
                     )
-                    th_st.update(label="✅ Thumbnail ready!", state="complete", expanded=False)
-                st.image(str(t_path), caption="Updated Video Thumbnail", use_container_width=True)
+                    if isinstance(a3_existing, dict):
+                        if is_short_only_s3:
+                            a3_existing["thumbnail_9x16_path"] = str(t_path)
+                        else:
+                            a3_existing["thumbnail_16x9_path"] = str(t_path)
+                        st.session_state["agent3_output"] = a3_existing
+                        db.update_project_stage(pid, agent3_data=a3_existing)
+                    th_st.update(label=f"✅ {regen_ar} Thumbnail ready!", state="complete", expanded=False)
+                st.image(str(t_path), caption=f"Updated {regen_ar} Thumbnail", width=260 if is_short_only_s3 else None, use_container_width=(not is_short_only_s3))
 
         # Solid Structured Production Progress Deck
         stage_jobs = db.get_project_jobs(pid, job_type="media_stage")
@@ -7421,15 +7444,21 @@ elif step == 3:
                             use_container_width=True,
                             key=f"dl_thumb_{pid}",
                         )
+                    t9_short_only_dest = (
+                        Path(a3.thumbnail_9x16_path)
+                        if a3.thumbnail_9x16_path
+                        else Path(a3.project_dir) / "renders" / "thumbnail_9x16_short.png"
+                    )
                     _render_thumbnail_regenerator_box(
                         pid=pid,
                         a1=a1,
-                        thumb_dest=Path(a3.thumbnail_16x9_path),
+                        thumb_dest=t9_short_only_dest,
                         cfg=cfg,
-                        key_prefix="s3_fin_",
+                        key_prefix="s3_fin_9x16_",
                         include_avatar_default=include_avatar_thumb,
                         avatar_mode_default=avatar_thumb_mode,
                         creator_side_default=creator_side,
+                        aspect_ratio="9:16",
                     )
             else:
                 st.success(
@@ -7471,6 +7500,7 @@ elif step == 3:
                         include_avatar_default=include_avatar_thumb,
                         avatar_mode_default=avatar_thumb_mode,
                         creator_side_default=creator_side,
+                        aspect_ratio="16:9",
                     )
 
                 # Resolve any Extra Highlight Shorts extracted alongside the Hook Short
@@ -7511,9 +7541,33 @@ elif step == 3:
                     with sh_c2:
                         st.markdown("**Video Chapters:**")
                         st.code(a3.exact_chapters_text, language="text")
-                        if a3.thumbnail_9x16_path and Path(a3.thumbnail_9x16_path).exists():
-                            st.markdown("**📱 9:16 Shorts Thumbnail:**")
-                            st.image(a3.thumbnail_9x16_path, width=200)
+                        t9_exp_dest = (
+                            Path(a3.thumbnail_9x16_path)
+                            if a3.thumbnail_9x16_path
+                            else Path(a3.project_dir) / "renders" / "thumbnail_9x16_short.png"
+                        )
+                        if t9_exp_dest.exists():
+                            st.markdown("**📱 Native 9:16 Shorts Cover Thumbnail (1080×1920):**")
+                            st.image(str(t9_exp_dest), width=220)
+                            st.download_button(
+                                "⬇️ Download 9:16 Shorts Cover (.png)",
+                                data=lambda p=str(t9_exp_dest): Path(p).read_bytes(),
+                                file_name="thumbnail_9x16_short.png",
+                                mime="image/png",
+                                use_container_width=True,
+                                key=f"dl_thumb_9x16_{pid}",
+                            )
+                        _render_thumbnail_regenerator_box(
+                            pid=pid,
+                            a1=a1,
+                            thumb_dest=t9_exp_dest,
+                            cfg=cfg,
+                            key_prefix="s3_short9x16_",
+                            include_avatar_default=include_avatar_thumb,
+                            avatar_mode_default=avatar_thumb_mode,
+                            creator_side_default=creator_side,
+                            aspect_ratio="9:16",
+                        )
                         char_anchor_img = Path(a3.project_dir) / "renders" / "character_anchor.png"
                         if char_anchor_img.exists():
                             st.markdown("**🎭 Locked Character Reference Face:**")
@@ -8042,10 +8096,11 @@ elif step == 4:
             )
 
             short_dur_str = short_candidates[0]["dur_label"] if short_candidates else f"{a3.shorts_duration_sec:.1f}s"
+            t9_default_s4 = Path(a3.project_dir) / "renders" / "thumbnail_9x16_short.png"
             resolved_short_thumb_p = (
                 Path(a3.thumbnail_9x16_path)
                 if (getattr(a3, "thumbnail_9x16_path", "") and Path(a3.thumbnail_9x16_path).exists())
-                else Path(a3.thumbnail_16x9_path)
+                else (t9_default_s4 if t9_default_s4.exists() else Path(a3.thumbnail_16x9_path))
             )
             if resolved_short_url:
                 st.markdown(
@@ -8084,16 +8139,23 @@ elif step == 4:
                     else "#### 📱 Step 2 of 2: Publish Viral / Hook Short (9:16) Linking to Full Video"
                 )
 
-            if is_short_only_s4:
-                if _safe_file_size(resolved_short_thumb_p) > 1024:
-                    st.image(str(resolved_short_thumb_p), width=220, caption="Current Shorts Cover Thumbnail")
-                _render_thumbnail_regenerator_box(
-                    pid=pid,
-                    a1=a1,
-                    thumb_dest=Path(a3.thumbnail_16x9_path),
-                    cfg=cfg,
-                    key_prefix="s4_pub_",
-                )
+            t9_pub_dest = (
+                Path(a3.thumbnail_9x16_path)
+                if getattr(a3, "thumbnail_9x16_path", "")
+                else Path(a3.project_dir) / "renders" / "thumbnail_9x16_short.png"
+            )
+            if _safe_file_size(t9_pub_dest) > 1024:
+                st.image(str(t9_pub_dest), width=220, caption="Native 9:16 Shorts Cover Thumbnail (1080×1920)")
+            elif _safe_file_size(resolved_short_thumb_p) > 1024 and is_short_only_s4:
+                st.image(str(resolved_short_thumb_p), width=220, caption="Current Shorts Cover Thumbnail")
+            _render_thumbnail_regenerator_box(
+                pid=pid,
+                a1=a1,
+                thumb_dest=t9_pub_dest,
+                cfg=cfg,
+                key_prefix="s4_pub_9x16_",
+                aspect_ratio="9:16",
+            )
 
             picked_short_lbl = st.selectbox(
                 "🎬 Choose Which 9:16 Short to Publish:",
