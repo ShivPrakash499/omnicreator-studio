@@ -168,6 +168,7 @@ from backend.config import (
     CINEMA_STYLE_PRESETS,
     DEFAULT_BGM_PRESET,
     DEFAULT_CINEMA_PRESET,
+    DHARMAGATHA_COMIC_PRESET,
     FLOW_SANITIZER_VERSION,
     SFX_AUDIO_PROFILES,
     SUPPORTED_LANGUAGES,
@@ -180,6 +181,8 @@ from backend.config import (
     get_free_stock_api_keys,
     get_language_voice_profile,
     get_nano_banana_model_chain,
+    is_comic_visual_preset,
+    is_dharmagatha_channel,
     is_tutorial_video,
     sanitize_slug,
     sync_streamlit_secrets_to_env,
@@ -1390,15 +1393,15 @@ def _load_ui_asset_b64(filename: str) -> str:
 STUDIO_TEMPLATES: List[Dict[str, Any]] = [
     {
         "id": "mythology",
-        "title": "Epic Mythology & Devotional",
-        "badge": "STORYTELLING",
+        "title": "Epic Mythology & Comic Katha (DharmaGatha)",
+        "badge": "COMIC KATHA",
         "length_lbl": "6.0 min · 16:9 + 9:16",
-        "desc": "High-retention ancient Indian katha & devotional cinema with locked characters and temple ambience.",
+        "desc": "Amar Chitra Katha / Graphic India mythic comic visuals with locked characters, motion-comic panels & temple ambience.",
         "image": "tpl_mythology.jpg",
         "niche": "Religious & Devotional",
         "language": "Hindi (Expressive Storytelling)",
         "minutes": 6.0,
-        "cinema": "🎬 Hollywood IMAX Documentary (Default)",
+        "cinema": DHARMAGATHA_COMIC_PRESET,
         "sample_topic": "महादेव का अनसुना रहस्य: क्यों देवता और असुर दोनों झुकते हैं?",
     },
     {
@@ -1631,6 +1634,7 @@ def _render_thumbnail_regenerator_box(
                     nano_banana_tier=nb_tier_choice,
                     flow_mcp_url=mcp_u,
                     prefer_flow_local=mcp_ok,
+                    cinema_preset=st.session_state.get("omni_cinema_preset", ""),
                 )
             # Update agent3_output if already present
             cur_a3 = st.session_state.get("agent3_output")
@@ -4121,14 +4125,20 @@ if step == 0:
                             new_ctitle,
                             force=not bool(st.session_state.get("agent1_output")),
                         )
-                        # Smart auto-suggest Religious & Devotional BGM if channel looks devotional without explicit preset
+                        # Smart auto-suggest Religious & Devotional BGM + Indian Mythic Comic Visuals for DharmaGatha!
                         low_c = new_ctitle.lower()
                         ch_prof_sw = db.get_channel_profile(new_cid) or {}
-                        if not (ch_prof_sw.get("default_bgm_preset") or "").strip() and any(
-                            k in low_c for k in ("shyam", "bhakti", "dharm", "katha", "ram", "krishna", "shiv", "devotion", "spirit", "relig", "temple", "sanatan", "gita")
+                        if not (ch_prof_sw.get("default_bgm_preset") or "").strip() and (
+                            is_dharmagatha_channel(new_ctitle)
+                            or any(k in low_c for k in ("shyam", "bhakti", "dharm", "katha", "ram", "krishna", "shiv", "devotion", "spirit", "relig", "temple", "sanatan", "gita"))
                         ):
                             if "Religious & Devotional" in SUPPORTED_NICHES:
                                 st.session_state["omni_niche"] = "Religious & Devotional"
+                            if DHARMAGATHA_COMIC_PRESET in CINEMA_STYLE_PRESETS:
+                                st.session_state["omni_cinema_preset"] = DHARMAGATHA_COMIC_PRESET
+                                st.session_state["input_cinema_preset_s1"] = DHARMAGATHA_COMIC_PRESET
+                                st.session_state["cinema_preset_s2"] = DHARMAGATHA_COMIC_PRESET
+                                st.session_state["render_cinema_preset_sel"] = DHARMAGATHA_COMIC_PRESET
                             for b_k in BGM_SCORE_PRESETS.keys():
                                 if "Indian Devotional" in b_k:
                                     st.session_state["omni_bgm_preset"] = b_k
@@ -5964,17 +5974,23 @@ elif step == 3:
                         key=f"s3_zc_tts_{pid}",
                     )
                 with zc_o2:
+                    is_comic_s3 = is_comic_visual_preset(cinema_preset_s3) or is_dharmagatha_channel(active_ch_title_s3, a1.niche)
+                    anim_opts_s3 = ["motion_comic_panel_fx", "cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"]
                     zc_anim_style = st.selectbox(
                         "🎞️ Image Animation Effect:",
-                        options=["cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"],
-                        index=0,
+                        options=anim_opts_s3,
+                        index=0 if is_comic_s3 else 1,
                         format_func=lambda v: (
-                            "🎬 Cinematic 6-Move Ken Burns + Vignette FX"
-                            if v == "cinematic_ken_burns_fx"
+                            "💥 Motion-Comic Panel Zoom, Ink Border & Punchy Grade (DharmaGatha)"
+                            if v == "motion_comic_panel_fx"
                             else (
-                                "🔥 Dramatic Zoom + Film Grain FX"
-                                if v == "dramatic_zoom_fx"
-                                else "🕊️ Gentle Horizontal Pan & Fade"
+                                "🎬 Cinematic 6-Move Ken Burns + Vignette FX"
+                                if v == "cinematic_ken_burns_fx"
+                                else (
+                                    "🔥 Dramatic Zoom + Film Grain FX"
+                                    if v == "dramatic_zoom_fx"
+                                    else "🕊️ Gentle Horizontal Pan & Fade"
+                                )
                             )
                         ),
                         key=f"s3_zc_anim_fx_{pid}",
@@ -7123,6 +7139,7 @@ elif step == 3:
                         use_ai_image_api=True,
                         nano_banana_tier="highest",
                         flow_mcp_url=st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                        cinema_preset=cinema_preset_s3,
                     )
                     th_st.update(label="✅ Thumbnail ready!", state="complete", expanded=False)
                 st.image(str(t_path), caption="Updated Video Thumbnail", use_container_width=True)

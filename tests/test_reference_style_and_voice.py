@@ -182,6 +182,37 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
         reloaded = Agent3Output.model_validate(dumped)
         self.assertEqual(reloaded.extra_shorts[1]["title"], "Short #02 — Ledger")
 
+    def test_dharmagatha_comic_preset_and_prompt_generation(self) -> None:
+        from backend.config import (
+            CINEMA_STYLE_PRESETS,
+            DHARMAGATHA_COMIC_PRESET,
+            build_cinematic_video_prompt,
+            is_comic_visual_preset,
+            is_dharmagatha_channel,
+            parse_characters_from_bible,
+        )
+
+        self.assertIn(DHARMAGATHA_COMIC_PRESET, CINEMA_STYLE_PRESETS)
+        self.assertTrue(is_comic_visual_preset(DHARMAGATHA_COMIC_PRESET))
+        self.assertFalse(is_comic_visual_preset("🎬 Hollywood IMAX Documentary (Default)"))
+        self.assertTrue(is_dharmagatha_channel("DharmaGatha (धर्मगाथा)"))
+        self.assertFalse(is_dharmagatha_channel("CoreArc Systems"))
+
+        comic_p = build_cinematic_video_prompt(
+            "Lord Krishna stands beside Arjuna on the golden chariot at twilight Kurukshetra.",
+            niche="Religious & Devotional",
+            cinema_preset=DHARMAGATHA_COMIC_PRESET,
+        )
+        self.assertIn("graphic novel", comic_p.lower())
+        self.assertIn("zero speech bubbles", comic_p.lower())
+
+        chars = parse_characters_from_bible(
+            "Shri Krishna: serene blue-hued divine charioteer with peacock crown and saffron pitambara",
+            cinema_preset=DHARMAGATHA_COMIC_PRESET,
+        )
+        self.assertEqual(len(chars), 1)
+        self.assertIn("graphic novel", chars[0]["portrait_prompt"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

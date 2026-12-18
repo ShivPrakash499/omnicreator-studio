@@ -473,9 +473,26 @@ CINEMA_STYLE_PRESETS: Dict[str, Dict[str, str]] = {
         "color_grade": "Desaturated concrete steel-teal, stark chalky highlights, brooding thriller contrast",
         "motion_feel": "Urgent tight tracking turns, tense overhead blueprint reveals, and high-pressure close perspectives",
     },
+    "🎨 Indian Mythic Comic & Graphic Novel (DharmaGatha · Amar Chitra Katha)": {
+        "camera_rig": "Hand-inked Indian mythological graphic novel and classic comic book art aesthetic (Amar Chitra Katha meets Graphic India & Ramayana animated epic), bold crisp black ink linework, expressive painterly cel-shading, dynamic heroic panel composition, zero speech bubbles",
+        "lighting_signature": "Radiant golden divine aura haloes, bold chiaroscuro ink shadows, glowing cel-shaded brass temple lamps, dramatic saffron-and-indigo mythic rim light, subtle kinetic impact lines",
+        "color_grade": "Vivid royal saffron gold, deep twilight temple indigo, vermilion crimson, peacock teal, and rich warm parchment highlights with crisp comic ink outlines",
+        "motion_feel": "Punchy motion-comic panel glides, dramatic heroic zoom-ins, layered parallax pushes, and mythic reveal beats",
+    },
 }
 
 DEFAULT_CINEMA_PRESET: str = "🎬 Hollywood IMAX Documentary (Default)"
+DHARMAGATHA_COMIC_PRESET: str = "🎨 Indian Mythic Comic & Graphic Novel (DharmaGatha · Amar Chitra Katha)"
+
+
+def is_comic_visual_preset(cinema_preset: Optional[str]) -> bool:
+    low = (cinema_preset or "").strip().lower()
+    return any(tok in low for tok in ("comic", "graphic novel", "amar chitra", "dharmagatha", "anime", "illustrated"))
+
+
+def is_dharmagatha_channel(channel_title: str = "", niche: str = "") -> bool:
+    ch = (channel_title or "").strip().lower()
+    return any(tok in ch for tok in ("dharmagatha", "dharma gatha", "धर्मगाथा", "katha", "bhakti", "sanatan"))
 
 # Dedicated Selectable Background Music / Film Score Styles (powered by Vertex AI `lyria-002` + Custom Upload)
 BGM_SCORE_PRESETS: Dict[str, str] = {
@@ -821,11 +838,18 @@ def build_cinematic_video_prompt(
         cam_desc = safe_cam if safe_cam and len(safe_cam) > 20 else choreo["camera_move"]
         parts.append(f"Framing & Motion: {cam_desc}.")
 
-    # Inject theatrical lighting & color grade if not already specified
+    # Inject theatrical or graphic-novel comic lighting & color grade
+    is_comic_look = is_comic_visual_preset(cinema_preset)
     has_lighting_grade = any(
-        tok in low for tok in ("chiaroscuro", "volumetric", "color grade", "film aesthetic", "dynamic range", "rim light", "sunbeams")
+        tok in low for tok in ("chiaroscuro", "volumetric", "color grade", "film aesthetic", "dynamic range", "rim light", "sunbeams", "ink linework", "graphic novel", "cel-shad")
     )
-    if not has_lighting_grade:
+    if is_comic_look:
+        parts.append(
+            f"Art Style & Comic Look: {preset['camera_rig']}; {preset['lighting_signature']}; {preset['color_grade']}. "
+            "Strictly hand-inked 2D/2.5D Indian mythological graphic novel illustration — bold black ink outlines, "
+            "expressive cel-shaded gouache brushwork, heroic mythic proportions, ZERO speech bubbles, ZERO comic caption boxes, ZERO sound-effect text."
+        )
+    elif not has_lighting_grade:
         parts.append(
             f"Look & Lighting: {preset['camera_rig']}; {preset['lighting_signature']}; "
             f"{preset['color_grade']}. Visual tone anchored to {prof['visual_style']}."
@@ -848,12 +872,22 @@ def build_cinematic_video_prompt(
     )
 
     dur_int = max(4, min(12, int(round(duration_sec))))
-    aspect_phrase = "16:9 widescreen theatrical" if aspect_ratio == "16:9" else "9:16 vertical cinematic"
+    aspect_phrase = (
+        ("16:9 widescreen motion-comic panel" if aspect_ratio == "16:9" else "9:16 vertical motion-comic panel")
+        if is_comic_look
+        else ("16:9 widescreen theatrical" if aspect_ratio == "16:9" else "9:16 vertical cinematic")
+    )
+    comic_neg = (
+        "NEGATIVE PROMPT BLACKLIST: speech bubbles, comic text boxes, word balloons, onomatopoeia text, "
+        "video camera, modern tech, blurry low resolution, floating text, foreign letters, watermarks."
+        if is_comic_look
+        else NEGATIVE_PROMPT_BLACKLIST
+    )
     parts.append(
         f"Execution: Single unbroken continuous {dur_int}-second {aspect_phrase} shot with lived-in natural micro-motion "
-        f"(drifting atmospheric haze, realistic reflections, fluid physics). No scene cuts, no split screens, "
+        f"(drifting embers, billowing robes, flickering lamp glow). No scene cuts, no split screens, "
         f"no UI overlays. {STRICT_PHYSICAL_REALISM_AND_NO_CAMERA_RULE} {STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE} "
-        f"{NEGATIVE_PROMPT_BLACKLIST}"
+        f"{comic_neg}"
     )
     return " ".join(parts)
 
@@ -861,6 +895,7 @@ def build_cinematic_video_prompt(
 def parse_characters_from_bible(
     character_bible: str,
     character_anchor_prompt: str = "",
+    cinema_preset: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Parses one or more recurring characters from `character_bible` (e.g.,
@@ -926,13 +961,22 @@ def parse_characters_from_bible(
         else:
             portrait_body = _scrub_camera_gear_and_anachronisms(f"{c_name}, {c_desc}").rstrip(".")
 
-        portrait_prompt = (
-            "Photorealistic 8K theatrical character reference portrait, waist-up three-quarter angle "
-            "looking clearly forward, crisp unobstructed facial features, natural warm skin texture, "
-            "soft even neutral lighting against a plain warm dark-gray backdrop (no scenery, no crowd, "
-            f"single person only): {portrait_body}. "
-            "ZERO cameras, ZERO modern gear, ZERO text, ZERO watermarks."
-        )
+        if is_comic_visual_preset(cinema_preset):
+            portrait_prompt = (
+                "Hand-inked Indian mythological graphic novel character design portrait (Amar Chitra Katha meets Graphic India style), "
+                "waist-up three-quarter angle looking clearly forward, bold crisp black ink linework, vibrant cel-shaded gouache colors, "
+                "clear unobstructed facial features, authentic tilak and traditional ornaments against a clean plain warm parchment-slate "
+                f"backdrop (no scenery, no crowd, single character only): {portrait_body}. "
+                "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
+            )
+        else:
+            portrait_prompt = (
+                "Photorealistic 8K theatrical character reference portrait, waist-up three-quarter angle "
+                "looking clearly forward, crisp unobstructed facial features, natural warm skin texture, "
+                "soft even neutral lighting against a plain warm dark-gray backdrop (no scenery, no crowd, "
+                f"single person only): {portrait_body}. "
+                "ZERO cameras, ZERO modern gear, ZERO text, ZERO watermarks."
+            )
         parsed.append({
             "name": c_name,
             "tag": tag,
@@ -1011,7 +1055,7 @@ def format_flow_agent_memory_block(
     """
     prof = get_niche_profile(niche)
     preset = get_cinema_preset(cinema_preset)
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
     foley_palette = (custom_audio_lock or "").strip() or _default_soundscape_lock_for_niche(niche)
     if audio_lock_mode == "foley_and_bgm":
         bgm_desc = (bgm_style_reference or "").strip() or "subtle continuous cinematic underscore matching the story mood"
@@ -1027,9 +1071,14 @@ def format_flow_agent_memory_block(
             "so OMNI STUDIO can layer one unbroken seamless BGM track + locked narrator voiceover after sewing."
         )
 
+    is_comic_mem = is_comic_visual_preset(cinema_preset)
     lines: List[str] = [
         f"PROJECT: {topic} ({niche})",
-        f"VISUAL STYLE: 16:9 widescreen theatrical cinema, {preset['camera_rig']}. {prof['visual_style']}.",
+        (
+            f"VISUAL STYLE: 16:9 widescreen Indian mythological graphic novel & motion-comic animation, {preset['camera_rig']}. {preset['color_grade']}. ZERO speech bubbles, ZERO text boxes."
+            if is_comic_mem
+            else f"VISUAL STYLE: 16:9 widescreen theatrical cinema, {preset['camera_rig']}. {prof['visual_style']}."
+        ),
         "VIDEO DEFAULTS: Use Veo 3.1 - Lite (8s, 16:9 landscape, 1 output/scene — lowest credit cost: 5 credits/clip) as the default video model; only use Omni 1.2 Flash (360p, 8s, 1 output) if needed for multi-character scenes. Single unbroken continuous shot (no scene cuts, no split screens, no UI overlays).",
         audio_rule,
         "NAMING & ORDER RULE: Submit clips in strict numerical order (S01, S02, ...). After each batch finishes, rename each clip in the project library to S01, S02, ... if your asset tools allow renaming, AND always reply with a clean numbered list mapping Scene # -> exact Flow clip title so SceneBuilder assembly is instant.",
@@ -1064,7 +1113,7 @@ def format_flow_phase3_short_video_prompt(
     perfect for YouTube Shorts' 10–20s curiosity hook window!) using locked `@Characters`.
     """
     prof = get_niche_profile(niche)
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
 
     def _get_field(sc: Any, key: str, default: Any = "") -> Any:
         return getattr(sc, key, default) if hasattr(sc, key) else sc.get(key, default)
@@ -1162,6 +1211,7 @@ def format_flow_phase4_thumbnails_prompt(
     thumbnail_badge_label: str = "",
     thumbnail_graphic_concept: str = "",
     language_tone: str = "",
+    cinema_preset: Optional[str] = None,
 ) -> str:
     """
     Ready-to-paste Phase 4 prompt telling Google Flow Agent (using `Nano Banana Pro` + saved
@@ -1169,7 +1219,7 @@ def format_flow_phase4_thumbnails_prompt(
     YouTube Shorts thumbnail in PG-13 policy-safe, ultra-high-CTR theatrical quality.
     """
     prof = get_niche_profile(niche)
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
     safe_concept = sanitize_policy_safe_visual_text(
         _scrub_camera_gear_and_anachronisms(thumbnail_graphic_concept or f"Dramatic epic cinematic key art representing {topic}")
     )
@@ -1218,12 +1268,13 @@ def format_flow_agent_kickoff_prompt(
     character_bible: str = "",
     character_anchor_prompt: str = "",
     batch_size: int = 6,
+    cinema_preset: Optional[str] = None,
 ) -> str:
     """
     Returns a short, crystal-clear kickoff prompt to paste into Google Flow's
     Agent bar (`Describe your goal`) right after uploading the Holistic Master File.
     """
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
     first_end = min(total_scenes, batch_size)
     if chars:
         tag_list = ", ".join(ch["tag"] for ch in chars)
@@ -1394,7 +1445,7 @@ def build_flow_agent_copy_blocks(
     - `phase4_thumbnails_prompt`: Prompt instructing Flow Agent to generate BOTH 16:9 & 9:16 thumbnails with Nano Banana Pro
     - `kickoff`: Short kickoff prompt when uploading the full Master `.txt` file via `+`
     """
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
     memory_txt = format_flow_agent_memory_block(
         topic=topic,
         niche=niche,
@@ -1541,7 +1592,7 @@ def format_flow_prompts_export_txt(
     - Phase 3: Sewing prompt to assemble all clips in Flow's `Scenes` builder into ONE 16:9 master MP4
     - Phase 4: Thumbnail prompts for BOTH 16:9 Long Video & 9:16 Shorts covers (`Nano Banana Pro`)
     """
-    chars = parse_characters_from_bible(character_bible, character_anchor_prompt)
+    chars = parse_characters_from_bible(character_bible, character_anchor_prompt, cinema_preset=cinema_preset)
     memory_block = format_flow_agent_memory_block(
         topic=topic,
         niche=niche,

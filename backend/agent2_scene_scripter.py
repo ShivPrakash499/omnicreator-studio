@@ -33,6 +33,7 @@ from backend.config import (
     get_cinema_preset,
     get_genai_client,
     get_niche_profile,
+    is_comic_visual_preset,
     resolve_current_model,
 )
 from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec
@@ -352,6 +353,15 @@ def run_agent2_scene_scripting(
                 if (b.retention_device or "").strip()
             )
             channel_craft_block = _channel_narration_craft_guide(agent1)
+            comic_art_block = (
+                "INDIAN MYTHIC COMIC & GRAPHIC NOVEL VISUAL DIRECTION (ACTIVE FOR THIS PROJECT):\n"
+                "  - Describe EVERY `visual_prompt_veo_omni` as a bold, hand-inked Indian mythological comic book / graphic novel panel "
+                "(Amar Chitra Katha meets Graphic India illustrated epic style) with crisp black ink linework, dynamic heroic composition, "
+                "vibrant cel-shaded gouache colors (royal saffron gold, twilight temple indigo, vermilion crimson), glowing divine aura haloes, "
+                "and ZERO speech bubbles, ZERO comic caption boxes, and ZERO on-screen sound-effect letters!\n\n"
+                if is_comic_visual_preset(cinema_preset)
+                else ""
+            )
             prompt = (
                 f"You are Agent 2 — an Award-Winning Film Director & Vocal Scriptwriter inside OMNI STUDIO.\n"
                 f"Topic: {agent1.topic} | Niche: {agent1.niche} | Language & Tone: {agent1.language_tone}\n"
@@ -372,6 +382,7 @@ def run_agent2_scene_scripting(
                 f"Climax Misconception Reveal: {agent1.climax_misconception_aha}\n"
                 f"Chapter Retention Hooks (weave these curiosity loops & pattern interrupts naturally into the corresponding chapter's narration & visuals):\n{retention_hooks_summary}\n\n"
                 f"{channel_craft_block}"
+                f"{comic_art_block}"
                 f"{char_bible_block}"
                 f"{prev_story_block}"
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
@@ -531,7 +542,8 @@ def enhance_all_scenes_to_cinema(
                     f"Niche Visual Grammar: {prof['visual_style']}\n\n"
                     f"{char_bible_block}"
                     f"Rewrite `visual_prompt_veo_omni`, `camera_and_lighting_cue`, `sfx_cue`, and `features_main_character` "
-                    f"for each scene below into spotless 55-90 word PURE ASCII ENGLISH photorealistic single-take cinema prompts:\n"
+                    f"for each scene below into spotless 55-90 word PURE ASCII ENGLISH "
+                    f"{'vivid hand-inked Indian mythological graphic novel / comic book illustration prompts (Amar Chitra Katha meets Graphic India bold ink linework & cel-shaded gouache art, ZERO speech bubbles or text)' if is_comic_visual_preset(cinema_preset) else 'photorealistic single-take cinema prompts'}:\n"
                     f"- Alternate pure perspective scales across consecutive scenes (Wide Establishing, Low-Angle Forward Tracking, "
                     f"Intimate Macro Close-Up, Smooth Circular Orbital View, High Bird's-Eye Overhead, Graceful Slow-Motion Close-Up, "
                     f"Foreground Parallax, Horizon Pull-Back). NEVER mention camera brands or physical rigs ('ARRI', 'Panavision', "

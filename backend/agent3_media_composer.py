@@ -56,6 +56,7 @@ from backend.config import (
     get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
+    is_comic_visual_preset,
     is_tutorial_video,
     resolve_current_model,
     sanitize_slug,
@@ -443,6 +444,7 @@ def _generate_character_anchor_portrait(
     agent2: Agent2Output,
     reuse_existing: bool = False,
     nano_banana_tier: str = "highest",
+    cinema_preset: str = DEFAULT_CINEMA_PRESET,
     config: OmniStudioConfig,
 ) -> Tuple[Optional[Path], str]:
     """
@@ -514,13 +516,23 @@ def _generate_character_anchor_portrait(
         return None, effective_bible
 
     portrait_desc = anchor_prompt or effective_bible
-    studio_prompt = (
-        f"Photorealistic 8K cinematic character reference portrait, head-and-shoulders three-quarter angle looking "
-        f"clearly toward camera, sharp unobstructed facial features, natural warm human skin texture, crisp expressive "
-        f"eyes, soft even studio key lighting against a clean plain warm dark-gray neutral studio backdrop (NO scenery, "
-        f"NO crowd, NO text, NO watermarks, single person only): {portrait_desc}. "
-        f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
-    )
+    if is_comic_visual_preset(cinema_preset):
+        studio_prompt = (
+            f"Hand-inked Indian mythological comic book & graphic novel character reference portrait "
+            f"(Amar Chitra Katha meets Graphic India illustrated epic style), head-and-shoulders three-quarter angle "
+            f"looking clearly forward, bold crisp black ink outlines, rich cel-shaded gouache colors, expressive heroic "
+            f"features against a clean plain warm neutral parchment-slate backdrop (NO scenery, NO crowd, NO speech bubbles, "
+            f"NO text, NO watermarks, single character only): {portrait_desc}. "
+            f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
+        )
+    else:
+        studio_prompt = (
+            f"Photorealistic 8K cinematic character reference portrait, head-and-shoulders three-quarter angle looking "
+            f"clearly toward camera, sharp unobstructed facial features, natural warm human skin texture, crisp expressive "
+            f"eyes, soft even studio key lighting against a clean plain warm dark-gray neutral studio backdrop (NO scenery, "
+            f"NO crowd, NO text, NO watermarks, single person only): {portrait_desc}. "
+            f"{STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}"
+        )
 
     output_png.parent.mkdir(parents=True, exist_ok=True)
     v_creds, v_proj = get_vertex_adc_credentials()
@@ -656,16 +668,30 @@ def generate_scene_keyframe_image(
     char_note = f" Locked character appearance: {clean_bible}." if clean_bible else ""
 
     ar_label = "9:16 vertical portrait" if aspect_ratio == "9:16" else "16:9 widescreen"
-    kf_prompt = (
-        f"{safe_prompt} Photorealistic {ar_label} theatrical still, completely clean textless photography, "
-        f"zero video cameras, zero tripods, zero film crew, zero modern equipment, natural realistic anatomy."
-    )
-    kf_ref_prompt = (
-        f"CHARACTER IDENTITY LOCK: Generate a photorealistic {aspect_ratio} theatrical movie still featuring the "
-        "EXACT SAME person shown in the attached reference portrait — preserve the identical face, eyes, "
-        "jawline, age, hair, facial hair, forehead markings/tilak, and traditional attire/colors, placed "
-        f"naturally inside the scene below (do NOT copy the plain studio backdrop).{char_note}\n\n{kf_prompt}"
-    )
+    if is_comic_visual_preset(cinema_preset):
+        kf_prompt = (
+            f"{safe_prompt} Vivid {ar_label} Indian mythological comic book / graphic novel full-bleed panel illustration "
+            f"(Amar Chitra Katha meets Graphic India art style), bold crisp black ink linework, rich cel-shaded painterly "
+            f"gouache lighting, completely clean textless artwork with ZERO speech bubbles, ZERO comic caption boxes, "
+            f"ZERO sound-effect letters, zero cameras, zero modern gear."
+        )
+        kf_ref_prompt = (
+            f"COMIC CHARACTER IDENTITY LOCK: Generate a vivid {aspect_ratio} Indian mythological graphic novel / comic book panel "
+            "illustration (bold black ink linework, cel-shaded gouache colors) featuring the EXACT SAME illustrated character shown "
+            "in the attached reference portrait — preserve identical face, eyes, crown/hair, tilak, ornaments, and traditional robes, "
+            f"drawn dynamically inside the mythic scene below (do NOT copy the plain backdrop, ZERO speech bubbles or text).{char_note}\n\n{kf_prompt}"
+        )
+    else:
+        kf_prompt = (
+            f"{safe_prompt} Photorealistic {ar_label} theatrical still, completely clean textless photography, "
+            f"zero video cameras, zero tripods, zero film crew, zero modern equipment, natural realistic anatomy."
+        )
+        kf_ref_prompt = (
+            f"CHARACTER IDENTITY LOCK: Generate a photorealistic {aspect_ratio} theatrical movie still featuring the "
+            "EXACT SAME person shown in the attached reference portrait — preserve the identical face, eyes, "
+            "jawline, age, hair, facial hair, forehead markings/tilak, and traditional attire/colors, placed "
+            f"naturally inside the scene below (do NOT copy the plain studio backdrop).{char_note}\n\n{kf_prompt}"
+        )
 
     if not config.has_valid_gemini_key:
         if allow_fallback_plate:
@@ -881,6 +907,7 @@ def run_agent3_keyframe_preview_batch(
             agent2=agent2,
             reuse_existing=not regenerate_existing,
             nano_banana_tier=nano_banana_tier,
+            cinema_preset=cinema_preset,
             config=cfg,
         )
         if anchor_path and anchor_path.exists():
@@ -1073,7 +1100,8 @@ def _animate_still_image_cinematic(
             "-vf", vf,
         ]
     else:
-        max_z = 1.20 if style == "dramatic_zoom_fx" else 1.14
+        is_motion_comic = style == "motion_comic_panel_fx"
+        max_z = 1.24 if is_motion_comic else (1.20 if style == "dramatic_zoom_fx" else 1.14)
         step_z = max(0.0012, round((max_z - 1.0) / float(max(1, n_fr)), 6))
         if move_idx == 0:
             # Smooth dolly zoom-in centered
@@ -1095,7 +1123,18 @@ def _animate_still_image_cinematic(
             zp = f"z='min(zoom+{step_z * 0.85:.6f},1.15)':x='max(0,min(iw-iw/zoom,(iw-iw/zoom)*(on/{max(1, n_fr - 1):.1f})))':y='max(0,min(ih-ih/zoom,(ih-ih/zoom)*(on/{max(1, n_fr - 1):.1f})))'"
 
         grade_fx = "eq=contrast=1.06:saturation=1.10,vignette=PI/5"
-        if style == "dramatic_zoom_fx":
+        if is_motion_comic:
+            # Motion-Comic Panel FX: crisp ink-line unsharp, vivid graphic-novel color pop & royal saffron-gold + ink border!
+            b_outer = max(10, int(min(w, h) * 0.015))
+            b_inner_off = b_outer + 3
+            grade_fx = (
+                "unsharp=5:5:0.85:5:5:0.0,"
+                "eq=contrast=1.12:saturation=1.22,"
+                "vignette=PI/5,"
+                f"drawbox=x=0:y=0:w={w}:h={h}:color=0x090D16@1.0:t={b_outer},"
+                f"drawbox=x={b_inner_off}:y={b_inner_off}:w={w - b_inner_off * 2}:h={h - b_inner_off * 2}:color=0xF59E0B@0.90:t=3"
+            )
+        elif style == "dramatic_zoom_fx":
             grade_fx = "eq=contrast=1.09:saturation=1.14,noise=alls=3:allf=t+u,vignette=PI/4"
 
         vf = (
@@ -2232,6 +2271,7 @@ def run_agent3_media_pipeline(
             nano_banana_tier=nano_banana_tier,
             flow_mcp_url=flow_mcp_url,
             prefer_flow_local=is_zero_cost_mode,
+            cinema_preset=cinema_preset,
         )
 
     if custom_t9 and custom_t9.exists() and custom_t9.stat().st_size > 2048:
@@ -2352,6 +2392,7 @@ def run_agent3_media_pipeline(
                 agent2=agent2,
                 reuse_existing=True,
                 nano_banana_tier=nano_banana_tier,
+                cinema_preset=cinema_preset,
                 config=cfg,
             )
             if anchor_path and anchor_path.exists():

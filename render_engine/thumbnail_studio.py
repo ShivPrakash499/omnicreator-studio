@@ -42,6 +42,7 @@ from backend.config import (
     get_nano_banana_model_chain,
     get_niche_profile,
     get_vertex_adc_credentials,
+    is_comic_visual_preset,
 )
 
 logger = logging.getLogger("omni_studio.thumbnail_studio")
@@ -514,6 +515,7 @@ def generate_high_ctr_thumbnail(
     nano_banana_tier: str = "highest",
     flow_mcp_url: str = "",
     prefer_flow_local: bool = False,
+    cinema_preset: str = "",
 ) -> Tuple[Path, str]:
     """
     Generates a crisp High-CTR 16:9 YouTube thumbnail.
@@ -534,25 +536,47 @@ def generate_high_ctr_thumbnail(
         other_side = "right side" if creator_side == "left" else "left side"
 
         if not include_creator_avatar:
-            # FACELESS CINEMA MODE: 100% pure epic topic visuals
+            is_comic_thumb = is_comic_visual_preset(cinema_preset)
+            # FACELESS CINEMA / INDIAN MYTHIC COMIC MODE
             if has_hindi_script:
-                prompt = (
-                    f"Create a dramatic, ultra-high-CTR 16:9 YouTube thumbnail poster for '{topic}' ({niche}). "
-                    f"Feature breathtaking epic 3D cinematic visuals on the right half: {graphic_concept}. "
-                    f"Visual style: {prof['visual_style']}. Deep dark obsidian atmospheric glow on the left half. "
-                    f"On the upper-left dark area, render razor-sharp, bold, accurately spelled Hindi Devanagari "
-                    f"poster title '{headline}' in bright glowing metallic gold and white with dark drop-shadow, "
-                    f"plus a sleek small red badge above it reading '{badge_label}'. "
-                    f"Do NOT include any other random words, watermarks, or labels."
-                )
+                if is_comic_thumb:
+                    prompt = (
+                        f"Create an iconic, ultra-high-CTR 16:9 Indian mythological graphic novel / comic book cover poster "
+                        f"(Amar Chitra Katha meets Graphic India bold ink art style) for '{topic}' ({niche}). "
+                        f"Feature vivid hand-inked, cel-shaded mythic comic artwork with radiant saffron-gold divine glow on the right half: {graphic_concept}. "
+                        f"Deep dark twilight temple-indigo background on the left half. "
+                        f"On the upper-left dark area, render razor-sharp, bold, accurately spelled Hindi Devanagari "
+                        f"comic cover title '{headline}' in bright glowing metallic saffron-gold and white with crisp black ink outline & drop-shadow, "
+                        f"plus a sleek small crimson ribbon badge above it reading '{badge_label}'. "
+                        f"Do NOT include any speech bubbles or other random words, watermarks, or labels."
+                    )
+                else:
+                    prompt = (
+                        f"Create a dramatic, ultra-high-CTR 16:9 YouTube thumbnail poster for '{topic}' ({niche}). "
+                        f"Feature breathtaking epic 3D cinematic visuals on the right half: {graphic_concept}. "
+                        f"Visual style: {prof['visual_style']}. Deep dark obsidian atmospheric glow on the left half. "
+                        f"On the upper-left dark area, render razor-sharp, bold, accurately spelled Hindi Devanagari "
+                        f"poster title '{headline}' in bright glowing metallic gold and white with dark drop-shadow, "
+                        f"plus a sleek small red badge above it reading '{badge_label}'. "
+                        f"Do NOT include any other random words, watermarks, or labels."
+                    )
             else:
-                prompt = (
-                    f"Create a breathtaking, dramatic 16:9 widescreen cinematic photograph representing '{topic}' ({niche}). "
-                    f"Place the main glowing visual focal subject prominently on the right half: {graphic_concept}. "
-                    f"Visual style: {prof['visual_style']}. Keep the left half as deep dark atmospheric bokeh "
-                    f"with subtle rim glow and minimal visual clutter. "
-                    f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere in the frame."
-                )
+                if is_comic_thumb:
+                    prompt = (
+                        f"Create an iconic, dramatic 16:9 widescreen Indian mythological graphic novel / comic book cover illustration "
+                        f"(Amar Chitra Katha meets Graphic India bold ink linework & vibrant cel-shaded gouache style) representing '{topic}' ({niche}). "
+                        f"Place the main radiant mythic hero/focal scene prominently on the right half: {graphic_concept}. "
+                        f"Keep the left half as deep dark twilight indigo atmospheric shadow with subtle golden rim aura and minimal clutter. "
+                        f"STRICTLY PURE TEXTLESS COMIC ILLUSTRATION ONLY — zero speech bubbles, zero letters, zero words, zero labels, zero captions anywhere in the frame."
+                    )
+                else:
+                    prompt = (
+                        f"Create a breathtaking, dramatic 16:9 widescreen cinematic photograph representing '{topic}' ({niche}). "
+                        f"Place the main glowing visual focal subject prominently on the right half: {graphic_concept}. "
+                        f"Visual style: {prof['visual_style']}. Keep the left half as deep dark atmospheric bokeh "
+                        f"with subtle rim glow and minimal visual clutter. "
+                        f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere in the frame."
+                    )
             raw_bytes, eng = _call_ai_image_generation(
                 prompt=prompt,
                 reference_paths=[],
