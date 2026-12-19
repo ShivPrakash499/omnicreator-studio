@@ -6196,7 +6196,7 @@ elif step == 3:
                 zc_o4, zc_o5, zc_o6 = st.columns(3)
                 with zc_o4:
                     zc_use_ai_thumb = st.checkbox(
-                        "🖼️ Generate High-CTR Thumbnail via Nano Banana (Highest Tier)",
+                        "🖼️ Generate High-CTR Thumbnail via Nano Banana (0 Flow Credits · $0 Local Flow / ~$0.03 Cloud)",
                         value=True,
                         key=f"s3_zc_ai_thumb_{pid}",
                     )
@@ -6825,7 +6825,7 @@ elif step == 3:
                                     "creator_side": creator_side,
                                     "prefer_fast_local_tts": is_flow_zc,
                                     "use_lyria_bgm": not is_flow_zc,
-                                    "use_ai_thumbnail": (not has_t16_ready),
+                                    "use_ai_thumbnail": True,
                                     "flow_mcp_url": mcp_url_s3,
                                     "nano_banana_tier": "highest",
                                     "cost_limit_usd": active_daily_limit,
@@ -7289,7 +7289,7 @@ elif step == 3:
                             "include_avatar_in_video": include_avatar_video,
                             "creator_side": creator_side,
                             "prefer_fast_local_tts": fast_tts,
-                            "use_ai_thumbnail": (render_quality != "fast_studio_preview"),
+                            "use_ai_thumbnail": True,
                             "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
                             "cost_limit_usd": active_daily_limit,
                             "image_animation_style": "motion_comic_panel_fx" if is_comic_visual_preset(cinema_preset_s3) else "cinematic_ken_burns_fx",

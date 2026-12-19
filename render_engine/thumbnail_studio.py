@@ -1195,8 +1195,8 @@ def _call_ai_image_generation(
     """Calls highest available Nano Banana tier (`Pro -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
     ar = (aspect_ratio or "16:9").strip() or "16:9"
     valid_refs = [Path(p) for p in (reference_paths or []) if p and Path(p).exists()]
-    # Only route to local Flow when no creator/face reference images need multimodal preservation (or no cloud key)
-    if prefer_flow_local and (not valid_refs or not config.has_valid_gemini_key):
+    # Prefer 0-credit local Google Flow Nano Banana whenever Flow MCP is running and no face refs need multimodal upload
+    if not valid_refs and (prefer_flow_local or bool((flow_mcp_url or "").strip())):
         f_bytes, f_eng = _try_flow_mcp_thumbnail(
             prompt=prompt,
             flow_mcp_url=flow_mcp_url,
@@ -1207,7 +1207,7 @@ def _call_ai_image_generation(
             return f_bytes, f_eng
 
     if not config.has_valid_gemini_key:
-        if not prefer_flow_local:
+        if not prefer_flow_local and not (flow_mcp_url or "").strip():
             return _try_flow_mcp_thumbnail(
                 prompt=prompt,
                 flow_mcp_url=flow_mcp_url,
