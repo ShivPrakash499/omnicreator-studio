@@ -269,7 +269,7 @@ def _apply_high_ctr_typography_overlay(
         # Top-down & gentle bottom dark scrim so text pops effortlessly on mobile Shorts feeds!
         scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         s_draw = ImageDraw.Draw(scrim, "RGBA")
-        top_scrim_h = int(h * 0.40)
+        top_scrim_h = int(h * 0.27)
         for y in range(top_scrim_h):
             a = int(205 * (1.0 - (y / float(top_scrim_h)) ** 1.35))
             s_draw.line([(0, y), (w, y)], fill=(5, 8, 16, a))
@@ -503,6 +503,595 @@ def _get_clean_studio_portraits(cfg: OmniStudioConfig) -> List[Path]:
     return clean
 
 
+def _detect_topic_visual_kind(topic: str, niche: str, graphic_concept: str = "") -> str:
+    """Classifies a video topic/niche into one of 5 bespoke editorial visual styles."""
+    blob = f"{topic} {niche} {graphic_concept}".lower()
+    if any(
+        k in blob
+        for k in (
+            "mortgage",
+            "finance",
+            "investing",
+            "401k",
+            "roth",
+            "tax",
+            "compound",
+            "interest",
+            "money",
+            "dollar",
+            "trading",
+            "stock",
+            "etf",
+            "debt",
+            "bank",
+            "wealth",
+            "inflation",
+            "macro",
+            "salary",
+            "retire",
+            "loan",
+            "crypto",
+            "bitcoin",
+        )
+    ):
+        return "finance"
+    if any(
+        k in blob
+        for k in (
+            "stripe",
+            "payment",
+            "tps",
+            "system design",
+            "kafka",
+            "sql",
+            "database",
+            "index",
+            "api",
+            "server",
+            "cloud",
+            "llm",
+            "chatgpt",
+            "attention",
+            "transformer",
+            "coding",
+            "code",
+            "software",
+            "algorithm",
+            "cache",
+            "redis",
+            "microservice",
+            "ai & tech",
+            "neural",
+            "latency",
+            "queue",
+        )
+    ):
+        return "tech"
+    if any(
+        k in blob
+        for k in (
+            "electric",
+            "physics",
+            "circuit",
+            "engine",
+            "quantum",
+            "satellite",
+            "gps",
+            "science",
+            "math",
+            "fiber",
+            "transistor",
+            "battery",
+            "wave",
+            "atom",
+            "magnet",
+            "gravity",
+            "energy",
+            "engineering",
+            "space",
+            "rocket",
+        )
+    ):
+        return "science"
+    if any(
+        k in blob
+        for k in (
+            "war",
+            "history",
+            "geopolit",
+            "rail",
+            "map",
+            "china",
+            "vietnam",
+            "america",
+            "us high-speed",
+            "empire",
+            "trade",
+            "supply chain",
+            "shipping",
+            "oil",
+            "monopoly",
+            "nvidia",
+            "border",
+            "military",
+            "global",
+        )
+    ):
+        return "geopolitics"
+    return "story_comic"
+
+
+def _draw_centered_label(
+    draw: ImageDraw.ImageDraw,
+    box: Tuple[int, int, int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    fill: Tuple[int, int, int, int],
+) -> None:
+    x1, y1, x2, y2 = box
+    tb = draw.textbbox((0, 0), text, font=font)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    tx = x1 + ((x2 - x1) - tw) // 2 - tb[0]
+    ty = y1 + ((y2 - y1) - th) // 2 - tb[1]
+    draw.text((tx, ty), text, fill=fill, font=font)
+
+
+def _draw_topic_editorial_visual(
+    canvas: Image.Image,
+    *,
+    topic: str,
+    niche: str,
+    headline: str,
+    graphic_concept: str,
+    acc_rgb: Tuple[int, int, int],
+    sec_rgb: Tuple[int, int, int],
+    is_vert: bool,
+    include_creator_avatar: bool,
+    creator_side: str,
+) -> Image.Image:
+    """
+    Renders a crisp, topic-matched editorial hero graphic (finance charts, system architecture,
+    physics wave diagrams, geopolitical route maps, or comic burst panels) instead of generic shapes.
+    """
+    w, h = canvas.size
+    kind = _detect_topic_visual_kind(topic, niche, graphic_concept)
+    blob_low = f"{topic} {headline} {graphic_concept}".lower()
+
+    if is_vert:
+        # Vertical 9:16 hero zone strictly between top headline (y<=465) and bottom strap (y>=1535)
+        cx1, cy1, cx2, cy2 = 64, 520, w - 64, 1465
+    elif not include_creator_avatar or creator_side == "right":
+        cx1, cy1, cx2, cy2 = int(w * 0.50), 108, w - 58, h - 108
+    else:
+        cx1, cy1, cx2, cy2 = int(w * 0.49), 420, w - 56, h - 140
+
+    cw = max(320, cx2 - cx1)
+    ch = max(320, cy2 - cy1)
+    mid_x = (cx1 + cx2) // 2
+    mid_y = (cy1 + cy2) // 2
+
+    # Soft ambient aura behind hero stage
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    g_draw = ImageDraw.Draw(glow, "RGBA")
+    aura_col = (
+        (235, 58, 72)
+        if (kind == "finance" and any(k in blob_low for k in ("trap", "cost", "debt", "mortgage", "double", "tax", "loss", "crash")))
+        else ((16, 185, 129) if kind == "finance" else acc_rgb)
+    )
+    g_draw.ellipse([cx1 - 60, cy1 - 40, cx2 + 60, cy2 + 40], fill=(*aura_col, 72))
+    g_draw.ellipse([mid_x - cw // 3, mid_y - ch // 3, mid_x + cw // 3, mid_y + ch // 3], fill=(*sec_rgb, 55))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=75))
+    canvas = Image.alpha_composite(canvas, glow)
+    draw = ImageDraw.Draw(canvas, "RGBA")
+
+    # Sleek obsidian glass stage panel (used by data/tech/science/map themes)
+    if kind in ("finance", "tech", "science", "geopolitics"):
+        draw.rounded_rectangle(
+            [cx1, cy1, cx2, cy2],
+            radius=28,
+            fill=(10, 17, 32, 232),
+            outline=(*aura_col, 210),
+            width=4,
+        )
+        # Subtle inner technical grid
+        step_x = max(56, cw // 10)
+        step_y = max(56, ch // 10)
+        for gx in range(cx1 + step_x, cx2 - 12, step_x):
+            draw.line([(gx, cy1 + 18), (gx, cy2 - 18)], fill=(255, 255, 255, 16), width=1)
+        for gy in range(cy1 + step_y, cy2 - 12, step_y):
+            draw.line([(cx1 + 18, gy), (cx2 - 18, gy)], fill=(255, 255, 255, 16), width=1)
+
+    if kind == "finance":
+        is_cost_trap = any(k in blob_low for k in ("mortgage", "debt", "cost", "trap", "double", "tax", "fee", "loss", "inflation", "crash"))
+        hdr_txt = "30-YEAR MORTGAGE BREAKDOWN" if "mortgage" in blob_low else ("HIDDEN COST BREAKDOWN" if is_cost_trap else "COMPOUND GROWTH CURVE")
+        f_hdr = _load_bold_font(28 if is_vert else 26, text=hdr_txt)
+        hdr_box = (cx1 + 36, cy1 + 28, cx2 - 36, cy1 + 86)
+        draw.rounded_rectangle(hdr_box, radius=14, fill=(18, 28, 48, 240), outline=(*aura_col, 170), width=2)
+        _draw_centered_label(draw, hdr_box, hdr_txt, f_hdr, (235, 244, 255, 255))
+
+        px1, py1, px2, py2 = cx1 + 66, cy1 + 128, cx2 - 66, cy2 - 126
+        pw, ph = px2 - px1, py2 - py1
+        # Crisp chart axes
+        draw.line([(px1, py1), (px1, py2)], fill=(148, 163, 184, 180), width=3)
+        draw.line([(px1, py2), (px2, py2)], fill=(148, 163, 184, 180), width=3)
+
+        if is_cost_trap:
+            # 2 dramatic comparison columns: Principal (1x) vs Total Paid (2x = Principal + Interest!)
+            bar_w = int(pw * 0.28)
+            left_bx1 = px1 + int(pw * 0.13)
+            right_bx1 = px1 + int(pw * 0.59)
+            h_1x = int(ph * 0.42)
+            h_2x = int(ph * 0.86)
+
+            # Bar 1: Principal / Base Price
+            draw.rounded_rectangle(
+                [left_bx1, py2 - h_1x, left_bx1 + bar_w, py2 - 2],
+                radius=14,
+                fill=(16, 185, 129, 235),
+                outline=(110, 231, 183, 255),
+                width=3,
+            )
+            f_bar = _load_bold_font(36 if is_vert else 30, text="1X")
+            f_sub = _load_bold_font(26 if is_vert else 22, text="PRINCIPAL")
+            _draw_centered_label(draw, (left_bx1, py2 - h_1x, left_bx1 + bar_w, py2), "1×", f_bar, (255, 255, 255, 255))
+            _draw_centered_label(
+                draw,
+                (left_bx1 - 30, py2 + 16, left_bx1 + bar_w + 30, py2 + 64),
+                "HOME PRICE" if "mortgage" in blob_low else "BASE COST",
+                f_sub,
+                (167, 243, 208, 255),
+            )
+
+            # Bar 2: Stacked Principal + Massive Red Interest / Hidden Cost!
+            draw.rounded_rectangle(
+                [right_bx1, py2 - h_1x, right_bx1 + bar_w, py2 - 2],
+                radius=12,
+                fill=(16, 185, 129, 210),
+                outline=(110, 231, 183, 220),
+                width=2,
+            )
+            _draw_centered_label(draw, (right_bx1, py2 - h_1x, right_bx1 + bar_w, py2), "PRINCIPAL", f_sub, (255, 255, 255, 235))
+            draw.rounded_rectangle(
+                [right_bx1, py2 - h_2x, right_bx1 + bar_w, py2 - h_1x - 4],
+                radius=14,
+                fill=(225, 29, 72, 242),
+                outline=(253, 164, 175, 255),
+                width=4,
+            )
+            f_int = _load_bold_font(30 if is_vert else 24, text="INTEREST")
+            _draw_centered_label(
+                draw,
+                (right_bx1, py2 - h_2x, right_bx1 + bar_w, py2 - h_1x),
+                "+100%\nINTEREST" if "mortgage" in blob_low else "HIDDEN\nFEES",
+                f_int,
+                (255, 255, 255, 255),
+            )
+            _draw_centered_label(
+                draw,
+                (right_bx1 - 36, py2 + 16, right_bx1 + bar_w + 36, py2 + 64),
+                "30-YR TOTAL" if "mortgage" in blob_low else "TRUE TOTAL",
+                f_sub,
+                (253, 164, 175, 255),
+            )
+
+            # Sweeping glowing red curve connecting 1x -> 2x peak
+            curve_pts: List[Tuple[int, int]] = []
+            x_start, y_start = left_bx1 + bar_w // 2, py2 - h_1x - 22
+            x_end, y_end = right_bx1 + bar_w // 2, py2 - h_2x - 24
+            for i in range(25):
+                t = i / 24.0
+                cx = int(x_start + (x_end - x_start) * t)
+                cy = int(y_start + (y_end - y_start) * (t ** 1.65))
+                curve_pts.append((cx, cy))
+            draw.line(curve_pts, fill=(255, 220, 60, 255), width=8, joint="curve")
+            draw.ellipse([x_end - 14, y_end - 14, x_end + 14, y_end + 14], fill=(255, 236, 40, 255), outline=(225, 29, 72, 255), width=4)
+
+            # High-contrast callout badge in upper-left chart whitespace
+            badge_box = (px1 + 24, py1 + 14, px1 + int(pw * 0.56), py1 + 90)
+            draw.rounded_rectangle(badge_box, radius=16, fill=(225, 29, 72, 235), outline=(255, 236, 40, 255), width=3)
+            f_call = _load_bold_font(34 if is_vert else 28, text="2X COST!")
+            _draw_centered_label(draw, badge_box, "2× REAL COST!" if ("double" in blob_low or "mortgage" in blob_low) else "HIGH COST ↑", f_call, (255, 245, 160, 255))
+        else:
+            # Rising exponential compound growth curve + milestone bars + shaded fill
+            n_bars = 7
+            gap = pw // (n_bars + 1)
+            for idx in range(1, n_bars + 1):
+                t = idx / float(n_bars)
+                bh_i = int(ph * (0.08 + 0.78 * (t ** 2.15)))
+                bx = px1 + idx * gap - 22
+                col_b = (16, 185, 129, 170) if idx < n_bars else (250, 204, 21, 235)
+                draw.rounded_rectangle([bx, py2 - bh_i, bx + 44, py2 - 2], radius=8, fill=col_b)
+
+            # Linear dashed baseline vs Exponential curve
+            lin_pts = [(px1 + int(pw * (i / 24.0)), py2 - int(ph * (0.08 + 0.24 * (i / 24.0)))) for i in range(25)]
+            for i in range(0, len(lin_pts) - 1, 2):
+                draw.line([lin_pts[i], lin_pts[i + 1]], fill=(148, 163, 184, 190), width=4)
+
+            exp_pts = [(px1 + int(pw * (i / 28.0)), py2 - int(ph * (0.08 + 0.80 * ((i / 28.0) ** 2.2)))) for i in range(29)]
+            poly = exp_pts + [(px2, py2), (px1, py2)]
+            fill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ImageDraw.Draw(fill_layer, "RGBA").polygon(poly, fill=(16, 185, 129, 62))
+            canvas = Image.alpha_composite(canvas, fill_layer)
+            draw = ImageDraw.Draw(canvas, "RGBA")
+            draw.line(exp_pts, fill=(52, 211, 153, 255), width=9, joint="curve")
+            ex, ey = exp_pts[-1]
+            draw.ellipse([ex - 16, ey - 16, ex + 16, ey + 16], fill=(255, 236, 40, 255), outline=(16, 185, 129, 255), width=4)
+
+            badge_box = (px1 + 24, py1 + 16, px1 + int(pw * 0.62), py1 + 92)
+            draw.rounded_rectangle(badge_box, radius=16, fill=(6, 95, 70, 235), outline=(52, 211, 153, 255), width=3)
+            f_call = _load_bold_font(32 if is_vert else 26, text="COMPOUND GROWTH")
+            _draw_centered_label(draw, badge_box, "COMPOUND GROWTH ↑", f_call, (255, 255, 255, 255))
+
+    elif kind == "tech":
+        # Clean ByteByteGo-style glowing 4-stage architecture pipeline
+        if any(k in blob_low for k in ("stripe", "payment", "tps", "checkout")):
+            nodes = [
+                ("CLIENT REQUEST", "HTTPS · TLS 1.3", (56, 189, 248)),
+                ("API GATEWAY", "RATE LIMIT + AUTH", (129, 140, 248)),
+                ("IDEMPOTENT ENGINE", "ZERO DOUBLE-CHARGE", (250, 204, 21)),
+                ("SHARDED LEDGER DB", "ACID · 10K+ TPS", (52, 211, 153)),
+            ]
+        elif any(k in blob_low for k in ("llm", "chatgpt", "attention", "transformer", "ai", "neural")):
+            nodes = [
+                ("INPUT TOKENS", "EMBEDDING VECTORS", (56, 189, 248)),
+                ("SELF-ATTENTION", "Q · K · V MATRIX", (250, 204, 21)),
+                ("NEURAL LAYERS", "PARALLEL GPU MATMUL", (168, 85, 247)),
+                ("NEXT TOKEN", "SOFTMAX PROBABILITY", (52, 211, 153)),
+            ]
+        elif any(k in blob_low for k in ("sql", "index", "database", "cache", "redis")):
+            nodes = [
+                ("CLIENT QUERY", "SELECT * WHERE ID", (56, 189, 248)),
+                ("MEMORY CACHE", "SUB-MS HOT HIT", (250, 204, 21)),
+                ("B-TREE INDEX", "O(LOG N) LOOKUP", (129, 140, 248)),
+                ("STORAGE PAGES", "INDEXED DISK READ", (52, 211, 153)),
+            ]
+        else:
+            nodes = [
+                ("USER TRAFFIC", "GLOBAL EDGE CDN", (56, 189, 248)),
+                ("LOAD BALANCER", "SMART ROUTING", (129, 140, 248)),
+                ("CORE CLUSTER", "ASYNC WORKERS", (250, 204, 21)),
+                ("PRIMARY DATABASE", "REPLICATED STORAGE", (52, 211, 153)),
+            ]
+
+        n_cnt = len(nodes)
+        box_w = int(cw * 0.78)
+        box_h = int((ch - 140) / (n_cnt * 1.48))
+        gap_y = int((ch - 120 - n_cnt * box_h) / max(1, n_cnt - 1))
+        bx1 = mid_x - box_w // 2
+        f_nt = _load_bold_font(34 if is_vert else 28, text="CORE ENGINE")
+        f_ns = _load_bold_font(22 if is_vert else 19, text="SUBTITLE")
+
+        for idx, (title_n, sub_n, col_n) in enumerate(nodes):
+            by1 = cy1 + 60 + idx * (box_h + gap_y)
+            by2 = by1 + box_h
+            # Connector arrow to next node
+            if idx < n_cnt - 1:
+                ay1 = by2 + 2
+                ay2 = by2 + gap_y - 6
+                draw.line([(mid_x, ay1), (mid_x, ay2)], fill=(*col_n, 230), width=6)
+                # Glowing packet dot mid-pipe
+                py_mid = (ay1 + ay2) // 2
+                draw.ellipse([mid_x - 10, py_mid - 10, mid_x + 10, py_mid + 10], fill=(255, 255, 255, 255), outline=(*col_n, 255), width=3)
+                # Arrowhead
+                draw.polygon([(mid_x, ay2 + 4), (mid_x - 14, ay2 - 14), (mid_x + 14, ay2 - 14)], fill=(*col_n, 255))
+
+            draw.rounded_rectangle(
+                [bx1, by1, bx1 + box_w, by2],
+                radius=20,
+                fill=(15, 24, 44, 245),
+                outline=(*col_n, 245),
+                width=4,
+            )
+            # Accent status bar on left of card
+            draw.rounded_rectangle([bx1 + 16, by1 + 18, bx1 + 28, by2 - 18], radius=6, fill=(*col_n, 255))
+            draw.ellipse([bx1 + box_w - 42, by1 + 22, bx1 + box_w - 22, by1 + 42], fill=(*col_n, 255))
+            _draw_centered_label(draw, (bx1 + 36, by1 + 10, bx1 + box_w - 46, by1 + int(box_h * 0.58)), title_n, f_nt, (255, 255, 255, 255))
+            _draw_centered_label(draw, (bx1 + 36, by1 + int(box_h * 0.54), bx1 + box_w - 46, by2 - 10), sub_n, f_ns, (*col_n, 245))
+
+    elif kind == "science":
+        # 3Blue1Brown / Branch Education glowing electromagnetic/energy waves & vector pulses
+        px1, py1, px2, py2 = cx1 + 54, cy1 + 120, cx2 - 54, cy2 - 130
+        pw, ph = px2 - px1, py2 - py1
+        axis_y = (py1 + py2) // 2
+        draw.line([(px1, axis_y), (px2, axis_y)], fill=(148, 163, 184, 175), width=3)
+        draw.line([(px1 + 24, py1), (px1 + 24, py2)], fill=(148, 163, 184, 140), width=3)
+
+        wave1: List[Tuple[int, int]] = []
+        wave2: List[Tuple[int, int]] = []
+        amp = int(ph * 0.34)
+        for i in range(90):
+            t = i / 89.0
+            wx = px1 + int(pw * t)
+            env = math.sin(t * math.pi) ** 0.35
+            wy1 = axis_y - int(math.sin(t * math.pi * 4.0) * amp * env)
+            wy2 = axis_y - int(math.cos(t * math.pi * 4.0) * (amp * 0.62) * env)
+            wave1.append((wx, wy1))
+            wave2.append((wx, wy2))
+
+        wave_glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        wg = ImageDraw.Draw(wave_glow, "RGBA")
+        wg.line(wave1, fill=(0, 229, 255, 220), width=18, joint="curve")
+        wg.line(wave2, fill=(255, 196, 40, 200), width=14, joint="curve")
+        wave_glow = wave_glow.filter(ImageFilter.GaussianBlur(radius=12))
+        canvas = Image.alpha_composite(canvas, wave_glow)
+        draw = ImageDraw.Draw(canvas, "RGBA")
+
+        # Vertical field vectors along crests
+        for idx in range(6, len(wave1) - 6, 8):
+            wx, wy = wave1[idx]
+            draw.line([(wx, axis_y), (wx, wy)], fill=(0, 229, 255, 140), width=3)
+            draw.ellipse([wx - 8, wy - 8, wx + 8, wy + 8], fill=(255, 255, 255, 255), outline=(0, 229, 255, 255), width=2)
+
+        draw.line(wave2, fill=(255, 196, 40, 240), width=6, joint="curve")
+        draw.line(wave1, fill=(0, 229, 255, 255), width=8, joint="curve")
+
+        f_leg = _load_bold_font(26 if is_vert else 22, text="ENERGY FLOW")
+        leg1 = (px1 + 16, cy1 + 32, mid_x - 12, cy1 + 88)
+        leg2 = (mid_x + 12, cy1 + 32, px2 - 16, cy1 + 88)
+        draw.rounded_rectangle(leg1, radius=14, fill=(8, 36, 56, 235), outline=(0, 229, 255, 230), width=2)
+        draw.rounded_rectangle(leg2, radius=14, fill=(46, 30, 12, 235), outline=(255, 196, 40, 230), width=2)
+        _draw_centered_label(draw, leg1, "PRIMARY FIELD", f_leg, (125, 249, 255, 255))
+        _draw_centered_label(draw, leg2, "ENERGY FLOW →", f_leg, (255, 224, 102, 255))
+
+    elif kind == "geopolitics":
+        # PolyMatter / Wendover dark stylized world map with realistic continent silhouettes & glowing corridor arcs
+        hdr_geo = "GLOBAL CORRIDOR & STRATEGY MAP"
+        f_ghdr = _load_bold_font(26 if is_vert else 24, text=hdr_geo)
+        ghdr_box = (cx1 + 36, cy1 + 26, cx2 - 36, cy1 + 82)
+        draw.rounded_rectangle(ghdr_box, radius=14, fill=(18, 28, 48, 240), outline=(*aura_col, 170), width=2)
+        _draw_centered_label(draw, ghdr_box, hdr_geo, f_ghdr, (235, 244, 255, 255))
+
+        mx1, my1, mx2, my2 = cx1 + 28, cy1 + 104, cx2 - 28, cy2 - 42
+        mw, mh = mx2 - mx1, my2 - my1
+
+        def _mp(nx: float, ny: float) -> Tuple[int, int]:
+            return (mx1 + int(mw * nx), my1 + int(mh * ny))
+
+        # Recognizable stylized world continents (North America, South America, Europe, Africa, Asia, Australia)
+        continents = [
+            [_mp(0.03, 0.18), _mp(0.16, 0.14), _mp(0.28, 0.16), _mp(0.32, 0.25), _mp(0.27, 0.36), _mp(0.21, 0.45), _mp(0.16, 0.47), _mp(0.11, 0.37), _mp(0.06, 0.29)],
+            [_mp(0.20, 0.51), _mp(0.28, 0.54), _mp(0.34, 0.64), _mp(0.30, 0.78), _mp(0.24, 0.90), _mp(0.20, 0.84), _mp(0.18, 0.66)],
+            [_mp(0.43, 0.17), _mp(0.55, 0.14), _mp(0.60, 0.24), _mp(0.54, 0.33), _mp(0.44, 0.33), _mp(0.41, 0.25)],
+            [_mp(0.43, 0.38), _mp(0.56, 0.39), _mp(0.62, 0.51), _mp(0.57, 0.70), _mp(0.51, 0.80), _mp(0.45, 0.66), _mp(0.40, 0.50)],
+            [_mp(0.59, 0.16), _mp(0.84, 0.17), _mp(0.95, 0.26), _mp(0.90, 0.42), _mp(0.81, 0.54), _mp(0.73, 0.55), _mp(0.66, 0.45), _mp(0.58, 0.36)],
+            [_mp(0.77, 0.66), _mp(0.90, 0.65), _mp(0.94, 0.78), _mp(0.86, 0.86), _mp(0.76, 0.80)],
+        ]
+        for poly in continents:
+            draw.polygon(poly, fill=(24, 42, 68, 240), outline=(96, 148, 198, 230))
+
+        # Strategic glowing regional hubs & great-circle arcs
+        pins = [
+            (*_mp(0.18, 0.30), (255, 204, 40), "USA"),
+            (*_mp(0.50, 0.25), (56, 189, 248), "EUROPE"),
+            (*_mp(0.79, 0.36), (244, 63, 94), "ASIA"),
+            (*_mp(0.69, 0.46), (52, 211, 153), "INDIA"),
+        ]
+        routes = [(0, 1, (255, 204, 40)), (1, 2, (244, 63, 94)), (0, 2, (56, 189, 248)), (3, 1, (52, 211, 153)), (3, 2, (255, 204, 40))]
+        for ia, ib, rcol in routes:
+            x1, y1, _, _ = pins[ia]
+            x2, y2, _, _ = pins[ib]
+            ctrl_x = (x1 + x2) // 2
+            ctrl_y = min(y1, y2) - int(mh * 0.16)
+            arc_pts: List[Tuple[int, int]] = []
+            for s in range(33):
+                t = s / 32.0
+                ax = int((1 - t) ** 2 * x1 + 2 * (1 - t) * t * ctrl_x + t ** 2 * x2)
+                ay = int((1 - t) ** 2 * y1 + 2 * (1 - t) * t * ctrl_y + t ** 2 * y2)
+                arc_pts.append((ax, ay))
+            for s in range(0, len(arc_pts) - 1, 2):
+                draw.line([arc_pts[s], arc_pts[s + 1]], fill=(*rcol, 245), width=5)
+
+        f_pin = _load_bold_font(22 if is_vert else 20, text="USA")
+        for px, py, pcol, plbl in pins:
+            draw.ellipse([px - 28, py - 28, px + 28, py + 28], outline=(*pcol, 140), width=3)
+            draw.ellipse([px - 12, py - 12, px + 12, py + 12], fill=(*pcol, 255), outline=(255, 255, 255, 255), width=3)
+            lbl_box = (px - 52, py + 22, px + 52, py + 54)
+            draw.rounded_rectangle(lbl_box, radius=8, fill=(8, 14, 28, 225), outline=(*pcol, 200), width=2)
+            _draw_centered_label(draw, lbl_box, plbl, f_pin, (255, 255, 255, 255))
+
+    else:
+        # Dramatic Comic / Mythology / Mystery split-panel poster canvas (with VS duel card or Epic Story Crest!)
+        panel_mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(panel_mask).rounded_rectangle([cx1, cy1, cx2, cy2], radius=24, fill=255)
+        panel_bg = Image.new("RGBA", (w, h), (16, 12, 28, 240))
+        pb_draw = ImageDraw.Draw(panel_bg, "RGBA")
+
+        # Warm fiery gold-orange left half vs dramatic crimson-indigo right half (classic comic showdown!)
+        split_top_x = cx1 + int(cw * 0.62)
+        split_bot_x = cx1 + int(cw * 0.38)
+        pb_draw.polygon([(cx1, cy1), (split_top_x, cy1), (split_bot_x, cy2), (cx1, cy2)], fill=(96, 36, 14, 240))
+        pb_draw.polygon([(split_top_x, cy1), (cx2, cy1), (cx2, cy2), (split_bot_x, cy2)], fill=(28, 16, 62, 240))
+
+        # Dynamic comic speed-burst rays radiating from center clash point
+        n_rays = 20
+        ray_len = max(cw, ch)
+        for i in range(n_rays):
+            a1 = (i / float(n_rays)) * 2.0 * math.pi
+            a2 = ((i + 0.42) / float(n_rays)) * 2.0 * math.pi
+            p1 = (mid_x, mid_y)
+            p2 = (int(mid_x + math.cos(a1) * ray_len), int(mid_y + math.sin(a1) * ray_len))
+            p3 = (int(mid_x + math.cos(a2) * ray_len), int(mid_y + math.sin(a2) * ray_len))
+            ray_col = (255, 196, 40, 38) if i % 2 == 0 else (244, 63, 94, 26)
+            pb_draw.polygon([p1, p2, p3], fill=ray_col)
+        canvas.paste(panel_bg, (0, 0), panel_mask)
+        draw = ImageDraw.Draw(canvas, "RGBA")
+
+        # Bold lightning / clash energy fissure cutting along the diagonal split
+        bolt_pts = [
+            (split_top_x, cy1 + 12),
+            (mid_x + int(cw * 0.03), mid_y - int(ch * 0.16)),
+            (mid_x + int(cw * 0.11), mid_y - int(ch * 0.08)),
+            (mid_x - int(cw * 0.09), mid_y + int(ch * 0.10)),
+            (mid_x + int(cw * 0.01), mid_y + int(ch * 0.16)),
+            (split_bot_x, cy2 - 12),
+        ]
+        bolt_glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(bolt_glow, "RGBA").line(bolt_pts, fill=(255, 185, 30, 245), width=36, joint="curve")
+        bolt_glow = bolt_glow.filter(ImageFilter.GaussianBlur(radius=18))
+        canvas = Image.alpha_composite(canvas, bolt_glow)
+        draw = ImageDraw.Draw(canvas, "RGBA")
+        draw.line(bolt_pts, fill=(255, 250, 210, 255), width=11, joint="curve")
+
+        # Parse "A vs B" showdown combatants if present, else render dramatic Story/Episode crest
+        vs_parts = None
+        _vs_trail_stop = {"climax", "duel", "fight", "battle", "war", "story", "explained", "episode", "part", "full", "final", "hindi", "comic", "shorts"}
+        for sep in (" vs. ", " vs ", " VS ", " बनाम "):
+            if sep in topic:
+                lhs, rhs = topic.split(sep, 1)
+                lhs_toks = [t for t in lhs.strip().split() if t.lower().strip("?!,:;") not in _vs_trail_stop]
+                rhs_toks = []
+                for t in rhs.strip().split():
+                    if t.lower().strip("?!,:;") in _vs_trail_stop and rhs_toks:
+                        break
+                    rhs_toks.append(t)
+                    if len(rhs_toks) >= 2:
+                        break
+                lhs_clean = " ".join(lhs_toks[-2:]).upper() if not _contains_devanagari(lhs) else lhs.strip()[:16]
+                rhs_clean = " ".join(rhs_toks[:2]).upper() if not _contains_devanagari(rhs) else rhs.strip()[:16]
+                if lhs_clean and rhs_clean:
+                    vs_parts = (lhs_clean, rhs_clean)
+                    break
+
+        if vs_parts:
+            lhs_lbl, rhs_lbl = vs_parts
+            # Left warrior / faction nameplate card
+            l_box = (cx1 + 36, cy1 + int(ch * 0.16), mid_x - 36, cy1 + int(ch * 0.34))
+            r_box = (mid_x + 36, cy2 - int(ch * 0.34), cx2 - 36, cy2 - int(ch * 0.16))
+            max_side_w = (l_box[2] - l_box[0]) - 32
+            def _fit_side(txt_s: str) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+                sz = 46 if is_vert else 38
+                while sz > 24:
+                    ft = _load_bold_font(sz, text=txt_s)
+                    if draw.textbbox((0, 0), txt_s, font=ft)[2] <= max_side_w:
+                        return ft
+                    sz -= 4
+                return _load_bold_font(24, text=txt_s)
+            draw.rounded_rectangle(l_box, radius=18, fill=(24, 14, 10, 232), outline=(255, 204, 40, 255), width=4)
+            draw.rounded_rectangle(r_box, radius=18, fill=(14, 12, 34, 232), outline=(244, 63, 94, 255), width=4)
+            _draw_centered_label(draw, l_box, lhs_lbl, _fit_side(lhs_lbl), (255, 232, 120, 255))
+            _draw_centered_label(draw, r_box, rhs_lbl, _fit_side(rhs_lbl), (255, 255, 255, 255))
+
+            # Glowing center VS comic medallion
+            vr = 86 if is_vert else 72
+            draw.ellipse([mid_x - vr - 8, mid_y - vr - 8, mid_x + vr + 8, mid_y + vr + 8], fill=(255, 204, 40, 255))
+            draw.ellipse([mid_x - vr, mid_y - vr, mid_x + vr, mid_y + vr], fill=(195, 20, 48, 255), outline=(255, 255, 255, 255), width=5)
+            f_vs = _load_bold_font(76 if is_vert else 62, text="VS")
+            _draw_centered_label(draw, (mid_x - vr, mid_y - vr, mid_x + vr, mid_y + vr), "VS", f_vs, (255, 245, 160, 255))
+        else:
+            # Dramatic Story / Mystery Center Medallion
+            mr = 110 if is_vert else 92
+            draw.ellipse([mid_x - mr, mid_y - mr, mid_x + mr, mid_y + mr], fill=(18, 14, 34, 235), outline=(255, 204, 40, 255), width=6)
+            lbl_c = (niche.split("&")[0].strip().upper() or "STORY")[:14]
+            f_mc = _load_bold_font(34 if is_vert else 28, text=lbl_c)
+            _draw_centered_label(draw, (mid_x - mr, mid_y - mr, mid_x + mr, mid_y + mr), lbl_c, f_mc, (255, 236, 130, 255))
+
+        # Comic panel bold ink + gold double border
+        draw.rounded_rectangle([cx1, cy1, cx2, cy2], radius=24, outline=(255, 204, 40, 245), width=6)
+        draw.rounded_rectangle([cx1 + 10, cy1 + 10, cx2 - 10, cy2 - 10], radius=18, outline=(244, 63, 94, 200), width=2)
+
+    return canvas
+
+
 def _build_local_fallback_backdrop(
     *,
     niche: str,
@@ -510,6 +1099,9 @@ def _build_local_fallback_backdrop(
     creator_side: str,
     portrait_path: Optional[Path],
     aspect_ratio: str = "16:9",
+    topic: str = "",
+    headline: str = "",
+    graphic_concept: str = "",
 ) -> Image.Image:
     is_vert = str(aspect_ratio or "16:9").strip() == "9:16"
     w, h = (1080, 1920) if is_vert else (1920, 1080)
@@ -518,26 +1110,18 @@ def _build_local_fallback_backdrop(
     sec_rgb = _hex_to_rgb(prof["secondary_hex"])
 
     canvas = Image.new("RGBA", (w, h), (7, 12, 22, 255))
-    draw = ImageDraw.Draw(canvas, "RGBA")
-
-    gx = int(w * 0.50) if is_vert else int(w * (0.72 if (not include_creator_avatar or creator_side == "left") else 0.28))
-    gy = int(h * 0.56) if is_vert else int(h * 0.54)
-    max_r = 560 if is_vert else 720
-    for r in range(max_r, 50, -40):
-        t = 1.0 - (r / float(max_r))
-        draw.ellipse(
-            [gx - r, gy - r, gx + r, gy + r],
-            fill=(int(8 + acc_rgb[0] * 0.34 * t), int(14 + acc_rgb[1] * 0.34 * t), int(26 + acc_rgb[2] * 0.42 * t), 255),
-        )
-
-    for ring_r, col in [(240, acc_rgb), (165, sec_rgb), (92, (255, 255, 255))]:
-        draw.ellipse([gx - ring_r, gy - ring_r, gx + ring_r, gy + ring_r], outline=(*col, 210), width=6)
-    for k in range(8):
-        ang = k * (math.pi / 4.0)
-        x1, y1 = int(gx + math.cos(ang) * 92), int(gy + math.sin(ang) * 92)
-        x2, y2 = int(gx + math.cos(ang) * 265), int(gy + math.sin(ang) * 265)
-        draw.line([(x1, y1), (x2, y2)], fill=(*acc_rgb, 175), width=4)
-        draw.ellipse([x2 - 12, y2 - 12, x2 + 12, y2 + 12], fill=(*sec_rgb, 255))
+    canvas = _draw_topic_editorial_visual(
+        canvas,
+        topic=topic,
+        niche=niche,
+        headline=headline,
+        graphic_concept=graphic_concept,
+        acc_rgb=acc_rgb,
+        sec_rgb=sec_rgb,
+        is_vert=is_vert,
+        include_creator_avatar=include_creator_avatar,
+        creator_side=creator_side,
+    )
 
     if include_creator_avatar and portrait_path and portrait_path.exists():
         canvas = _paste_clean_real_portrait(
@@ -1016,13 +1600,16 @@ def generate_high_ctr_thumbnail(
         except Exception as exc:
             logger.debug("Custom scene backdrop thumbnail fell back to studio compositor: %s", exc)
 
-    # Offline / local studio compositor fallback (native 16:9 OR native 9:16!)
+    # Offline / local studio compositor fallback (native 16:9 OR native 9:16 topic-matched editorial poster!)
     fallback_bg = _build_local_fallback_backdrop(
         niche=niche,
         include_creator_avatar=include_creator_avatar,
         creator_side=creator_side,
         portrait_path=primary_portrait,
         aspect_ratio=ar,
+        topic=topic,
+        headline=headline,
+        graphic_concept=graphic_concept,
     )
     final_fb = _apply_high_ctr_typography_overlay(
         fallback_bg,

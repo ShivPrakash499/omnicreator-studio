@@ -436,7 +436,18 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from PIL import Image
-        from render_engine.thumbnail_studio import _fit_cover_rgba, generate_high_ctr_thumbnail
+        from render_engine.thumbnail_studio import (
+            _detect_topic_visual_kind,
+            _fit_cover_rgba,
+            generate_high_ctr_thumbnail,
+        )
+
+        # Verify topic-aware editorial visual classifier routes all 5 channel archetypes cleanly
+        self.assertEqual(_detect_topic_visual_kind("Why 30-Year Mortgages Cost Double", "Personal Finance & Investing"), "finance")
+        self.assertEqual(_detect_topic_visual_kind("How Stripe Handles 10,000 Payments/Sec", "AI & Tech Explained"), "tech")
+        self.assertEqual(_detect_topic_visual_kind("How Electricity Actually Travels", "Science & Engineering"), "science")
+        self.assertEqual(_detect_topic_visual_kind("Why US High-Speed Rail Costs 10x More", "History & Geopolitics"), "geopolitics")
+        self.assertEqual(_detect_topic_visual_kind("Bheem vs Duryodhana Climax Duel", "Mythology & Dharma"), "story_comic")
 
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)

@@ -1680,6 +1680,16 @@ def _render_thumbnail_regenerator_box(
             st.session_state["agent1_output"] = a1_upd.model_dump()
             db.update_project_stage(pid, agent1_data=a1_upd.model_dump())
 
+            eff_bd_hint = backdrop_hint
+            if eff_bd_hint is None:
+                for cand_bd in (
+                    thumb_dest.parent / "_stage3_hero_backdrop.png",
+                    thumb_dest.parent / "_thumb_backdrop.png",
+                    thumb_dest.parent / "thumbnail_16x9_clean_base.png",
+                ):
+                    if cand_bd.exists() and cand_bd.stat().st_size > 4096:
+                        eff_bd_hint = cand_bd
+                        break
             mcp_u = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_ok = bool((probe_flow_mcp(mcp_u, fetch_status=False) or {}).get("reachable"))
             with st.spinner(f"Generating fresh Nano Banana native {ar_lbl}..."):
@@ -1695,7 +1705,7 @@ def _render_thumbnail_regenerator_box(
                     creator_side=creator_side_default,
                     config=cfg,
                     use_ai_image_api=True,
-                    custom_backdrop_path=backdrop_hint,
+                    custom_backdrop_path=eff_bd_hint,
                     nano_banana_tier=nb_tier_choice,
                     flow_mcp_url=mcp_u,
                     prefer_flow_local=mcp_ok,

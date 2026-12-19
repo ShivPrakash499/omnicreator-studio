@@ -1277,7 +1277,15 @@ def generate_localized_thumbnails_for_dub_pack(
                 if it["base_image_path"] and Path(it["base_image_path"]).is_file():
                     bg = Image.open(it["base_image_path"]).convert("RGBA").resize((1280, 720), Image.Resampling.LANCZOS)
                 else:
-                    bg = _build_local_fallback_backdrop(niche=agent1.niche, include_creator_avatar=False, creator_side="right", portrait_path=None).resize((1280, 720), Image.Resampling.LANCZOS)
+                    bg = _build_local_fallback_backdrop(
+                        niche=agent1.niche,
+                        include_creator_avatar=False,
+                        creator_side="right",
+                        portrait_path=None,
+                        topic=agent1.topic,
+                        headline=it["headline"],
+                        graphic_concept=getattr(agent1, "thumbnail_graphic_concept", ""),
+                    ).resize((1280, 720), Image.Resampling.LANCZOS)
                 comp = _apply_high_ctr_typography_overlay(
                     bg,
                     headline=it["headline"],

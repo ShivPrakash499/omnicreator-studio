@@ -2647,6 +2647,7 @@ def run_agent3_media_pipeline(
                     zero_cost_backdrop = None
 
     t9_dest = renders_dir / "thumbnail_9x16_short.png"
+    t9_engine = ""
     has_valid_cached_t9 = False
     if reuse_existing_clips and t9_dest.exists() and t9_dest.stat().st_size > 16384:
         try:
@@ -2664,9 +2665,11 @@ def run_agent3_media_pipeline(
             except Exception:
                 t9_dest.write_bytes(custom_t9.read_bytes())
             thumb_engine = "custom_flow_thumbnail_9x16"
+            t9_engine = thumb_engine
             thumb_9x16_path_str = str(t9_dest)
         elif has_valid_cached_t9:
             thumb_engine = "cached_thumbnail_9x16"
+            t9_engine = thumb_engine
             thumb_9x16_path_str = str(t9_dest)
         else:
             t9_out, thumb_engine = generate_high_ctr_thumbnail(
@@ -2688,6 +2691,7 @@ def run_agent3_media_pipeline(
                 cinema_preset=cinema_preset,
                 aspect_ratio="9:16",
             )
+            t9_engine = thumb_engine
             thumb_9x16_path_str = str(t9_out)
         # Keep `thumbnail_16x9.png` cleanly populated as a fallback preview pointer if missing (zero extra API cost)
         if custom_t16 and custom_t16.exists() and custom_t16.stat().st_size > 2048:
@@ -2746,7 +2750,7 @@ def run_agent3_media_pipeline(
             clean_base_16 = thumb_path.with_name(f"{thumb_path.stem}_clean_base.png")
             if t9_backdrop is None and clean_base_16.exists() and clean_base_16.stat().st_size > 4096:
                 t9_backdrop = clean_base_16
-            t9_out, _ = generate_high_ctr_thumbnail(
+            t9_out, t9_engine = generate_high_ctr_thumbnail(
                 t9_dest,
                 topic=agent1.topic,
                 niche=agent1.niche,
@@ -2983,6 +2987,86 @@ def run_agent3_media_pipeline(
                 progress_pct=pct,
                 message=f"Scene {done_v}/{total_scenes} ready ({pct}%)" if done_v < total_scenes else f"{total_scenes} scenes ready",
             )
+
+    # Upgrade any $0 offline fallback thumbnail with a real mid-scene hero frame from Stage 3!
+    if (
+        str(thumb_engine or "").startswith("local_studio_compositor")
+        or str(t9_engine or "").startswith("local_studio_compositor")
+    ) and visual_results:
+        try:
+            ordered_sc = sorted(
+                scenes,
+                key=lambda s: (
+                    0 if getattr(s, "features_main_character", False) else 1,
+                    0 if s.scene_index == 1 else (1 if "climax" in str(getattr(s, "beat_phase", "")).lower() else 2),
+                    s.scene_index,
+                ),
+            )
+            stage3_hero_bd: Optional[Path] = None
+            ffmpeg_bd2 = imageio_ffmpeg.get_ffmpeg_exe()
+            for cand_sc in ordered_sc[:4]:
+                v_pair = visual_results.get(cand_sc.scene_index)
+                if not v_pair:
+                    continue
+                vp_cand = Path(v_pair[0])
+                if not (vp_cand.exists() and vp_cand.stat().st_size > 16384):
+                    continue
+                cand_dur = max(1.0, float(voice_durations.get(cand_sc.scene_index, 4.0)))
+                seek_t = max(0.8, min(cand_dur * 0.48, cand_dur - 0.5))
+                out_bd = renders_dir / "_stage3_hero_backdrop.png"
+                subprocess.run(
+                    [ffmpeg_bd2, "-y", "-ss", f"{seek_t:.2f}", "-i", str(vp_cand), "-frames:v", "1", str(out_bd)],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if out_bd.exists() and out_bd.stat().st_size > 8192:
+                    with Image.open(out_bd) as im_chk:
+                        rgb_chk = im_chk.convert("RGB").resize((64, 64))
+                        avg_luma = sum(sum(px) for px in rgb_chk.getdata()) / float(64 * 64 * 3)
+                    if avg_luma >= 14.0:
+                        stage3_hero_bd = out_bd
+                        break
+            if stage3_hero_bd is not None:
+                if str(t9_engine or "").startswith("local_studio_compositor"):
+                    t9_up, t9_engine = generate_high_ctr_thumbnail(
+                        t9_dest,
+                        topic=agent1.topic,
+                        niche=agent1.niche,
+                        headline=agent1.thumbnail_hook_headline,
+                        badge_label=agent1.thumbnail_badge_label,
+                        graphic_concept=agent1.thumbnail_graphic_concept,
+                        include_creator_avatar=include_avatar_in_thumbnail,
+                        avatar_mode=avatar_thumbnail_mode,
+                        creator_side=creator_side,
+                        config=cfg,
+                        use_ai_image_api=False,
+                        custom_backdrop_path=stage3_hero_bd,
+                        cinema_preset=cinema_preset,
+                        aspect_ratio="9:16",
+                    )
+                    thumb_9x16_path_str = str(t9_up)
+                    if is_short_only:
+                        thumb_engine = t9_engine
+                if (not is_short_only) and str(thumb_engine or "").startswith("local_studio_compositor"):
+                    thumb_path, thumb_engine = generate_high_ctr_thumbnail(
+                        thumb_path,
+                        topic=agent1.topic,
+                        niche=agent1.niche,
+                        headline=agent1.thumbnail_hook_headline,
+                        badge_label=agent1.thumbnail_badge_label,
+                        graphic_concept=agent1.thumbnail_graphic_concept,
+                        include_creator_avatar=include_avatar_in_thumbnail,
+                        avatar_mode=avatar_thumbnail_mode,
+                        creator_side=creator_side,
+                        config=cfg,
+                        use_ai_image_api=False,
+                        custom_backdrop_path=stage3_hero_bd,
+                        cinema_preset=cinema_preset,
+                        aspect_ratio="16:9",
+                    )
+        except Exception as _st3_th_exc:
+            logger.debug("Stage 3 hero thumbnail upgrade skipped: %s", _st3_th_exc)
 
     # ------------------------------------------------------------------
     # STAGE 4: Topic-Matched Lyria Film Score + Frame-Synced Foley SFX + Smooth RMS Mixing (Zero Cut-Ting!)
