@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import wait as futures_wait
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -601,25 +602,12 @@ def _is_pure_map_focus_scene(scene: SceneClipSpec, ch_theme: str) -> bool:
     return map_hits >= 2
 
 
-def generate_threejs_scenic_backdrop(
+def _build_scenic_backdrop_prompt(
     scene: SceneClipSpec,
     agent1: Agent1Output,
     blueprint: Dict[str, Any],
-    out_png: Path,
-    *,
-    config: Optional[OmniStudioConfig] = None,
-    flow_mcp_url: str = "",
-    nano_banana_tier: str = "highest",
-) -> Optional[Path]:
-    """
-    Generates a bespoke, strictly textless Nano Banana artwork plate (`0 Flow credits` via local Flow MCP,
-    or Vertex Nano Banana 3) designed specifically for Three.js WebGL & Motion Graphics animation overlays!
-    """
-    out_png = Path(out_png)
-    if out_png.exists() and out_png.stat().st_size > 12000:
-        return out_png
-
-    cfg = config or OmniStudioConfig()
+) -> str:
+    """Builds the strictly textless Nano Banana backdrop prompt for a scene (shared by single & batched Flow paths)."""
     ch_theme = str(blueprint.get("channel_visual_theme") or infer_channel_visual_theme(agent1))
     scene_vis = (scene.visual_prompt_veo_omni or scene.voiceover_text or agent1.topic)[:280]
     mood = blueprint.get("lighting_mood", "daylight_clear")
@@ -658,18 +646,45 @@ def generate_threejs_scenic_backdrop(
             f"Crisp depth of field, subtle lighting, generous uncluttered space for animated diagrams. "
             f"STRICTLY ZERO people, ZERO faces, ZERO text, ZERO letters, ZERO watermarks."
         )
+    return prompt
+
+
+def generate_threejs_scenic_backdrop(
+    scene: SceneClipSpec,
+    agent1: Agent1Output,
+    blueprint: Dict[str, Any],
+    out_png: Path,
+    *,
+    config: Optional[OmniStudioConfig] = None,
+    flow_mcp_url: str = "",
+    nano_banana_tier: str = "highest",
+    allow_flow: bool = True,
+) -> Optional[Path]:
+    """
+    Generates a bespoke, strictly textless Nano Banana artwork plate (`0 Flow credits` via local Flow MCP,
+    or Vertex Nano Banana 3) designed specifically for Three.js WebGL & Motion Graphics animation overlays!
+    `allow_flow=False` skips the (sequential) Flow queue and goes straight to parallel Vertex/Gemini image calls.
+    """
+    out_png = Path(out_png)
+    if out_png.exists() and out_png.stat().st_size > 12000:
+        return out_png
+
+    cfg = config or OmniStudioConfig()
+    prompt = _build_scenic_backdrop_prompt(scene, agent1, blueprint)
     try:
         from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, probe_flow_mcp
         from render_engine.thumbnail_studio import _call_ai_image_generation
 
         mcp_u = (flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL
-        mcp_ok = bool((probe_flow_mcp(mcp_u, fetch_status=False) or {}).get("reachable"))
+        mcp_ok = bool(allow_flow and (probe_flow_mcp(mcp_u, fetch_status=False) or {}).get("reachable"))
+        if not allow_flow and not cfg.has_valid_gemini_key:
+            return None
         raw_bytes, _eng = _call_ai_image_generation(
             prompt=prompt,
             reference_paths=[],
             config=cfg,
             nano_banana_tier=nano_banana_tier,
-            flow_mcp_url=mcp_u,
+            flow_mcp_url=mcp_u if allow_flow else "",
             prefer_flow_local=mcp_ok,
             aspect_ratio="16:9",
         )
@@ -680,6 +695,224 @@ def generate_threejs_scenic_backdrop(
     except Exception as exc:
         logger.debug("Nano Banana 3D scenic backdrop skipped for scene %d: %s", scene.scene_index, exc)
     return None
+
+
+BACKDROP_REUSE_MODES: Dict[str, str] = {
+    "pairs": "⚖️ Balanced — 1 artwork per 2 scenes (~2x faster)",
+    "chapter": "⚡ Fastest — 1 artwork per chapter (~4-5x faster)",
+    "unique": "🎨 Max Variety — unique artwork every scene (slowest)",
+}
+
+
+def group_scenes_for_backdrops(
+    scenes: List[SceneClipSpec],
+    mode: str = "pairs",
+) -> List[List[SceneClipSpec]]:
+    """
+    Groups consecutive scenes that can share one Nano Banana backdrop plate.
+    - `unique`: every scene gets its own artwork.
+    - `pairs`: consecutive scenes inside the same chapter share one artwork (max 2 per plate).
+    - `chapter`: every scene in the same chapter shares one artwork.
+    Each scene still gets its own bespoke animated motion-graphics overlay, so visuals keep changing.
+    """
+    m = (mode or "pairs").strip().lower()
+    if m not in BACKDROP_REUSE_MODES:
+        m = "pairs"
+    ordered = sorted(scenes, key=lambda s: int(s.scene_index))
+    if m == "unique":
+        return [[s] for s in ordered]
+    max_per_group = 2 if m == "pairs" else 10_000
+    groups: List[List[SceneClipSpec]] = []
+    for sc in ordered:
+        chap = (sc.chapter_label or "").strip().lower()
+        if groups:
+            last = groups[-1]
+            last_chap = (last[-1].chapter_label or "").strip().lower()
+            contiguous = int(sc.scene_index) == int(last[-1].scene_index) + 1
+            if chap and chap == last_chap and contiguous and len(last) < max_per_group:
+                last.append(sc)
+                continue
+        groups.append([sc])
+    return groups
+
+
+class FlowBackdropBatchPrefetcher:
+    """
+    Generates ALL Nano Banana backdrop plates for a render batch in ONE Google Flow `generate` call
+    with `concurrency=4` (0 Flow credits), running in the background while Gemini plans motion code.
+
+    Why: Flow processes separately-submitted jobs strictly one-at-a-time (~60s each with human-like pauses),
+    so per-scene submissions serialized a 33-scene video into ~35 minutes of image generation alone.
+    One batched wave + backdrop sharing across scene groups cuts that to a few minutes.
+    """
+
+    def __init__(
+        self,
+        groups: List[List[SceneClipSpec]],
+        agent1: Agent1Output,
+        custom_dir: Path,
+        *,
+        style_id: str,
+        flow_mcp_url: str = "",
+        nano_banana_tier: str = "highest",
+        project_slug: str = "omni_threejs_bd",
+        concurrency: int = 4,
+        max_wait_s: int = 1500,
+    ) -> None:
+        self.groups = groups
+        self.agent1 = agent1
+        self.custom_dir = Path(custom_dir)
+        self.style_id = style_id
+        self.flow_mcp_url = flow_mcp_url
+        self.nano_banana_tier = nano_banana_tier
+        self.project_slug = project_slug
+        self.concurrency = max(1, min(4, int(concurrency)))
+        self.max_wait_s = int(max_wait_s)
+        self._events: Dict[int, threading.Event] = {}
+        self._group_of: Dict[int, List[SceneClipSpec]] = {}
+        for grp in groups:
+            for sc in grp:
+                self._events[int(sc.scene_index)] = threading.Event()
+                self._group_of[int(sc.scene_index)] = grp
+        self._thread: Optional[threading.Thread] = None
+        self.flow_used = False
+        self.generated_count = 0
+        self.reused_count = 0
+
+    @staticmethod
+    def backdrop_path(custom_dir: Path, scene_index: int) -> Path:
+        return Path(custom_dir) / f"scene_{int(scene_index):03d}_backdrop.png"
+
+    def covers(self, scene_index: int) -> bool:
+        return int(scene_index) in self._events
+
+    def _fan_out_group(self, grp: List[SceneClipSpec], src_png: Path) -> None:
+        """Copies a finished group plate to every scene in the group and wakes their waiting planners."""
+        for sc in grp:
+            s_idx = int(sc.scene_index)
+            dst = self.backdrop_path(self.custom_dir, s_idx)
+            try:
+                if src_png.exists() and (not dst.exists() or dst.stat().st_size < 12000) and dst != src_png:
+                    shutil.copyfile(src_png, dst)
+                    self.reused_count += 1
+            except Exception as exc:
+                logger.debug("Backdrop fan-out copy failed for scene %d: %s", s_idx, exc)
+            ev = self._events.get(s_idx)
+            if ev is not None:
+                ev.set()
+
+    def _release_all(self) -> None:
+        for ev in self._events.values():
+            ev.set()
+
+    def start(self) -> "FlowBackdropBatchPrefetcher":
+        self._thread = threading.Thread(target=self._run, name="flow-backdrop-batch", daemon=True)
+        self._thread.start()
+        return self
+
+    def wait_for(self, scene_index: int, timeout: float) -> Optional[Path]:
+        """Blocks the scene planner until its backdrop is ready (or the batch gave up). Returns path if ready."""
+        s_idx = int(scene_index)
+        ev = self._events.get(s_idx)
+        if ev is not None:
+            ev.wait(timeout=max(1.0, float(timeout)))
+        p = self.backdrop_path(self.custom_dir, s_idx)
+        return p if (p.exists() and p.stat().st_size > 12000) else None
+
+    def _run(self) -> None:
+        try:
+            pending: List[Tuple[List[SceneClipSpec], Path, str]] = []
+            for grp in self.groups:
+                rep = grp[0]
+                rep_png = self.backdrop_path(self.custom_dir, int(rep.scene_index))
+                # Reuse any plate already generated for this group (re-renders cost 0 time)
+                existing = next(
+                    (
+                        self.backdrop_path(self.custom_dir, int(s.scene_index))
+                        for s in grp
+                        if self.backdrop_path(self.custom_dir, int(s.scene_index)).exists()
+                        and self.backdrop_path(self.custom_dir, int(s.scene_index)).stat().st_size > 12000
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    self._fan_out_group(grp, existing)
+                    continue
+                bp = _heuristic_scene_blueprint(rep, self.agent1, self.style_id)
+                bp["channel_visual_theme"] = infer_channel_visual_theme(self.agent1)
+                pending.append((grp, rep_png, _build_scenic_backdrop_prompt(rep, self.agent1, bp)))
+
+            if not pending:
+                return
+
+            from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
+            from backend.config import get_flow_nano_banana_models
+
+            client = FlowMCPClient(base_url=(self.flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
+            if not client.health(timeout=2.0):
+                return  # planners fall back to parallel Vertex/Gemini image calls
+
+            flow_models = list(get_flow_nano_banana_models(self.nano_banana_tier) or [])
+            model_lbl = flow_models[0] if flow_models else ""
+            scene_payloads: List[Dict[str, Any]] = []
+            for _grp, _png, prompt in pending:
+                payload: Dict[str, Any] = {
+                    "prompt": prompt,
+                    "type": "image",
+                    "aspect_ratio": "16:9",
+                    "max_credits": 0,
+                    "variants": 1,
+                    "retries": 1,
+                    "on_screen_text": False,
+                }
+                if model_lbl:
+                    payload["model"] = model_lbl
+                scene_payloads.append(payload)
+
+            res = client.generate(project=self.project_slug, scenes=scene_payloads, concurrency=self.concurrency)
+            jobs = res.get("jobs") if isinstance(res, dict) else []
+            jobs = [j for j in (jobs or []) if isinstance(j, dict) and j.get("id")]
+            if not jobs:
+                return
+            self.flow_used = True
+            job_to_pending: Dict[str, int] = {}
+            for pos, j in enumerate(jobs):
+                p_idx = pos
+                for k in ("scene_index", "index", "scene"):
+                    v = j.get(k)
+                    if isinstance(v, int) and 0 <= v < len(pending) and len(jobs) != len(pending):
+                        p_idx = v
+                        break
+                if p_idx < len(pending):
+                    job_to_pending[str(j["id"])] = p_idx
+
+            def _on_done(job: Dict[str, Any]) -> None:
+                p_idx = job_to_pending.get(str(job.get("id")))
+                if p_idx is None:
+                    return
+                grp, rep_png, _ = pending[p_idx]
+                for f_raw in job.get("files") or []:
+                    fp = Path(str(f_raw))
+                    if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                        try:
+                            rep_png.parent.mkdir(parents=True, exist_ok=True)
+                            rep_png.write_bytes(fp.read_bytes())
+                            self.generated_count += 1
+                        except Exception as exc:
+                            logger.debug("Could not save batched backdrop: %s", exc)
+                        break
+                self._fan_out_group(grp, rep_png)
+
+            _poll_jobs_until_done(
+                client,
+                list(job_to_pending.keys()),
+                on_job_done=_on_done,
+                max_wait_s=self.max_wait_s,
+            )
+        except Exception as exc:
+            logger.warning("Batched Flow backdrop prefetch failed (planners will fall back): %s", exc)
+        finally:
+            self._release_all()
 
 
 def plan_threejs_scene_blueprint(
@@ -1064,6 +1297,7 @@ def run_threejs_batch_pipeline(
     max_workers: int = 4,
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
+    backdrop_reuse: str = "pairs",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Dict[str, Any]:
@@ -1142,11 +1376,37 @@ def run_threejs_batch_pipeline(
 
     total = len(targets)
     req_workers = max(1, min(6, int(max_workers or 4)))
-    plan_workers = max(1, min(total, min(8, req_workers + 2 if req_workers >= 3 else req_workers)))
+    # Gemini planning is pure network I/O -> run up to 8 planners regardless of Chrome render slots.
+    plan_workers = max(1, min(total, 8 if req_workers > 1 else 1))
     render_workers = max(1, min(total, min(4, req_workers)))
 
     planned_done = 0
     rendered_done = 0
+
+    # ------------------------------------------------------------------
+    # Stage 0: ONE batched Flow Nano Banana wave (concurrency 4) for every
+    # scene group, running in the background while Gemini plans motion code.
+    # ------------------------------------------------------------------
+    ch_theme_batch = infer_channel_visual_theme(agent1)
+    nb_scenes = [
+        sc for sc in targets
+        if use_nanobanana_backdrops and not _is_pure_map_focus_scene(sc, ch_theme_batch)
+    ]
+    bd_groups = group_scenes_for_backdrops(nb_scenes, backdrop_reuse) if nb_scenes else []
+    prefetcher: Optional[FlowBackdropBatchPrefetcher] = None
+    if bd_groups:
+        prefetcher = FlowBackdropBatchPrefetcher(
+            bd_groups,
+            agent1,
+            custom_dir,
+            style_id=style_id,
+            flow_mcp_url=flow_mcp_url,
+            nano_banana_tier=nano_banana_tier,
+            project_slug=f"omni_3js_bd_{project_id[:10]}",
+            concurrency=4,
+        ).start()
+        summary["backdrop_plates_planned"] = len(bd_groups)
+        summary["backdrop_reuse"] = backdrop_reuse
 
     def _plan_one(sc: SceneClipSpec) -> Tuple[SceneClipSpec, Dict[str, Any]]:
         s_idx = int(sc.scene_index)
@@ -1176,15 +1436,31 @@ def run_threejs_batch_pipeline(
         )
         if should_gen_nb:
             bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
-            gen_bd = generate_threejs_scenic_backdrop(
-                sc,
-                agent1,
-                spec,
-                bd_png,
-                config=cfg,
-                flow_mcp_url=flow_mcp_url,
-                nano_banana_tier=nano_banana_tier,
-            )
+            gen_bd: Optional[Path] = None
+            if prefetcher is not None and prefetcher.covers(s_idx):
+                gen_bd = prefetcher.wait_for(s_idx, timeout=1500)
+                if gen_bd is None:
+                    # Flow batch failed/unavailable for this plate -> parallel Vertex/Gemini (skip serial Flow queue)
+                    gen_bd = generate_threejs_scenic_backdrop(
+                        sc,
+                        agent1,
+                        spec,
+                        bd_png,
+                        config=cfg,
+                        flow_mcp_url=flow_mcp_url,
+                        nano_banana_tier=nano_banana_tier,
+                        allow_flow=not bool(prefetcher.flow_used),
+                    )
+            else:
+                gen_bd = generate_threejs_scenic_backdrop(
+                    sc,
+                    agent1,
+                    spec,
+                    bd_png,
+                    config=cfg,
+                    flow_mcp_url=flow_mcp_url,
+                    nano_banana_tier=nano_banana_tier,
+                )
             if gen_bd is not None:
                 spec["backdrop_image_path"] = str(gen_bd)
                 with state_lock:
@@ -1235,7 +1511,9 @@ def run_threejs_batch_pipeline(
 
     _report(
         4,
-        f"⚡ Launching parallel motion pipeline for {total} scene(s) ({plan_workers}× AI planners · {render_workers}× Chrome renderers)...",
+        f"⚡ Launching parallel motion pipeline for {total} scene(s) ({plan_workers}× AI planners · {render_workers}× Chrome renderers"
+        + (f" · {len(bd_groups)} Nano Banana plates in 1 batched Flow wave" if bd_groups else "")
+        + ")...",
     )
 
     if total == 1 or req_workers <= 1:
@@ -1251,7 +1529,18 @@ def run_threejs_batch_pipeline(
     else:
         # 2-stage pipelined parallel execution: as soon as ANY scene finishes AI planning,
         # submit it immediately to the bounded Chrome/FFmpeg render pool (zero idle gap!).
-        render_futs: Dict[Any, int] = {}
+        # Render completions are recorded LIVE via done-callbacks (progress + agent2 attach update instantly).
+        render_futs: List[Any] = []
+
+        def _make_render_cb(s_idx_cb: int):
+            def _cb(fut: Any) -> None:
+                try:
+                    idx_r, mp4_r, png_r = fut.result()
+                    _record_success(idx_r, mp4_r, png_r)
+                except Exception as exc_cb:
+                    _record_failure(s_idx_cb, exc_cb)
+            return _cb
+
         with ThreadPoolExecutor(max_workers=plan_workers) as plan_pool, ThreadPoolExecutor(max_workers=render_workers) as render_pool:
             plan_futs = {plan_pool.submit(_plan_one, sc): int(sc.scene_index) for sc in targets}
             for pf in as_completed(plan_futs):
@@ -1265,20 +1554,15 @@ def run_threejs_batch_pipeline(
                     pct = min(95, int(((cur_p * 0.35 + cur_r * 0.65) / float(total)) * 92) + 5)
                     _report(
                         pct,
-                        f"⚡ Planned {cur_p}/{total} scenes · rendering {cur_r}/{total} in parallel ({render_workers}× Chrome)...",
+                        f"⚡ Planned {cur_p}/{total} scenes · rendered {cur_r}/{total} ({render_workers}× Chrome)...",
                     )
                     rf = render_pool.submit(_render_one, sc_o, spec_o)
-                    render_futs[rf] = s_idx
+                    rf.add_done_callback(_make_render_cb(s_idx))
+                    render_futs.append(rf)
                 except Exception as exc:
                     _record_failure(s_idx, exc)
 
-            for rf in as_completed(render_futs):
-                s_idx = render_futs[rf]
-                try:
-                    idx_r, mp4_r, png_r = rf.result()
-                    _record_success(idx_r, mp4_r, png_r)
-                except Exception as exc:
-                    _record_failure(s_idx, exc)
+            futures_wait(render_futs)
 
     summary["scenes_rendered"] = sorted(summary["scenes_rendered"])
     summary["backdrops_generated"] = sorted(summary["backdrops_generated"])

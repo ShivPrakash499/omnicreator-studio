@@ -225,6 +225,7 @@ from backend.zero_cost_studio import (
     suggest_stock_subject_lock,
 )
 from backend.threejs_video_engine import (
+    BACKDROP_REUSE_MODES,
     THREEJS_STYLE_PRESETS,
     TUTORIAL_NON_ROBLOX_STYLES,
     auto_recommend_threejs_style,
@@ -6857,6 +6858,22 @@ elif step == 3:
                         key=f"s3_3js_show_titles_{pid}",
                     )
 
+                tj_bd_reuse = "pairs"
+                if tj_nb_bg:
+                    _bd_opts = list(BACKDROP_REUSE_MODES.keys())
+                    tj_bd_reuse = st.selectbox(
+                        "⚡ Render Speed · Nano Banana Artwork Variety:",
+                        options=_bd_opts,
+                        index=_bd_opts.index("pairs"),
+                        format_func=lambda m: BACKDROP_REUSE_MODES.get(m, m),
+                        help=(
+                            "All Nano Banana plates are generated in ONE batched Google Flow wave (4 at a time, 0 credits) while "
+                            "Gemini writes the motion code in parallel. Sharing a plate across consecutive scenes in the same chapter "
+                            "cuts image time further — every scene still gets its own unique animated overlay, map, chart & SFX."
+                        ),
+                        key=f"s3_3js_bd_reuse_{pid}",
+                    )
+
                 tj_a1, tj_a2, tj_a3 = st.columns(3)
                 with tj_a1:
                     tj_ai_dir = st.checkbox(
@@ -6957,6 +6974,7 @@ elif step == 3:
                             "max_workers": int(selected_parallel_workers_s3),
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "nano_banana_tier": "highest",
+                            "backdrop_reuse": str(tj_bd_reuse),
                             "config": cfg,
                             "db": db,
                         },
