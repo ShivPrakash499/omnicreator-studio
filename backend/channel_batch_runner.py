@@ -20,6 +20,7 @@ Features:
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import threading
@@ -66,6 +67,49 @@ _CANCELLED_CHANNELS: set[str] = set()
 
 def _cancel_setting_key(channel_id: str) -> str:
     return f"channel_batch_cancel_{(channel_id or '').strip()}"
+
+
+def _state_setting_key(channel_id: str) -> str:
+    return f"channel_batch_state_{(channel_id or '').strip()}"
+
+
+def save_channel_batch_state(
+    db: Optional[OmniDatabase],
+    channel_id: str,
+    *,
+    status: str,
+    progress_pct: int,
+    message: str,
+    total_queued: int = 0,
+    completed_count: int = 0,
+    failed_count: int = 0,
+) -> None:
+    if db is None or not (channel_id or "").strip():
+        return
+    payload = {
+        "channel_id": channel_id.strip(),
+        "status": status,
+        "progress_pct": max(0, min(100, int(progress_pct))),
+        "message": message,
+        "total_queued": int(total_queued),
+        "completed_count": int(completed_count),
+        "failed_count": int(failed_count),
+        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
+    db.set_setting(_state_setting_key(channel_id), json.dumps(payload, ensure_ascii=False))
+
+
+def load_channel_batch_state(db: Optional[OmniDatabase], channel_id: str) -> Dict[str, Any]:
+    if db is None or not (channel_id or "").strip():
+        return {}
+    raw = db.get_setting(_state_setting_key(channel_id), "")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
 
 
 def request_channel_batch_cancel(channel_id: str, db: Optional[OmniDatabase] = None) -> None:
@@ -265,19 +309,16 @@ def run_channel_todo_batch(
 
     def _report(pct: int, msg: str, status: str = "running") -> None:
         logger.info("[ChannelBatch %s] %d%% — %s", channel_title[:20], pct, msg)
-        try:
-            database.upsert_job(
-                job_id=task_key,
-                project_id=f"batch_{channel_id}",
-                job_type="channel_todo_batch",
-                label=f"Queue Batch: {channel_title[:24]}",
-                scene_index=0,
-                status=status,
-                progress_pct=max(1, min(100, int(pct))),
-                message=msg,
-            )
-        except Exception:
-            pass
+        save_channel_batch_state(
+            database,
+            channel_id,
+            status=status,
+            progress_pct=max(1, min(100, int(pct))),
+            message=msg,
+            total_queued=total,
+            completed_count=len(summary["completed"]),
+            failed_count=len(summary["failed"]),
+        )
 
     if total == 0:
         _report(100, f"No pending To-Do videos found for {channel_title}.", status="completed")

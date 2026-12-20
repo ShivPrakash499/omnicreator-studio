@@ -204,9 +204,11 @@ from backend.channel_calendar import (
     generate_monthly_youtube_schedule,
 )
 from backend.channel_batch_runner import (
+    load_channel_batch_state,
     request_channel_batch_cancel,
     resolve_channel_batch_defaults,
     run_channel_todo_batch,
+    save_channel_batch_state,
 )
 from backend.trend_researcher import (
     TrendResearchReport,
@@ -4266,9 +4268,19 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
         if launch_batch_btn and n_to_gen > 0:
             batch_ids = [str(r["id"]) for r in chosen_batch_rows]
             daily_cap_b = float(worker.get_daily_cost_limit_usd())
+            save_channel_batch_state(
+                db,
+                sel_cid,
+                status="running",
+                progress_pct=2,
+                message=f"Queued {n_to_gen} video(s) for {sel_title}...",
+                total_queued=n_to_gen,
+                completed_count=0,
+                failed_count=0,
+            )
             launched_b = worker.submit_task(
                 task_key=batch_task_key,
-                project_id=f"batch_{sel_cid}",
+                project_id="",
                 job_type="channel_todo_batch",
                 label=f"Queue Batch ({n_to_gen}): {sel_title[:20]}",
                 fn=run_channel_todo_batch,
@@ -4288,20 +4300,23 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                     "db": db,
                 },
                 estimated_cost_usd=0.0,
+                persist_job=False,
             )
             if launched_b:
                 st.toast(f"Started generating {n_to_gen} queued video(s) for {sel_title}!", icon="🚀")
                 st.rerun()
 
         # Live batch progress bar or last run summary
-        batch_jobs = db.get_project_jobs(f"batch_{sel_cid}", job_type="channel_todo_batch")
+        batch_state = load_channel_batch_state(db, sel_cid)
         if is_batch_running:
-            latest_bj = batch_jobs[-1] if batch_jobs else {"progress_pct": 3, "message": "Starting channel queue batch..."}
-            st.progress(max(0.02, min(1.0, float(latest_bj.get("progress_pct", 3)) / 100.0)))
-            st.caption(f"⚡ {latest_bj.get('message', 'Generating queued videos...')}")
+            st.progress(max(0.02, min(1.0, float(batch_state.get("progress_pct", 3)) / 100.0)))
+            st.caption(f"⚡ {batch_state.get('message', 'Generating queued videos...')}")
             time.sleep(2.5)
             st.rerun()
         else:
+            batch_err = worker.get_task_error(batch_task_key)
+            if batch_err:
+                st.error(f"Batch stopped with error: {batch_err}")
             raw_last_sum = db.get_setting(f"channel_batch_last_summary_{sel_cid}", "")
             if raw_last_sum:
                 try:

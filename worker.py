@@ -149,10 +149,12 @@ class BackgroundWorkerManager:
         kwargs: Optional[Dict[str, Any]] = None,
         estimated_cost_usd: float = 0.0,
         cost_limit_usd: Optional[float] = None,
+        persist_job: bool = True,
     ) -> bool:
         """
         Submits a background callable if not already running under `task_key`.
         Enforces the hard Daily Budget Throttle before launching paid tasks.
+        Set `persist_job=False` for channel-level jobs not bound to a single `projects.id` row.
         Returns True if newly launched, False if already in progress.
         """
         kwargs = kwargs or {}
@@ -165,45 +167,48 @@ class BackgroundWorkerManager:
             if float(estimated_cost_usd or 0.0) > 0.0:
                 self.check_daily_budget(next_cost_usd=0.0, cost_limit_usd=cost_limit_usd)
 
-            self.db.upsert_job(
-                job_id=task_key,
-                project_id=project_id,
-                job_type=job_type,
-                label=label,
-                scene_index=0,
-                status="running",
-                progress_pct=2,
-                message="Queued on background worker...",
-            )
+            if persist_job and (project_id or "").strip():
+                self.db.upsert_job(
+                    job_id=task_key,
+                    project_id=project_id,
+                    job_type=job_type,
+                    label=label,
+                    scene_index=0,
+                    status="running",
+                    progress_pct=2,
+                    message="Queued on background worker...",
+                )
 
             def _wrapped() -> Any:
                 try:
                     result = fn(*args, **kwargs)
-                    self.db.upsert_job(
-                        job_id=task_key,
-                        project_id=project_id,
-                        job_type=job_type,
-                        label=label,
-                        scene_index=0,
-                        status="completed",
-                        progress_pct=100,
-                        message="Completed ✅",
-                    )
+                    if persist_job and (project_id or "").strip():
+                        self.db.upsert_job(
+                            job_id=task_key,
+                            project_id=project_id,
+                            job_type=job_type,
+                            label=label,
+                            scene_index=0,
+                            status="completed",
+                            progress_pct=100,
+                            message="Completed ✅",
+                        )
                     return result
                 except Exception as exc:
                     tb = traceback.format_exc()
                     logger.error("Background worker task '%s' failed: %s\n%s", task_key, exc, tb)
-                    self.db.upsert_job(
-                        job_id=task_key,
-                        project_id=project_id,
-                        job_type=job_type,
-                        label=label,
-                        scene_index=0,
-                        status="failed",
-                        progress_pct=0,
-                        message=f"Failed: {exc}",
-                        error_text=tb[-1500:],
-                    )
+                    if persist_job and (project_id or "").strip():
+                        self.db.upsert_job(
+                            job_id=task_key,
+                            project_id=project_id,
+                            job_type=job_type,
+                            label=label,
+                            scene_index=0,
+                            status="failed",
+                            progress_pct=0,
+                            message=f"Failed: {exc}",
+                            error_text=tb[-1500:],
+                        )
                     raise
 
             self._active_futures[task_key] = self._executor.submit(_wrapped)

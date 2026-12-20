@@ -4,15 +4,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.channel_batch_runner import (
+    load_channel_batch_state,
     request_channel_batch_cancel,
     resolve_channel_batch_defaults,
     run_channel_todo_batch,
+    save_channel_batch_state,
 )
+from worker import BackgroundWorkerManager, BudgetLimitExceededError
 from backend.channel_blueprints import seed_flagship_channel_blueprints
 from backend.config import DHARMAGATHA_COMIC_PRESET, OmniStudioConfig
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output, SceneClipSpec, StoryboardBeat
 from storage.db import OmniDatabase
-from worker import BudgetLimitExceededError
 
 
 def _fake_a1(topic: str, niche: str, language_tone: str, video_format: str = "long_and_short") -> Agent1Output:
@@ -225,6 +227,59 @@ class ChannelBatchRunnerTests(unittest.TestCase):
             )
         self.assertTrue(summary_b["budget_paused"])
         self.assertEqual(len(summary_b["failed"]), 1)
+
+    def test_worker_submit_task_without_foreign_key_error(self) -> None:
+        """Exercises the exact `worker.submit_task(..., persist_job=False)` button click path against real SQLite FK constraints."""
+        cid = "UCSgIxfNl4oZa_2lwLAN9FZw"
+        todos = self.db.list_channel_todos(cid)[:1]
+        tids = [t["id"] for t in todos]
+        mgr = BackgroundWorkerManager(max_workers=2, db=self.db)
+
+        def _mock_a1(topic, niche, language_tone, **kw):
+            return _fake_a1(topic, niche, language_tone, video_format=kw.get("video_format", "long_and_short"))
+
+        def _mock_a2(a1, **kw):
+            return _fake_a2(a1)
+
+        def _mock_a3(project_id, agent1, agent2, **kw):
+            return _fake_a3(project_id, agent1, self.tmp_dir)
+
+        cfg = OmniStudioConfig()
+        save_channel_batch_state(self.db, cid, status="running", progress_pct=2, message="Queued...", total_queued=1)
+        with patch.object(OmniStudioConfig, "has_valid_gemini_key", new=property(lambda _s: True)), patch(
+            "backend.channel_batch_runner.run_agent1_seo_and_storyboard", side_effect=_mock_a1
+        ), patch(
+            "backend.channel_batch_runner.run_agent2_scene_scripting", side_effect=_mock_a2
+        ), patch(
+            "backend.channel_batch_runner.run_agent3_media_pipeline", side_effect=_mock_a3
+        ):
+            launched = mgr.submit_task(
+                task_key=f"channel_batch_{cid}",
+                project_id="",
+                job_type="channel_todo_batch",
+                label="Queue Batch (1): DharmaGatha",
+                fn=run_channel_todo_batch,
+                kwargs={
+                    "channel_id": cid,
+                    "channel_title": "DharmaGatha (धर्मगाथा)",
+                    "task_key": f"channel_batch_{cid}",
+                    "todo_ids": tids,
+                    "config": cfg,
+                    "db": self.db,
+                },
+                estimated_cost_usd=0.0,
+                persist_job=False,
+            )
+            self.assertTrue(launched)
+            fut = mgr._active_futures[f"channel_batch_{cid}"]
+            res = fut.result(timeout=15)
+
+        self.assertIsNone(mgr.get_task_error(f"channel_batch_{cid}"))
+        self.assertEqual(len(res["completed"]), 1)
+        state = load_channel_batch_state(self.db, cid)
+        self.assertEqual(state.get("status"), "completed")
+        self.assertEqual(state.get("progress_pct"), 100)
+        self.assertEqual(state.get("completed_count"), 1)
 
 
 if __name__ == "__main__":
