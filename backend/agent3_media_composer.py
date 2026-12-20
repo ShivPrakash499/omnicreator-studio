@@ -728,7 +728,7 @@ def resolve_and_ensure_cast_portraits(
     series_id = (getattr(agent1, "series_id", "") or "").strip()
     series_cast_dir: Optional[Path] = None
     if series_id:
-        series_cast_dir = config.series_dir / series_id / "cast"
+        series_cast_dir = config.series_dir / sanitize_slug(series_id, 40) / "cast"
         series_cast_dir.mkdir(parents=True, exist_ok=True)
         if database is not None:
             try:

@@ -281,6 +281,12 @@ class ChannelBatchRunnerTests(unittest.TestCase):
         self.assertEqual(state.get("progress_pct"), 100)
         self.assertEqual(state.get("completed_count"), 1)
 
+    def test_config_series_dir_exists_for_cast_portrait_resolution(self) -> None:
+        cfg = OmniStudioConfig(projects_dir=self.tmp_dir / "projects")
+        sdir = cfg.series_dir
+        self.assertTrue(sdir.exists())
+        self.assertEqual(sdir, (self.tmp_dir / "projects" / "series"))
+
 
 if __name__ == "__main__":
     unittest.main()

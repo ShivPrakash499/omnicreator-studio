@@ -2101,6 +2101,12 @@ class OmniStudioConfig:
         self.likeness_dir.mkdir(parents=True, exist_ok=True)
 
     @property
+    def series_dir(self) -> Path:
+        p = self.projects_dir / "series"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
     def has_valid_gemini_key(self) -> bool:
         """Returns True when either Vertex AI ADC credentials (Priority 1) or GEMINI_API_KEY is available."""
         creds, proj = get_vertex_adc_credentials()
@@ -2239,6 +2245,9 @@ def get_genai_client(api_key: Optional[str] = None, location: str = "global") ->
     return genai.Client()
 
 
+_MODEL_402_COOLDOWN: Dict[str, float] = {}
+
+
 def call_interaction_with_fallback(
     client: genai.Client,
     *,
@@ -2251,7 +2260,9 @@ def call_interaction_with_fallback(
     Calls `client.interactions.create(...)` with exponential backoff and smart fast-fail model fallback.
     """
     last_err: Optional[Exception] = None
-    for model_name in models:
+    now_t = time.monotonic()
+    ordered_models = [m for m in models if now_t >= _MODEL_402_COOLDOWN.get(m, 0.0)] or list(models)
+    for model_name in ordered_models:
         for attempt in range(1, max_retries + 1):
             try:
                 return client.interactions.create(model=model_name, **kwargs)
@@ -2259,7 +2270,8 @@ def call_interaction_with_fallback(
                 last_err = exc
                 err_low = str(exc).lower()
                 if any(tok in err_low for tok in ("402", "prepayment credits", "billing")):
-                    logger.warning("Model '%s' billing/credit exhausted (HTTP 402); trying next fallback.", model_name)
+                    _MODEL_402_COOLDOWN[model_name] = time.monotonic() + 600.0
+                    logger.warning("Model '%s' billing/credit exhausted (HTTP 402); caching 10m skip & trying next fallback.", model_name)
                     break
                 if any(tok in err_low for tok in ("403", "permission_denied", "404", "not found", "invalid model", "unsupported")):
                     logger.warning("Model '%s' unavailable/restricted on current tier; trying next model.", model_name)
