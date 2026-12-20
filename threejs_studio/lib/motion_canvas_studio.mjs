@@ -902,6 +902,57 @@ export function drawBulletPanel(ctx, x, y, w, h, heading, bullets = [], accentCo
   ctx.restore();
 }
 
+export function drawCinemaStat(ctx, x, y, bigText, subText = '', accentColor = '#f59e0b', progress = 1.0, align = 'left') {
+  /**
+   * Background-free Vox / Wendover / Netflix documentary kinetic typography:
+   * BIG bold shadowed headline + clean accent rule + crisp subtitle — ZERO opaque boxes!
+   */
+  const p = easeOutCubic(clamp(progress));
+  if (p <= 0.01) return;
+  const cleanBig = String(bigText || '').replace(/^\s*(?:scene|chapter)\s*\d+\s*[:.\-—|]\s*/i, '').trim();
+  const cleanSub = String(subText || '').replace(/^\s*(?:scene|chapter)\s*\d+\s*[:.\-—|]\s*/i, '').trim();
+  if (!cleanBig) return;
+
+  ctx.save();
+  ctx.globalAlpha = p;
+  const slideX = align === 'right' ? lerp(28, 0, p) : lerp(-28, 0, p);
+  ctx.translate(slideX, 0);
+
+  // Subtle vertical accent bar (no box background!)
+  const barH = cleanSub ? 114 : 74;
+  ctx.fillStyle = accentColor;
+  ctx.shadowColor = accentColor;
+  ctx.shadowBlur = 14;
+  if (align === 'right') {
+    drawRoundedRect(ctx, x + 12, y - 34, 7, barH, 4);
+  } else if (align === 'left') {
+    drawRoundedRect(ctx, x - 20, y - 34, 7, barH, 4);
+  }
+  ctx.fill();
+
+  // BIG BOLD shadow-lifted foreground text (zero rectangle fill behind it!)
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 5;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'top';
+
+  const bigFontSz = cleanBig.length <= 16 ? 76 : (cleanBig.length <= 26 ? 60 : 48);
+  ctx.font = `900 ${bigFontSz}px "SF Pro Display", "Arial Black", Inter, sans-serif`;
+  ctx.fillStyle = '#ffffff';
+  const maxW = 820;
+  ctx.fillText(cleanBig, x, y - 36, maxW);
+
+  if (cleanSub) {
+    ctx.shadowBlur = 16;
+    ctx.font = '800 30px "SF Pro Display", Inter, sans-serif';
+    ctx.fillStyle = accentColor;
+    ctx.fillText(cleanSub, x, y + bigFontSz - 24, maxW);
+  }
+  ctx.restore();
+}
+
 export function drawMetricPill(ctx, cx, cy, value, label, accentColor = null, progress = 1.0, themeId = 'bytebytego_tech') {
   const th = getTheme(themeId);
   const col = accentColor || th.accent;
@@ -1323,6 +1374,8 @@ export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 
       drawBulletPanel(ctx, x, y, w, h, heading, bullets, accentColor, progress, themeId || defTh),
     drawMetricPill: (ctx, cx, cy, value, label, accentColor = null, progress = 1.0, themeId = null) =>
       drawMetricPill(ctx, cx, cy, value, label, accentColor, progress, themeId || defTh),
+    drawCinemaStat: (ctx, x, y, bigText, subText = '', accentColor = null, progress = 1.0, align = 'left') =>
+      drawCinemaStat(ctx, x, y, bigText, subText, accentColor || getTheme(defTh).accent, progress, align),
     drawWorldMapStage: (ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = null, opts = {}) =>
       drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, themeId || defTh, opts),
     drawRoundedRect,
@@ -1414,7 +1467,7 @@ function _inferGeoMapConfig(spec) {
         { city: 'Fresno', label: 'FRESNO', col: '#f59e0b' },
         { city: 'Los Angeles', label: 'LOS ANGELES', col: '#ef4444' },
       ],
-      mapCaption: 'CALIFORNIA · NATURAL EARTH 110M',
+      mapCaption: 'CALIFORNIA',
     };
   }
   if (match(['high-speed rail', 'rail', 'interstate', 'transcontinental', 'amtrak', 'u.s.', 'united states', 'america'])) {
@@ -1433,7 +1486,7 @@ function _inferGeoMapConfig(spec) {
         { city: 'Chicago', label: 'CHICAGO', col: '#14b8a6' },
         { city: 'New York', label: 'NEW YORK', col: '#38bdf8' },
       ],
-      mapCaption: 'UNITED STATES · RAIL CORRIDORS',
+      mapCaption: 'UNITED STATES',
     };
   }
   if (match(['europe', 'france', 'spain', 'tgv', 'swiss', 'alps', 'paris', 'madrid'])) {
@@ -1450,7 +1503,7 @@ function _inferGeoMapConfig(spec) {
         { city: 'Madrid', label: 'MADRID', col: '#f59e0b' },
         { city: 'Zurich', label: 'ZURICH', col: '#38bdf8' },
       ],
-      mapCaption: 'EUROPE · HIGH-SPEED CORRIDORS',
+      mapCaption: 'EUROPE',
     };
   }
   if (match(['japan', 'shinkansen', 'tokyo', 'osaka'])) {
@@ -1462,7 +1515,7 @@ function _inferGeoMapConfig(spec) {
         { city: 'Tokyo', label: 'TOKYO', col: '#14b8a6' },
         { city: 'Osaka', label: 'OSAKA', col: '#38bdf8' },
       ],
-      mapCaption: 'JAPAN · SHINKANSEN NETWORK',
+      mapCaption: 'JAPAN',
     };
   }
   if (match(['india', 'mumbai', 'delhi'])) {
@@ -1478,7 +1531,7 @@ function _inferGeoMapConfig(spec) {
         { city: 'Mumbai', label: 'MUMBAI', col: '#f59e0b' },
         { city: 'Bengaluru', label: 'BENGALURU', col: '#14b8a6' },
       ],
-      mapCaption: 'INDIA · STRATEGIC CORRIDORS',
+      mapCaption: 'INDIA',
     };
   }
   if (match(['nvidia', 'taiwan', 'tsmc', 'chip'])) {
@@ -1494,7 +1547,7 @@ function _inferGeoMapConfig(spec) {
         { city: 'Eindhoven', label: 'ASML', col: '#38bdf8' },
         { city: 'Taipei', label: 'TSMC TAIWAN', col: '#ef4444' },
       ],
-      mapCaption: 'GLOBAL SEMICONDUCTOR SUPPLY CHAIN',
+      mapCaption: 'GLOBAL SUPPLY CHAIN',
     };
   }
   return {
@@ -1509,7 +1562,7 @@ function _inferGeoMapConfig(spec) {
       { city: 'Paris', label: 'EUROPE', col: '#14b8a6' },
       { city: 'Tokyo', label: 'JAPAN', col: '#38bdf8' },
     ],
-    mapCaption: 'GLOBAL COMPARISON · NATURAL EARTH',
+    mapCaption: 'GLOBAL MAP',
   };
 }
 
@@ -1636,10 +1689,14 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       drawChannelBackdrop(ctx, W, H, t, thId, backdropImg, u, threeOverlayFn);
       if (showBanner) drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId);
 
+      // Clean documentary typography WITHOUT chunky dark boxes / KEY FACTS / KEY TAKEAWAY tiles!
+      const heroStat = lbl.headline || lbl.steps[0];
+      const heroSub = (lbl.bullets && lbl.bullets[0] && lbl.bullets[0].length <= 54) ? lbl.bullets[0] : (geoCfg.mapCaption || '');
+
       if (backdropImg) {
-        // Hybrid Nano Banana Cinema Mode: keep 72%+ of real Nano Banana artwork shining through + sleek glass HUD & real locator map!
-        drawBulletPanel(ctx, 1265, topY, 585, 315, lbl.headline || 'KEY INSIGHT', lbl.bullets, th.accent, prog(u, 0.10, 0.74), thId);
-        drawWorldMapStage(ctx, 1265, topY + 345, 585, 370, geoCfg.routes, geoCfg.pins, prog(u, 0.18, 0.82), t, thId, {
+        // Full-bleed Nano Banana + Three.js 3D depth: BIG bold borderless typography in top-left + clean locator map in bottom-right!
+        drawCinemaStat(ctx, 92, showBanner ? 225 : 108, heroStat, heroSub, th.accent, prog(u, 0.06, 0.28), 'left');
+        drawWorldMapStage(ctx, 1320, 560, 535, 365, geoCfg.routes, geoCfg.pins, prog(u, 0.16, 0.80), t, thId, {
           region: geoCfg.region,
           highlightCountries: geoCfg.highlightCountries,
           highlightStates: geoCfg.highlightStates,
@@ -1647,25 +1704,21 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
           zoomTo: 1.14,
           mapCaption: geoCfg.mapCaption,
         });
-        drawMetricPill(ctx, 310, 905, lbl.headline || lbl.steps[0], geoCfg.mapCaption || 'DOCUMENTARY FOCUS', th.accent, prog(u, 0.06, 0.24), thId);
       } else {
-        // Full Real Natural Earth Vector Map Stage (zero crude blobs, zero artificial top slide bar!)
-        const mapH = showBanner ? 650 : 765;
-        drawWorldMapStage(ctx, 72, topY, 1140, mapH, geoCfg.routes, geoCfg.pins, prog(u, 0.04, 0.82), t, thId, {
+        // Full-bleed Real Natural Earth Vector Map Stage (NO opaque side boxes, NO Key Takeaway cards!)
+        const mapY = showBanner ? 175 : 36;
+        const mapH = showBanner ? 820 : 948;
+        drawWorldMapStage(ctx, 44, mapY, 1832, mapH, geoCfg.routes, geoCfg.pins, prog(u, 0.04, 0.82), t, thId, {
           region: geoCfg.region,
           highlightCountries: geoCfg.highlightCountries,
           highlightStates: geoCfg.highlightStates,
           zoomFrom: 1.0,
-          zoomTo: 1.16,
-          mapCaption: geoCfg.mapCaption,
+          zoomTo: 1.15,
+          mapCaption: '',
         });
-        const rH1 = showBanner ? 405 : 495;
-        drawBulletPanel(ctx, 1244, topY, 604, rH1, 'KEY FACTS', lbl.bullets, th.accent, prog(u, 0.16, 0.76), thId);
-        drawDiagramBox(ctx, 1244, topY + rH1 + 28, 604, mapH - rH1 - 28, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.44, 0.64), thId);
+        // Bold background-free documentary caption floating cleanly in lower-left open ocean margin!
+        drawCinemaStat(ctx, 108, mapY + mapH - 135, heroStat, heroSub, th.accent, prog(u, 0.10, 0.34), 'left');
       }
-
-      const eqText = lbl.equation || `${lbl.steps[0]}  →  ${lbl.steps[1]}  →  ${lbl.steps[2]}`;
-      if (!backdropImg) drawFormulaCard(ctx, W / 2, 952, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
     };
   } else if (variant === 'circuit_poynting_field') {
     addU(0.06, 'whoosh', 0.65);

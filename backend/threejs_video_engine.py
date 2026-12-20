@@ -819,9 +819,9 @@ def plan_threejs_scene_blueprint(
                     ),
                     "wendover_geo": (
                         "CHANNEL VISUAL IDENTITY: **Wendover Productions / PolyMatter / RealLifeLore / Vox**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
-                        "- For ANY geography, country, rail, trade, or regional topic, use our **REAL Natural Earth 110m Vector Map** `helpers.drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, 'wendover_geo', { region: 'usa'|'california'|'europe'|'japan'|'china'|'india'|'world', highlightCountries: [...], highlightStates: [...], zoomFrom: 1.0, zoomTo: 1.18, mapCaption: '...' })` with REAL city names (`from: 'San Francisco', to: 'Los Angeles'`) or `[lat, lon]` pairs — NEVER draw crude hand-coded continent triangles!\n"
-                        "- When `helpers.hasBackdrop` is true, keep 60%+ of the real Nano Banana image clearly visible and float crisp animated comparison bars, glowing arrows, `helpers.drawMetricPill(...)` stats (`10× COST`), or a side `helpers.drawBulletPanel(...)` cleanly on top!"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.42 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
+                        "- **NO OPAQUE BOXES / NO `KEY FACTS` / NO `KEY TAKEAWAY` CARDS!** Meridian Brief is a cinematic documentary channel, NOT a bullet-point tutorial! NEVER call `helpers.drawBulletPanel` or dark boxed `KEY TAKEAWAY` / `KEY FACTS` cards here — reserve those for STEM explainer channels!\n"
+                        "- Instead, let the **FULL-BLEED Real Natural Earth Vector Map** (`helpers.drawWorldMapStage(ctx, 44, 36, 1832, 948, routes, pins, progress, t, 'wendover_geo', { region, highlightCountries, highlightStates, zoomFrom: 1.0, zoomTo: 1.16 })`) OR the **FULL-BLEED Nano Banana artwork** fill 85–95% of the frame, and overlay **BIG, BOLD, BACKGROUND-FREE documentary typography** with `helpers.drawCinemaStat(ctx, x, y, '$15.8 BILLION', '0 MILES OF TRACK', '#f59e0b', progress, 'left')` + sleek glowing animated arrows/bars directly over clean margins!"
                     ),
                 }
                 js_prompt = (
@@ -851,6 +851,7 @@ def plan_threejs_scene_blueprint(
                     f"- `helpers.drawCodeCard(ctx, x, y, w, h, 'TITLE', ['line 1', 'line 2'], activeIdx, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawBulletPanel(ctx, x, y, w, h, 'HEADING', ['pt 1', 'pt 2', 'pt 3'], color, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawMetricPill(ctx, cx, cy, '$1,000,000', 'LABEL', color, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawCinemaStat(ctx, x, y, 'BIG BOLD STAT', 'short documentary caption', accentColor, progress, 'left'|'right')` *(BIG bold background-free Vox/Wendover text with drop-shadow & accent bar — ZERO box background!)*\n"
                     f"- `helpers.drawRoundedRect(...)`, `helpers.drawGlowCircle(...)`, `helpers.drawFlowCurve(...)`, `helpers.drawParticleBurst(...)`, `helpers.drawStampBadge(...)`\n\n"
                     f"SCENE CONTENT TO VISUALIZE:\n"
                     f"- Topic: {agent1.topic} ({agent1.niche})\n"
