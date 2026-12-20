@@ -203,6 +203,11 @@ from backend.channel_calendar import (
     generate_channel_branding_copy,
     generate_monthly_youtube_schedule,
 )
+from backend.channel_batch_runner import (
+    request_channel_batch_cancel,
+    resolve_channel_batch_defaults,
+    run_channel_todo_batch,
+)
 from backend.trend_researcher import (
     TrendResearchReport,
     TrendTopicRecommendation,
@@ -4164,6 +4169,159 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
         and (filter_st == "all" or t.get("status") == filter_st)
     ]
 
+    # 3B. Per-Channel Batch Autopilot — Generate All Videos in Queue / To-Do List!
+    batch_task_key = f"channel_batch_{sel_cid}"
+    is_batch_running = worker.is_running(batch_task_key)
+    ch_batch_defs = resolve_channel_batch_defaults(sel_cid, sel_title, db=db)
+    pending_todo_only = [t for t in all_todos if t.get("status") == "todo"]
+    pending_with_inprog = [t for t in all_todos if t.get("status") in ("todo", "in_progress")]
+    filtered_pending = [t for t in filtered_todos if t.get("status") in ("todo", "in_progress")]
+    pending_longs = [t for t in pending_todo_only if (t.get("content_type") or "long") != "short"]
+    pending_shorts = [t for t in pending_todo_only if (t.get("content_type") or "long") == "short"]
+
+    with st.container(border=True):
+        st.markdown(f"#### 🚀 Channel Queue Autopilot — Generate All Videos for **{sel_title}**")
+        eng_badge = (
+            "🎨 **DharmaGatha Mythic Comic Studio** (Amar Chitra Katha · Character Lock · Multi-Voice · Bold War/Devotional Score)"
+            if ch_batch_defs["is_comic_channel"]
+            else "✨ **2D/3D Code Motion Studio** (Batched 4× Nano Banana Plates · Natural Earth Maps · Reference US Voice & SFX)"
+        )
+        st.caption(
+            f"{eng_badge} — runs **Storyboard → Script → Full Video Render** automatically for every queued item and marks each Done."
+        )
+
+        bc1, bc2, bc3 = st.columns([1.25, 1.15, 1.0])
+        scope_opts: List[Tuple[str, str, List[Dict[str, Any]]]] = [
+            ("all_todo", f"📝 All To-Do Videos ({len(pending_todo_only)})", pending_todo_only),
+            ("all_pending", f"⚡ All To-Do + In-Progress ({len(pending_with_inprog)})", pending_with_inprog),
+            ("filtered", f"🔎 Current Filter Matches ({len(filtered_pending)})", filtered_pending),
+            ("next_3", f"⏭️ Next 3 To-Do Videos ({min(3, len(pending_todo_only))})", pending_todo_only[:3]),
+            ("next_5", f"⏭️ Next 5 To-Do Videos ({min(5, len(pending_todo_only))})", pending_todo_only[:5]),
+            ("long_only", f"📺 Long Videos Only ({len(pending_longs)})", pending_longs),
+            ("short_only", f"📱 Shorts Only ({len(pending_shorts)})", pending_shorts),
+        ]
+        scope_map = {k: (lbl, rows) for k, lbl, rows in scope_opts}
+        with bc1:
+            picked_scope_k = st.selectbox(
+                "Queue Scope:",
+                options=[k for k, _, _ in scope_opts],
+                index=0,
+                format_func=lambda k: scope_map[k][0],
+                disabled=is_batch_running,
+                key=f"batch_scope_{sel_cid}",
+            )
+            chosen_batch_rows = scope_map[picked_scope_k][1]
+        with bc2:
+            pub_opts = ["none", "private", "unlisted", "public"] if (auth_ok and sel_cid.startswith("UC")) else ["none"]
+            pub_labels = {
+                "none": "💾 Save Ready in Studio (Review First)",
+                "private": "🔒 Auto-Upload as Private on YouTube",
+                "unlisted": "🔗 Auto-Upload as Unlisted on YouTube",
+                "public": "🌍 Auto-Upload as Public on YouTube",
+            }
+            picked_pub = st.selectbox(
+                "After Each Video Finishes:",
+                options=pub_opts,
+                index=0,
+                format_func=lambda v: pub_labels.get(v, v),
+                disabled=is_batch_running,
+                key=f"batch_pub_{sel_cid}",
+            )
+        with bc3:
+            b_tts_opts = ["gemini_tts", "edge_tts"] if cfg.has_valid_gemini_key else ["edge_tts"]
+            picked_b_tts = st.selectbox(
+                "Narration Voice:",
+                options=b_tts_opts,
+                index=0,
+                format_func=lambda v: "✨ Gemini 3.8 Expressive" if v == "gemini_tts" else "🗣️ Edge-TTS ($0 Fast)",
+                disabled=is_batch_running,
+                key=f"batch_tts_{sel_cid}",
+            )
+
+        b_act1, b_act2 = st.columns([2.2, 0.9])
+        with b_act1:
+            n_to_gen = len(chosen_batch_rows)
+            launch_batch_btn = st.button(
+                f"🚀 Generate All {n_to_gen} Queued Video(s) for {sel_title}"
+                if n_to_gen > 0
+                else f"🚀 No Pending Videos in Selected Scope",
+                type="primary",
+                use_container_width=True,
+                disabled=(is_batch_running or n_to_gen == 0),
+                key=f"batch_launch_btn_{sel_cid}",
+            )
+        with b_act2:
+            stop_batch_btn = st.button(
+                "⏹️ Stop After Current",
+                use_container_width=True,
+                disabled=not is_batch_running,
+                key=f"batch_stop_btn_{sel_cid}",
+            )
+
+        if stop_batch_btn and is_batch_running:
+            request_channel_batch_cancel(sel_cid, db=db)
+            st.toast(f"Stop requested — {sel_title} batch will stop cleanly after the current video finishes.", icon="⏹️")
+            st.rerun()
+
+        if launch_batch_btn and n_to_gen > 0:
+            batch_ids = [str(r["id"]) for r in chosen_batch_rows]
+            daily_cap_b = float(worker.get_daily_cost_limit_usd())
+            launched_b = worker.submit_task(
+                task_key=batch_task_key,
+                project_id=f"batch_{sel_cid}",
+                job_type="channel_todo_batch",
+                label=f"Queue Batch ({n_to_gen}): {sel_title[:20]}",
+                fn=run_channel_todo_batch,
+                kwargs={
+                    "channel_id": sel_cid,
+                    "channel_title": sel_title,
+                    "task_key": batch_task_key,
+                    "todo_ids": batch_ids,
+                    "auto_publish_privacy": picked_pub,
+                    "tts_engine_preference": picked_b_tts,
+                    "backdrop_reuse": "pairs",
+                    "parallel_workers": 4,
+                    "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
+                    "nano_banana_tier": "highest",
+                    "cost_limit_usd": daily_cap_b,
+                    "config": cfg,
+                    "db": db,
+                },
+                estimated_cost_usd=0.0,
+            )
+            if launched_b:
+                st.toast(f"Started generating {n_to_gen} queued video(s) for {sel_title}!", icon="🚀")
+                st.rerun()
+
+        # Live batch progress bar or last run summary
+        batch_jobs = db.get_project_jobs(f"batch_{sel_cid}", job_type="channel_todo_batch")
+        if is_batch_running:
+            latest_bj = batch_jobs[-1] if batch_jobs else {"progress_pct": 3, "message": "Starting channel queue batch..."}
+            st.progress(max(0.02, min(1.0, float(latest_bj.get("progress_pct", 3)) / 100.0)))
+            st.caption(f"⚡ {latest_bj.get('message', 'Generating queued videos...')}")
+            time.sleep(2.5)
+            st.rerun()
+        else:
+            raw_last_sum = db.get_setting(f"channel_batch_last_summary_{sel_cid}", "")
+            if raw_last_sum:
+                try:
+                    last_sum = json.loads(raw_last_sum)
+                    done_list = last_sum.get("completed") or []
+                    fail_list = last_sum.get("failed") or []
+                    if done_list or fail_list:
+                        st.caption(
+                            f"📊 **Last Batch Run:** ✅ {len(done_list)}/{last_sum.get('total_queued', 0)} completed"
+                            + (f" · ⚠️ {len(fail_list)} failed" if fail_list else "")
+                            + (" · ⏹️ Stopped by user" if last_sum.get("cancelled") else "")
+                            + (" · 🛑 Paused by daily budget limit" if last_sum.get("budget_paused") else "")
+                        )
+                        if fail_list:
+                            with st.expander(f"⚠️ View {len(fail_list)} failed item(s) from last batch", expanded=False):
+                                for fi in fail_list:
+                                    st.error(f"**{fi.get('title', 'Video')}**: {fi.get('error', '')}")
+                except Exception:
+                    pass
+
     if not filtered_todos:
         st.info("No To-Do videos match this filter. Add a custom title below!")
     else:
@@ -4195,9 +4353,22 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                         db.update_channel_todo_status(tid, new_s)
                         st.rerun()
                 with tc3:
-                    if st.button("🎬 Create → Step 1", type="primary", use_container_width=True, key=f"todo_go_{tid}"):
-                        _launch_todo_item_into_step1(sel_cid, sel_title, t, youtube_playlists=yt_playlists)
-                        st.rerun()
+                    linked_pid = str(t.get("project_id") or "").strip()
+                    linked_yt_id = str(t.get("youtube_video_id") or "").strip()
+                    if linked_pid and t.get("status") == "done":
+                        if st.button("📂 Open Ready Video", type="primary", use_container_width=True, key=f"todo_open_{tid}"):
+                            _load_project_into_session(linked_pid)
+                            st.rerun()
+                        if linked_yt_id:
+                            st.link_button(
+                                "▶️ Watch on YouTube",
+                                url=f"https://www.youtube.com/watch?v={linked_yt_id}",
+                                use_container_width=True,
+                            )
+                    else:
+                        if st.button("🎬 Create → Step 1", type="primary", use_container_width=True, key=f"todo_go_{tid}"):
+                            _launch_todo_item_into_step1(sel_cid, sel_title, t, youtube_playlists=yt_playlists)
+                            st.rerun()
 
     # 4. Add Custom Video To-Do Item
     with st.expander("➕ Add Custom Video Title to This Channel's To-Do Queue", expanded=False):
