@@ -1838,6 +1838,11 @@ def _generate_ai_scene_visual(
     if not frame_png.exists():
         if is_draft_mode:
             _render_kinetic_cinematic_plate(frame_png, scene=scene, topic=topic, niche=niche, size=(w, h))
+        elif render_quality == "zero_cost_studio":
+            raise RuntimeError(
+                f"Scene {scene.scene_index:02d} has no attached visual yet — generate scene clips/images first "
+                f"(using 0-Credit Flow Nano Banana Images, 2D/3D Code Motion Studio, or 0-Cost Stock Footage) before assembling."
+            )
         else:
             raise RuntimeError(
                 f"Scene {scene.scene_index:02d} has no real AI visual — refusing to silently burn a Python placeholder plate into the final video."
@@ -2289,6 +2294,13 @@ def run_agent3_media_pipeline(
     extra_shorts_count: int = 0,
     extra_short_duration_sec: float = 35.0,
     extra_shorts_framing: str = "auto",
+    auto_render_threejs_missing: bool = False,
+    threejs_style_id: Optional[str] = None,
+    threejs_use_nanobanana_backdrops: bool = False,
+    threejs_backdrop_reuse: str = "pairs",
+    threejs_use_ai_director: Optional[bool] = None,
+    threejs_generate_custom_js: Optional[bool] = None,
+    threejs_show_callout: bool = False,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent3Output:
@@ -2461,10 +2473,10 @@ def run_agent3_media_pipeline(
     if using_sewn_master and sewn_total_dur < 2.0:
         using_sewn_master = False
 
-    # Mandatory Three.js 3D Engine routing for Tutorial / How-To / Educational Explainer videos
+    # Mandatory Three.js 3D Engine routing for Tutorial / How-To videos OR explicit One-Click 3D Short/Video assembly
     # (Strictly character-free 3D visuals — ZERO Roblox explainer characters!)
     tutorial_threejs_ready = False
-    if tutorial_video_mode and not using_sewn_master and render_quality != "fast_studio_preview":
+    if (tutorial_video_mode or auto_render_threejs_missing) and not using_sewn_master and render_quality != "fast_studio_preview":
         from backend.threejs_video_engine import (
             auto_recommend_threejs_style,
             probe_threejs_runtime,
@@ -2474,7 +2486,7 @@ def run_agent3_media_pipeline(
         rt_3js = probe_threejs_runtime()
         tutorial_threejs_ready = bool(rt_3js.get("ready"))
         if tutorial_threejs_ready:
-            # Ensure every tutorial scene uses a real 3D video clip (replace missing or static image assets with Three.js 3D)
+            # Ensure every missing scene gets a real 2D/3D Code Motion video clip
             missing_for_threejs = []
             for sc_t in scenes:
                 cap = (sc_t.custom_asset_path or "").strip()
@@ -2486,12 +2498,12 @@ def run_agent3_media_pipeline(
                     and cap_p.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm")
                 )
                 if not has_video_clip:
-                    if cap:
+                    if cap and tutorial_video_mode:
                         sc_t.custom_asset_path = ""
                         sc_t.asset_mode = "ai_video"
                     missing_for_threejs.append(sc_t)
             if missing_for_threejs:
-                tut_style = auto_recommend_threejs_style(agent1.niche, topic=agent1.topic)
+                tut_style = (threejs_style_id or "").strip() or auto_recommend_threejs_style(agent1.niche, topic=agent1.topic)
                 custom_assets_dir = proj_dir / "custom_assets"
                 custom_assets_dir.mkdir(parents=True, exist_ok=True)
                 database.upsert_job(
@@ -2502,8 +2514,10 @@ def run_agent3_media_pipeline(
                     label=stage_defs[2][1],
                     status="running",
                     progress_pct=8,
-                    message=f"Rendering {len(missing_for_threejs)} tutorial scene(s) via Three.js 3D engine (no Roblox characters)...",
+                    message=f"Rendering {len(missing_for_threejs)} scene(s) via 2D/3D Code Motion Studio...",
                 )
+                eff_ai_dir = bool(cfg.has_valid_gemini_key) if threejs_use_ai_director is None else bool(threejs_use_ai_director)
+                eff_custom_js = bool(cfg.has_valid_gemini_key) if threejs_generate_custom_js is None else bool(threejs_generate_custom_js)
                 tj_res = run_threejs_batch_pipeline(
                     project_id=project_id,
                     task_key=f"{project_id}_auto_threejs_tutorial",
@@ -2515,10 +2529,11 @@ def run_agent3_media_pipeline(
                     height=1920 if is_short_only else 720,
                     fps=int(cfg.fps),
                     skip_attached_scenes=True,
-                    use_ai_director=bool(cfg.has_valid_gemini_key),
-                    generate_custom_js=bool(cfg.has_valid_gemini_key),
-                    use_nanobanana_backdrops=False,
-                    show_callout=False,
+                    use_ai_director=eff_ai_dir,
+                    generate_custom_js=eff_custom_js,
+                    use_nanobanana_backdrops=bool(threejs_use_nanobanana_backdrops),
+                    backdrop_reuse=str(threejs_backdrop_reuse or "pairs"),
+                    show_callout=bool(threejs_show_callout),
                     show_role_badges=False,
                     scene_durations={int(sc_d.scene_index): float(voice_results[sc_d.scene_index][1]) for sc_d in scenes},
                     max_workers=eff_parallel,

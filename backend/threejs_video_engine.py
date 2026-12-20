@@ -606,9 +606,17 @@ def _build_scenic_backdrop_prompt(
     scene: SceneClipSpec,
     agent1: Agent1Output,
     blueprint: Dict[str, Any],
+    *,
+    aspect_ratio: str = "16:9",
 ) -> str:
     """Builds the strictly textless Nano Banana backdrop prompt for a scene (shared by single & batched Flow paths)."""
+    ar_lbl = "9:16 vertical portrait" if (aspect_ratio or "").strip() == "9:16" else "16:9"
     ch_theme = str(blueprint.get("channel_visual_theme") or infer_channel_visual_theme(agent1))
+    niche_low = f"{agent1.niche or ''} {agent1.topic or ''}".lower()
+    is_mythic_devotional = any(
+        k in niche_low
+        for k in ("religious", "devotional", "mytholog", "mahabharat", "ramayan", "ekadashi", "vaikuntha", "vishnu", "shiva", "krishna", "hanuman", "dharm")
+    )
     scene_vis = (scene.visual_prompt_veo_omni or scene.voiceover_text or agent1.topic)[:280]
     mood = blueprint.get("lighting_mood", "daylight_clear")
     mood_desc = {
@@ -619,30 +627,36 @@ def _build_scenic_backdrop_prompt(
         "tense_night": "cinematic night lighting with glowing architectural highlights",
     }.get(mood, "cinematic editorial documentary lighting")
 
-    if ch_theme == "wendover_geo":
+    if is_mythic_devotional:
         prompt = (
-            f"Cinematic 16:9 documentary editorial visual plate (Wendover Productions / Vox / Netflix documentary aesthetic) "
+            f"Rich painterly {ar_lbl} Indian mythic graphic-novel comic artwork (Amar Chitra Katha / epic temple cinema aesthetic) "
+            f"for '{agent1.topic}'. Scene subject: {scene_vis}. Lighting: divine golden temple glow and volumetric cosmic rays. "
+            f"STRICTLY ZERO text, ZERO speech bubbles, ZERO watermarks, ZERO modern objects."
+        )
+    elif ch_theme == "wendover_geo":
+        prompt = (
+            f"Cinematic {ar_lbl} documentary editorial visual plate (Wendover Productions / Vox / Netflix documentary aesthetic) "
             f"for '{agent1.topic}'. Scene subject: {scene_vis}. Lighting: {mood_desc}. "
             f"Compose with rich atmospheric negative space along one side for animated data overlays. "
             f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO fake map text, ZERO watermarks, ZERO UI boxes."
         )
     elif ch_theme == "blue3brown_science":
         prompt = (
-            f"Ultra-detailed 16:9 dark-studio 3D engineering / physics cutaway visual plate (Branch Education / Veritasium aesthetic) "
+            f"Ultra-detailed {ar_lbl} dark-studio 3D engineering / physics cutaway visual plate (Branch Education / Veritasium aesthetic) "
             f"for '{agent1.topic}'. Subject: {scene_vis}. Deep midnight-navy studio lighting with subtle cyan and warm gold rim highlights, "
             f"clean dark surrounding space for animated vectors and equations. "
             f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO people, ZERO cartoon avatars, ZERO watermarks."
         )
     elif ch_theme == "plain_bagel_finance":
         prompt = (
-            f"Moody luxury 16:9 financial documentary editorial photograph (The Plain Bagel / Money & Macro aesthetic) "
+            f"Moody luxury {ar_lbl} financial documentary editorial photograph (The Plain Bagel / Money & Macro aesthetic) "
             f"for '{agent1.topic}'. Scene subject: {scene_vis}. Deep midnight-slate shadows with subtle emerald and warm gold architectural rim light, "
             f"shallow depth of field leaving dark negative space for animated charts. "
             f"STRICTLY ZERO text, ZERO ticker numbers, ZERO logos, ZERO watermarks."
         )
     else:
         prompt = (
-            f"Clean minimalist 16:9 architectural studio visual plate for '{agent1.topic}'. Subject: {scene_vis}. "
+            f"Clean minimalist {ar_lbl} architectural studio visual plate for '{agent1.topic}'. Subject: {scene_vis}. "
             f"Crisp depth of field, subtle lighting, generous uncluttered space for animated diagrams. "
             f"STRICTLY ZERO people, ZERO faces, ZERO text, ZERO letters, ZERO watermarks."
         )
@@ -659,6 +673,7 @@ def generate_threejs_scenic_backdrop(
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     allow_flow: bool = True,
+    aspect_ratio: str = "16:9",
 ) -> Optional[Path]:
     """
     Generates a bespoke, strictly textless Nano Banana artwork plate (`0 Flow credits` via local Flow MCP,
@@ -670,7 +685,7 @@ def generate_threejs_scenic_backdrop(
         return out_png
 
     cfg = config or OmniStudioConfig()
-    prompt = _build_scenic_backdrop_prompt(scene, agent1, blueprint)
+    prompt = _build_scenic_backdrop_prompt(scene, agent1, blueprint, aspect_ratio=aspect_ratio)
     try:
         from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, probe_flow_mcp
         from render_engine.thumbnail_studio import _call_ai_image_generation
@@ -686,7 +701,7 @@ def generate_threejs_scenic_backdrop(
             nano_banana_tier=nano_banana_tier,
             flow_mcp_url=mcp_u if allow_flow else "",
             prefer_flow_local=mcp_ok,
-            aspect_ratio="16:9",
+            aspect_ratio=(aspect_ratio or "16:9"),
         )
         if raw_bytes and len(raw_bytes) > 8192:
             out_png.parent.mkdir(parents=True, exist_ok=True)
@@ -758,6 +773,7 @@ class FlowBackdropBatchPrefetcher:
         project_slug: str = "omni_threejs_bd",
         concurrency: int = 4,
         max_wait_s: int = 1500,
+        aspect_ratio: str = "16:9",
     ) -> None:
         self.groups = groups
         self.agent1 = agent1
@@ -768,6 +784,7 @@ class FlowBackdropBatchPrefetcher:
         self.project_slug = project_slug
         self.concurrency = max(1, min(4, int(concurrency)))
         self.max_wait_s = int(max_wait_s)
+        self.aspect_ratio = (aspect_ratio or "16:9").strip() or "16:9"
         self._events: Dict[int, threading.Event] = {}
         self._group_of: Dict[int, List[SceneClipSpec]] = {}
         for grp in groups:
@@ -840,7 +857,7 @@ class FlowBackdropBatchPrefetcher:
                     continue
                 bp = _heuristic_scene_blueprint(rep, self.agent1, self.style_id)
                 bp["channel_visual_theme"] = infer_channel_visual_theme(self.agent1)
-                pending.append((grp, rep_png, _build_scenic_backdrop_prompt(rep, self.agent1, bp)))
+                pending.append((grp, rep_png, _build_scenic_backdrop_prompt(rep, self.agent1, bp, aspect_ratio=self.aspect_ratio)))
 
             if not pending:
                 return
@@ -859,7 +876,7 @@ class FlowBackdropBatchPrefetcher:
                 payload: Dict[str, Any] = {
                     "prompt": prompt,
                     "type": "image",
-                    "aspect_ratio": "16:9",
+                    "aspect_ratio": self.aspect_ratio,
                     "max_credits": 0,
                     "variants": 1,
                     "retries": 1,
@@ -1392,6 +1409,7 @@ def run_threejs_batch_pipeline(
         sc for sc in targets
         if use_nanobanana_backdrops and not _is_pure_map_focus_scene(sc, ch_theme_batch)
     ]
+    bd_aspect_ratio = "9:16" if int(height) > int(width) else "16:9"
     bd_groups = group_scenes_for_backdrops(nb_scenes, backdrop_reuse) if nb_scenes else []
     prefetcher: Optional[FlowBackdropBatchPrefetcher] = None
     if bd_groups:
@@ -1404,6 +1422,7 @@ def run_threejs_batch_pipeline(
             nano_banana_tier=nano_banana_tier,
             project_slug=f"omni_3js_bd_{project_id[:10]}",
             concurrency=4,
+            aspect_ratio=bd_aspect_ratio,
         ).start()
         summary["backdrop_plates_planned"] = len(bd_groups)
         summary["backdrop_reuse"] = backdrop_reuse
@@ -1450,6 +1469,7 @@ def run_threejs_batch_pipeline(
                         flow_mcp_url=flow_mcp_url,
                         nano_banana_tier=nano_banana_tier,
                         allow_flow=not bool(prefetcher.flow_used),
+                        aspect_ratio=bd_aspect_ratio,
                     )
             else:
                 gen_bd = generate_threejs_scenic_backdrop(
@@ -1460,6 +1480,7 @@ def run_threejs_batch_pipeline(
                     config=cfg,
                     flow_mcp_url=flow_mcp_url,
                     nano_banana_tier=nano_banana_tier,
+                    aspect_ratio=bd_aspect_ratio,
                 )
             if gen_bd is not None:
                 spec["backdrop_image_path"] = str(gen_bd)
