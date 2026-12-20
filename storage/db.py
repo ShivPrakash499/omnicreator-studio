@@ -576,6 +576,7 @@ class OmniDatabase:
             rows = conn.execute(
                 """
                 SELECT id, topic, niche, language_tone, target_minutes, video_format, series_id, episode_number,
+                       target_channel_id, target_channel_title,
                        current_step, status, youtube_url, created_at, updated_at
                 FROM projects
                 ORDER BY updated_at DESC

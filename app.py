@@ -203,6 +203,15 @@ from backend.channel_calendar import (
     generate_channel_branding_copy,
     generate_monthly_youtube_schedule,
 )
+from backend.trend_researcher import (
+    TrendResearchReport,
+    TrendTopicRecommendation,
+    load_channel_trend_report,
+    queue_trend_recommendation_to_todo,
+    research_all_channels_parallel,
+    research_trending_topics_for_channel,
+    resolve_channel_trend_profile,
+)
 from backend.flow_mcp_bridge import (
     DEFAULT_FLOW_MCP_URL,
     FlowMCPClient,
@@ -4186,6 +4195,349 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                 st.rerun()
 
 
+def _launch_trend_topic_into_step1(
+    sel_cid: str,
+    sel_title: str,
+    rec: TrendTopicRecommendation,
+    *,
+    youtube_playlists: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Queues a researched trending topic as in_progress and loads it + channel defaults straight into Step 1."""
+    tid, _ = queue_trend_recommendation_to_todo(db, sel_cid, rec, status="in_progress")
+    todo_row = {
+        "id": tid,
+        "channel_id": sel_cid,
+        "playlist_name": rec.playlist_name or "General",
+        "title": rec.title.strip(),
+        "content_type": rec.content_type,
+        "target_minutes": 0.75 if rec.content_type == "short" else float(rec.target_minutes or 7.5),
+        "status": "in_progress",
+        "notes": rec.why_trending_now,
+    }
+    st.session_state["omni_active_trend_brief"] = rec.model_dump()
+    _launch_todo_item_into_step1(
+        sel_cid,
+        sel_title,
+        todo_row,
+        youtube_playlists=youtube_playlists,
+    )
+    # Also preserve DharmaGatha Indian Mythic Comic preset when switching from multi-channel board
+    if is_dharmagatha_channel(sel_title):
+        if "Religious & Devotional" in SUPPORTED_NICHES:
+            st.session_state["omni_niche"] = "Religious & Devotional"
+        if DHARMAGATHA_COMIC_PRESET in CINEMA_STYLE_PRESETS:
+            st.session_state["omni_cinema_preset"] = DHARMAGATHA_COMIC_PRESET
+            st.session_state["input_cinema_preset_s1"] = DHARMAGATHA_COMIC_PRESET
+            st.session_state["cinema_preset_s2"] = DHARMAGATHA_COMIC_PRESET
+            st.session_state["render_cinema_preset_sel"] = DHARMAGATHA_COMIC_PRESET
+
+
+def _render_trend_recommendation_card(
+    sel_cid: str,
+    sel_title: str,
+    rec: TrendTopicRecommendation,
+    *,
+    card_idx: int,
+    key_prefix: str,
+    youtube_playlists: Optional[List[Dict[str, Any]]] = None,
+    show_channel_badge: bool = False,
+) -> None:
+    """Renders a single researched trending topic card with 1-click Create -> Step 1 and Queue actions."""
+    is_short = rec.content_type == "short"
+    fmt_badge = "📱 Short (45s)" if is_short else f"📺 Long ({float(rec.target_minutes or 7.5):.1f}m)"
+    star_badge = "⭐ **#1 PICK** · " if rec.is_primary_pick else ""
+    ch_badge = f"📺 `{sel_title}` · " if show_channel_badge else ""
+
+    with st.container(border=True):
+        top_l, top_r = st.columns([2.4, 1.0])
+        with top_l:
+            st.markdown(f"{star_badge}**{rec.title}**")
+            st.caption(
+                f"{ch_badge}{fmt_badge} · 📂 `{rec.playlist_name or 'General'}` · "
+                f"🔥 Viral Score: **{rec.viral_score}/100**"
+                + (f" · 💰 {rec.rpm_or_reach_angle}" if rec.rpm_or_reach_angle else "")
+            )
+            st.markdown(
+                f"<div style='font-size:0.9rem; margin-top:4px;'>📈 <b>Why Trending Now:</b> {rec.why_trending_now} "
+                f"<span style='opacity:0.72;'>({rec.trend_signal_source})</span></div>",
+                unsafe_allow_html=True,
+            )
+            with st.expander("🎬 Opening Hook, Engine Visual Plan & Thumbnail Concept", expanded=bool(rec.is_primary_pick)):
+                if rec.opening_hook:
+                    st.markdown(f"**🎙️ 0–15s Hook:** _{rec.opening_hook}_")
+                if rec.engine_visual_plan:
+                    st.markdown(f"**🎨 Engine Visual Plan (`$0` Studio):** {rec.engine_visual_plan}")
+                if rec.thumbnail_concept:
+                    st.markdown(f"**🖼️ Thumbnail Concept:** {rec.thumbnail_concept}")
+                if rec.keywords:
+                    st.caption("🏷️ Keywords: " + ", ".join(f"`{k}`" for k in rec.keywords[:8]))
+        with top_r:
+            st.markdown("<div style='height:4px;'></div>", unsafe_allow_html=True)
+            if st.button(
+                "🎬 Create Video → Step 1",
+                type="primary" if rec.is_primary_pick else "secondary",
+                use_container_width=True,
+                key=f"{key_prefix}_go_{sel_cid}_{card_idx}",
+            ):
+                _launch_trend_topic_into_step1(
+                    sel_cid,
+                    sel_title,
+                    rec,
+                    youtube_playlists=youtube_playlists,
+                )
+                st.toast(f"Loaded trending topic into Step 1 for {sel_title}!", icon="🔥")
+                st.rerun()
+            if st.button(
+                "➕ Add to To-Do Queue",
+                use_container_width=True,
+                key=f"{key_prefix}_q_{sel_cid}_{card_idx}",
+            ):
+                _, created = queue_trend_recommendation_to_todo(db, sel_cid, rec, status="todo")
+                if created:
+                    st.toast(f"Added '{rec.title[:44]}' to {sel_title}'s To-Do Queue!", icon="✅")
+                else:
+                    st.toast("Already in this channel's To-Do Queue.", icon="ℹ️")
+                st.rerun()
+
+
+def _render_channel_trend_researcher_tab(
+    sel_cid: str,
+    sel_title: str,
+    auth_ok: bool,
+    all_studio_channels: List[Dict[str, Any]],
+) -> None:
+    """Built-in AI Channel Trend Researcher wired right after channel selection."""
+    trend_prof = resolve_channel_trend_profile(sel_cid, sel_title, db=db)
+    yt_playlists = (
+        list_user_youtube_playlists(cfg, db, channel_id=sel_cid)
+        if (auth_ok and sel_cid.startswith("UC"))
+        else []
+    )
+
+    with st.container(border=True):
+        st.markdown(
+            f"#### 🔥 AI Trend Researcher — **{sel_title}**"
+            + (f" (`{trend_prof.get('handle')}`)" if trend_prof.get("handle") else "")
+        )
+        p1, p2 = st.columns([1.35, 1.35])
+        p1.caption(
+            f"🎯 **Audience & RPM:** {trend_prof.get('market')} · **{trend_prof.get('rpm_or_reach')}**\n\n"
+            f"🏆 **Reference Style:** {trend_prof.get('reference_channels')}"
+        )
+        p2.caption(
+            f"🎬 **Visual Engine Fit:** {trend_prof.get('visual_engine_guide')}\n\n"
+            f"🛡️ **Auto De-Duplication:** Skips all existing projects & To-Do items automatically."
+        )
+
+        fc1, fc2, fc3 = st.columns([1.55, 0.95, 0.95])
+        with fc1:
+            focus_hint = st.text_input(
+                "Optional Focus / Angle (leave blank for top live trends today):",
+                placeholder=(
+                    "e.g., upcoming Ekadashi / Makar Sankranti / Mahabharata war..."
+                    if trend_prof.get("archetype") == "dharmagatha"
+                    else "e.g., AI data center power, 2027 IRS rules, Nvidia, quantum chips..."
+                ),
+                key=f"trend_focus_input_{sel_cid}",
+            )
+        with fc2:
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+            run_single_btn = st.button(
+                f"🔍 Research {sel_title[:22]}",
+                type="primary",
+                use_container_width=True,
+                key=f"trend_run_single_{sel_cid}",
+            )
+        with fc3:
+            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+            run_all5_btn = st.button(
+                "🌍 Research All 5 Channels",
+                use_container_width=True,
+                help="Runs live parallel trend research across CoreArc Systems, MacroCurve Finance, VectorLab 3D, Meridian Brief, and DharmaGatha.",
+                key=f"trend_run_all5_{sel_cid}",
+            )
+
+    if run_single_btn:
+        with st.status(
+            f"🔍 Researching live trends, RSS signals & Google Search for {sel_title}...",
+            expanded=True,
+        ) as tr_status:
+            st.write("📋 Auditing existing projects & To-Do Queue to prevent duplicate topics...")
+            st.write("🌐 Pulling live US/India trend feeds + Gemini Google Search grounding...")
+            rep = research_trending_topics_for_channel(
+                sel_cid,
+                sel_title,
+                db=db,
+                config=cfg,
+                focus_hint=focus_hint,
+                num_long=3,
+                num_short=2,
+                save_to_cache=True,
+            )
+            st.session_state[f"trend_report_{sel_cid}"] = rep.model_dump()
+            tr_status.update(
+                label=f"✅ Found {len(rep.recommendations)} fresh trending ideas for {sel_title}!",
+                state="complete",
+                expanded=False,
+            )
+        st.rerun()
+
+    if run_all5_btn:
+        # Build deduplicated 5-channel slate (4 US flagship channels + DharmaGatha)
+        target_chs: List[Dict[str, Any]] = []
+        seen_archetypes: set[str] = set()
+        for ch in all_studio_channels:
+            c_id = str(ch.get("channel_id") or "").strip()
+            c_title = str(ch.get("channel_title") or "").strip()
+            if not c_id:
+                continue
+            arch = str(resolve_channel_trend_profile(c_id, c_title, db=db).get("archetype") or c_id)
+            # Prefer real OAuth UC... IDs over local studio_* aliases if both exist
+            if arch in seen_archetypes:
+                if c_id.startswith("UC"):
+                    target_chs = [x for x in target_chs if x.get("_arch") != arch]
+                else:
+                    continue
+            seen_archetypes.add(arch)
+            target_chs.append({"channel_id": c_id, "channel_title": c_title, "_arch": arch})
+
+        with st.status(
+            f"🌍 Researching live trends in parallel across all {len(target_chs)} channels...",
+            expanded=True,
+        ) as all_status:
+            for ch_item in target_chs:
+                st.write(f"🔎 Queued live trend scan for **{ch_item['channel_title']}**...")
+            batch_reports = research_all_channels_parallel(
+                target_chs,
+                db=db,
+                config=cfg,
+                num_long=2,
+                num_short=1,
+            )
+            for b_cid, b_rep in batch_reports.items():
+                st.session_state[f"trend_report_{b_cid}"] = b_rep.model_dump()
+            st.session_state["trend_all5_batch_cids"] = [c["channel_id"] for c in target_chs if c["channel_id"] in batch_reports]
+            all_status.update(
+                label=f"✅ Researched fresh trending topics for {len(batch_reports)} channels!",
+                state="complete",
+                expanded=False,
+            )
+        st.rerun()
+
+    # Load cached report for currently selected channel
+    cached_dict = st.session_state.get(f"trend_report_{sel_cid}")
+    active_report: Optional[TrendResearchReport] = None
+    if isinstance(cached_dict, dict):
+        try:
+            active_report = TrendResearchReport.model_validate(cached_dict)
+        except Exception:
+            active_report = None
+    if active_report is None:
+        active_report = load_channel_trend_report(db, sel_cid)
+        if active_report is not None:
+            st.session_state[f"trend_report_{sel_cid}"] = active_report.model_dump()
+
+    if active_report and active_report.recommendations:
+        hdr_l, hdr_r = st.columns([2.2, 0.85])
+        with hdr_l:
+            mode_lbl = (
+                "🌐 Live Google Search + RSS Grounded"
+                if active_report.engine_mode == "gemini_search_grounded"
+                else "⚡ Curated Offline Trend Slate"
+            )
+            ts_short = (active_report.researched_at or "")[:16].replace("T", " ") + " UTC"
+            st.markdown(f"#### 🎯 Recommended Trending Videos for **{sel_title}**")
+            st.caption(f"{mode_lbl} · Researched `{ts_short}`" + (f" · Focus: `{active_report.focus_hint}`" if active_report.focus_hint else ""))
+            if active_report.market_summary:
+                st.info(f"📰 **Live Niche Pulse:** {active_report.market_summary}")
+        with hdr_r:
+            st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+            if st.button(
+                f"➕ Queue All {len(active_report.recommendations)} Topics",
+                use_container_width=True,
+                key=f"trend_queue_all_{sel_cid}",
+            ):
+                added_cnt = 0
+                for rec_item in active_report.recommendations:
+                    _, created = queue_trend_recommendation_to_todo(db, sel_cid, rec_item, status="todo")
+                    if created:
+                        added_cnt += 1
+                st.toast(f"Added {added_cnt} new trending topic(s) to {sel_title}'s To-Do Queue!", icon="📋")
+                st.rerun()
+
+        if active_report.live_signals_used:
+            with st.expander(f"📡 Live Trend Signals Scanned ({len(active_report.live_signals_used)} headlines)", expanded=False):
+                for sig in active_report.live_signals_used[:12]:
+                    st.caption(f"• {sig}")
+
+        long_recs = [r for r in active_report.recommendations if r.content_type != "short"]
+        short_recs = [r for r in active_report.recommendations if r.content_type == "short"]
+
+        if long_recs:
+            st.markdown("##### 📺 Top Long-Form Video Picks (16:9)")
+            for idx_r, rec in enumerate(long_recs):
+                _render_trend_recommendation_card(
+                    sel_cid,
+                    sel_title,
+                    rec,
+                    card_idx=idx_r,
+                    key_prefix="s0_tr_long",
+                    youtube_playlists=yt_playlists,
+                )
+
+        if short_recs:
+            st.markdown("##### 📱 Companion Vertical Shorts Picks (9:16)")
+            for idx_s, rec in enumerate(short_recs):
+                _render_trend_recommendation_card(
+                    sel_cid,
+                    sel_title,
+                    rec,
+                    card_idx=100 + idx_s,
+                    key_prefix="s0_tr_short",
+                    youtube_playlists=yt_playlists,
+                )
+    else:
+        st.info(
+            f"👆 Click **🔍 Research {sel_title}** above to scan live US/India trends, news & calendars "
+            f"(automatically skipping every video already in your projects or To-Do Queue) — or click **🌍 Research All 5 Channels** "
+            f"to generate a fresh weekly slate for all 4 US channels + DharmaGatha at once!"
+        )
+
+    # Cross-channel master board when user ran "Research All 5 Channels"
+    batch_cids = st.session_state.get("trend_all5_batch_cids") or []
+    other_batch_cids = [c for c in batch_cids if c != sel_cid]
+    if other_batch_cids:
+        with st.expander(f"🌍 All-Channel Trend Slate ({len(batch_cids)} Channels Researched — 1-Click Switch & Create)", expanded=True):
+            for b_cid in other_batch_cids:
+                b_dict = st.session_state.get(f"trend_report_{b_cid}")
+                b_rep: Optional[TrendResearchReport] = None
+                if isinstance(b_dict, dict):
+                    try:
+                        b_rep = TrendResearchReport.model_validate(b_dict)
+                    except Exception:
+                        b_rep = None
+                if b_rep is None:
+                    b_rep = load_channel_trend_report(db, b_cid)
+                if not b_rep or not b_rep.recommendations:
+                    continue
+                st.markdown(f"###### 📺 {b_rep.channel_name}")
+                if b_rep.market_summary:
+                    st.caption(b_rep.market_summary)
+                # Show top 1 Long + top 1 Short per sibling channel cleanly
+                top_long = next((r for r in b_rep.recommendations if r.content_type != "short"), None)
+                top_short = next((r for r in b_rep.recommendations if r.content_type == "short"), None)
+                picks = [p for p in (top_long, top_short) if p is not None]
+                for p_idx, p_rec in enumerate(picks):
+                    _render_trend_recommendation_card(
+                        b_cid,
+                        b_rep.channel_name or b_cid,
+                        p_rec,
+                        card_idx=500 + p_idx,
+                        key_prefix="s0_all5",
+                        show_channel_badge=True,
+                    )
+
+
 # ==============================================================================
 # PRE-STEP (STEP 0) — CHANNEL, BRANDING & STRATEGY CALENDAR
 # ==============================================================================
@@ -4387,12 +4739,15 @@ if step == 0:
     cur_ch_id_s0 = st.session_state.get("omni_channel_id", "")
     cur_ch_title_s0 = st.session_state.get("omni_channel_title", "Connected Channel")
     if cur_ch_id_s0:
-        ch_tab_todo, ch_tab1, ch_tab0, ch_tab2 = st.tabs([
+        ch_tab_trends, ch_tab_todo, ch_tab1, ch_tab0, ch_tab2 = st.tabs([
+            "🔥 AI Trend Researcher (Live Topics)",
             "📋 Video To-Do Queue & Playlists",
             "🎨 Channel Branding (Name, Pic, Banner, Bio & Defaults)",
             "📊 Channel Stats & Videos",
             "📅 Monthly Strategy Calendar",
         ])
+        with ch_tab_trends:
+            _render_channel_trend_researcher_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok, all_studio_channels)
         with ch_tab_todo:
             _render_channel_todo_tab(cur_ch_id_s0, cur_ch_title_s0, selected_ch_auth_ok)
         with ch_tab1:
@@ -4546,10 +4901,80 @@ elif step == 1:
             unsafe_allow_html=True,
         )
 
-        # Quick-Pick Bar from Selected Channel's Video To-Do Queue!
+        # Quick-Pick Bar from Selected Channel's Video To-Do Queue + Live AI Trend Researcher!
         s1_active_cid = st.session_state.get("omni_channel_id", "")
         s1_active_ctitle = st.session_state.get("omni_channel_title", "")
         if s1_active_cid:
+            # Inline Live Trend Research Quick-Strip right above Topic Input
+            s1_tr_dict = st.session_state.get(f"trend_report_{s1_active_cid}")
+            s1_tr_rep: Optional[TrendResearchReport] = None
+            if isinstance(s1_tr_dict, dict):
+                try:
+                    s1_tr_rep = TrendResearchReport.model_validate(s1_tr_dict)
+                except Exception:
+                    s1_tr_rep = None
+            if s1_tr_rep is None:
+                s1_tr_rep = load_channel_trend_report(db, s1_active_cid)
+                if s1_tr_rep is not None:
+                    st.session_state[f"trend_report_{s1_active_cid}"] = s1_tr_rep.model_dump()
+
+            with st.container(border=True):
+                if s1_tr_rep and s1_tr_rep.recommendations:
+                    tr_s1_c1, tr_s1_c2, tr_s1_c3 = st.columns([1.85, 0.72, 0.58])
+                    with tr_s1_c1:
+                        tr_opt_map = {
+                            f"{'⭐ ' if r.is_primary_pick else ''}{'📱' if r.content_type == 'short' else '📺'} {r.title} (🔥 {r.viral_score})": r
+                            for r in s1_tr_rep.recommendations
+                        }
+                        picked_tr_lbl = st.selectbox(
+                            f"🔥 Live Trending Topics Researched for {s1_active_ctitle} ({len(s1_tr_rep.recommendations)} fresh):",
+                            options=list(tr_opt_map.keys()),
+                            index=0,
+                            key=f"s1_quick_trend_sel_{s1_active_cid}",
+                        )
+                    with tr_s1_c2:
+                        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                        if st.button("⚡ Use Trending Topic", type="primary", use_container_width=True, key=f"s1_quick_trend_use_{s1_active_cid}"):
+                            _launch_trend_topic_into_step1(s1_active_cid, s1_active_ctitle, tr_opt_map[picked_tr_lbl])
+                            st.toast(f"Loaded trending topic for {s1_active_ctitle}!", icon="🔥")
+                            st.rerun()
+                    with tr_s1_c3:
+                        st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                        if st.button("🔄 Refresh", use_container_width=True, key=f"s1_quick_trend_ref_{s1_active_cid}"):
+                            with st.spinner(f"Scanning live trends for {s1_active_ctitle}..."):
+                                fresh_rep = research_trending_topics_for_channel(
+                                    s1_active_cid,
+                                    s1_active_ctitle,
+                                    db=db,
+                                    config=cfg,
+                                    num_long=3,
+                                    num_short=2,
+                                    save_to_cache=True,
+                                )
+                                st.session_state[f"trend_report_{s1_active_cid}"] = fresh_rep.model_dump()
+                            st.toast(f"Refreshed {len(fresh_rep.recommendations)} live trending ideas!", icon="🔥")
+                            st.rerun()
+                else:
+                    tr_e1, tr_e2 = st.columns([2.1, 0.9])
+                    with tr_e1:
+                        st.markdown(f"🔥 **Need a viral topic for {s1_active_ctitle}?**")
+                        st.caption("Scan live Google Search + US/India RSS trends tailored to this channel's niche, RPM & visual engine (skipping past videos).")
+                    with tr_e2:
+                        if st.button("🔍 Find Trending Topics", type="primary", use_container_width=True, key=f"s1_quick_trend_init_{s1_active_cid}"):
+                            with st.spinner(f"Researching live trending topics for {s1_active_ctitle}..."):
+                                fresh_rep = research_trending_topics_for_channel(
+                                    s1_active_cid,
+                                    s1_active_ctitle,
+                                    db=db,
+                                    config=cfg,
+                                    num_long=3,
+                                    num_short=2,
+                                    save_to_cache=True,
+                                )
+                                st.session_state[f"trend_report_{s1_active_cid}"] = fresh_rep.model_dump()
+                            st.toast(f"Found {len(fresh_rep.recommendations)} live trending ideas!", icon="🔥")
+                            st.rerun()
+
             s1_pending_todos = [
                 t for t in db.list_channel_todos(s1_active_cid)
                 if t.get("status") in ("todo", "in_progress")
@@ -4574,6 +4999,22 @@ elif step == 1:
                             _launch_todo_item_into_step1(s1_active_cid, s1_active_ctitle, todo_opt_map[picked_qt_lbl])
                             st.toast(f"Loaded '{todo_opt_map[picked_qt_lbl]['title'][:42]}' + {s1_active_ctitle} audio defaults!", icon="📋")
                             st.rerun()
+
+            # Show loaded Trend Brief callout if the active topic came from Trend Researcher
+            active_tr_brief = st.session_state.get("omni_active_trend_brief")
+            if (
+                isinstance(active_tr_brief, dict)
+                and (active_tr_brief.get("title") or "").strip()
+                and (active_tr_brief.get("title") or "").strip().lower() == (st.session_state.get("omni_topic") or "").strip().lower()
+            ):
+                with st.expander("🔥 Loaded Trend Research Brief (Why Trending · Hook · Engine Visual Plan)", expanded=False):
+                    st.markdown(f"**📈 Why Trending Now:** {active_tr_brief.get('why_trending_now', '')} *({active_tr_brief.get('trend_signal_source', '')})*")
+                    if active_tr_brief.get("opening_hook"):
+                        st.markdown(f"**🎙️ Suggested Opening Hook:** _{active_tr_brief['opening_hook']}_")
+                    if active_tr_brief.get("engine_visual_plan"):
+                        st.markdown(f"**🎨 Engine Visual Plan:** {active_tr_brief['engine_visual_plan']}")
+                    if active_tr_brief.get("thumbnail_concept"):
+                        st.markdown(f"**🖼️ Thumbnail Concept:** {active_tr_brief['thumbnail_concept']}")
 
         with st.container(border=True):
             fmt_options = ["long_and_short", "short_only"]
