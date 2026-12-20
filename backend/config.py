@@ -180,6 +180,7 @@ SFX_AUDIO_PROFILES: Dict[str, str] = {
     "finance_editorial": "💼 Finance & Macro Editorial (Chart Ticks · Whiteboard Sweeps · Milestone Chimes — Plain Bagel)",
     "science_lab": "🔬 Physics & 3D Lab (Circuit Snaps · EM Field Blooms · Optics Shimmer — 3Blue1Brown/Veritasium)",
     "geo_documentary": "🗺️ Geopolitics & Map Essay (Radar Sweeps · Timeline Ticks · Dossier Transitions — Wendover)",
+    "mythic_comic": "⚔️ Mythic Comic & Epic Foley (Howling Wind · Weapon Clashes · Shankh · Temple Gong · War Drums — DharmaGatha)",
 }
 
 NICHE_VISUAL_PROFILES: Dict[str, Dict[str, Any]] = {

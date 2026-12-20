@@ -17,7 +17,11 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.config import OmniStudioConfig
+from backend.config import (
+    DEFAULT_CINEMA_PRESET,
+    DHARMAGATHA_COMIC_PRESET,
+    OmniStudioConfig,
+)
 from storage.db import OmniDatabase
 
 logger = logging.getLogger("omni_studio.channel_blueprints")
@@ -48,6 +52,9 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_bgm_preset": "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)",
         "default_sfx_profile": "tech_ui",
         "default_video_engine": "code_motion_studio",
+        "default_video_format": "long_and_short",
+        "default_cinema_preset": DEFAULT_CINEMA_PRESET,
+        "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
@@ -135,6 +142,9 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_bgm_preset": "💼 Executive Finance & Documentary (Sleek Piano, Strings & Modern Pulse)",
         "default_sfx_profile": "finance_editorial",
         "default_video_engine": "code_motion_studio",
+        "default_video_format": "long_and_short",
+        "default_cinema_preset": DEFAULT_CINEMA_PRESET,
+        "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
@@ -222,6 +232,9 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_bgm_preset": "🔬 Curious Science & Piano Wonder (3Blue1Brown / Veritasium Style)",
         "default_sfx_profile": "science_lab",
         "default_video_engine": "code_motion_studio",
+        "default_video_format": "long_and_short",
+        "default_cinema_preset": DEFAULT_CINEMA_PRESET,
+        "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
@@ -308,6 +321,9 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_bgm_preset": "🗺️ Geopolitics & Business Essay (Wendover / PolyMatter Editorial Pulse)",
         "default_sfx_profile": "geo_documentary",
         "default_video_engine": "code_motion_studio",
+        "default_video_format": "long_and_short",
+        "default_cinema_preset": DEFAULT_CINEMA_PRESET,
+        "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.5,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
@@ -369,6 +385,87 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
             {"playlist": "60-Second Map & Business Facts (Shorts)", "title": "Why One Tiny Island Makes 90% of the World's Advanced Chips #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Taiwan's 'Silicon Shield' & TSMC foundry ecosystem."},
         ],
     },
+    {
+        "blueprint_key": "dharmagatha",
+        "default_channel_id": "UCSgIxfNl4oZa_2lwLAN9FZw",
+        "match_tokens": ("dharmagatha", "dharma gatha", "धर्मगाथा", "dharmagathaepic"),
+        "current_name": "DharmaGatha (धर्मगाथा)",
+        "suggested_name": "DharmaGatha (धर्मगाथा)",
+        "suggested_handle": "@dharmagathaepic",
+        "alt_names": ["DharmaGatha Epic", "Sanatan Comic Katha"],
+        "rename_reason": (
+            "DharmaGatha (धर्मगाथा) pairs painterly Amar Chitra Katha Indian mythic graphic-novel visuals "
+            "(Multi-Character Lock + Motion-Comic Panel FX + Multi-Voice Character Acting + Bold War/Devotional Score & SFX) "
+            "with pan-India regional dubs (Tamil, Telugu, Bengali, Marathi) for massive volume and retention."
+        ),
+        "reference_channels": "Amar Chitra Katha Graphic Novels, Epic Sanatan Katha & Mahabharata/Ramayana Storytellers",
+        "rpm_range": "Massive Pan-India Volume + Multi-Language Regional Dubs (Hindi, Tamil, Telugu, Bengali, Marathi)",
+        "target_audience": "Indian families, mythology lovers & global Indian diaspora",
+        "country": "IN",
+        "default_niche": "Religious & Devotional",
+        "default_language": "Hindi (Expressive Storytelling)",
+        "default_voice_id": "hi-IN-MadhurNeural",
+        "default_voice_rate": "+2%",
+        "default_bgm_preset": "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)",
+        "default_sfx_profile": "mythic_comic",
+        "default_video_engine": "comic_motion_studio",
+        "default_video_format": "long_and_short",
+        "default_cinema_preset": DHARMAGATHA_COMIC_PRESET,
+        "default_animation_style": "motion_comic_panel_fx",
+        "default_target_minutes": 7.0,
+        "weekly_long_goal": 2,
+        "weekly_shorts_goal": 7,
+        "default_dub_languages": ["ta-IN", "te-IN", "bn-IN", "mr-IN", "en-US"],
+        "description": (
+            "महाभारत, रामायण, शिव पुराण और सनातन धर्म की अनसुनी गाथाएँ — भारतीय कॉमिक और ग्राफिक नॉवेल शैली में!\n\n"
+            "Welcome to DharmaGatha (धर्मगाथा). Every week we bring timeless Indian mythology, epic warrior battles, "
+            "and sacred festival mysteries to life through rich Amar Chitra Katha style graphic-novel art, character-voiced "
+            "storytelling, and dramatic orchestral soundscapes.\n\n"
+            "Subscribe for epic Mahabharata, Ramayana, Hanuman & Mahadev comic episodes + festival Shorts!"
+        ),
+        "keywords": (
+            '"dharmagatha" "mahabharata hindi story" "indian mythology comic" "amar chitra katha style" '
+            '"ramayana katha" "shiv puran rahasya" "sanatan dharma" "hanuman katha" "krishna leela" "hindu mythology"'
+        ),
+        "profile_pic_prompt": (
+            "Iconic 1:1 circular-safe painterly Indian mythic graphic-novel YouTube channel emblem for 'DharmaGatha'. "
+            "Radiant antique-gold sacred lotus and spinning Sudarshan-inspired solar chakra glowing against deep midnight temple indigo "
+            "with bold hand-inked Amar Chitra Katha linework and warm saffron rim glow, ZERO text."
+        ),
+        "banner_prompt": (
+            "Widescreen 2560x1440 epic painterly Indian mythic graphic-novel YouTube channel banner for 'DharmaGatha' "
+            "(Amar Chitra Katha deluxe comic art style). Sweeping ancient sandstone temple silhouettes at golden twilight, "
+            "volumetric divine sunbeams, glowing saffron embers, and mystical mountain mist framed cleanly inside the center safe zone, ZERO text."
+        ),
+        "playlists": [
+            {
+                "title": "Mahabharata Untold Wars & Mysteries",
+                "description": "High-drama graphic-novel episodes of Kurukshetra's fiercest clashes, boons, and untold mysteries.",
+            },
+            {
+                "title": "Ramayana & Hanuman Katha",
+                "description": "Epic illustrated tales of Shri Ram, Bajrang Bali, and Lanka's untold battles.",
+            },
+            {
+                "title": "Shiv Puran & Jyotirlinga Rahasya",
+                "description": "Sacred stories of Mahadev, Adi Shakti, and the 12 Jyotirlingas in mythic comic art.",
+            },
+            {
+                "title": "Festival & Ekadashi Special (Shorts)",
+                "description": "Fast 45-second illustrated comic Shorts for Ekadashi, Jayantis, and sacred Indian festivals.",
+            },
+        ],
+        "todo_videos": [
+            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "भीम vs दुर्योधन: कुरुक्षेत्र का अंतिम प्रलयंकारी गदा-युद्ध! (Mahabharata Climax Comic)", "content_type": "long", "target_minutes": 7.0, "notes": "Multi-voice Bheem, Duryodhana & Shri Krishna dialogue, howling battlefield wind, mace clashes & bold war score."},
+            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "भीष्म पितामह ने प्राण त्यागने के लिए मकर संक्रांति का इंतजार क्यों किया?", "content_type": "long", "target_minutes": 7.5, "notes": "Shikhandi battle, Ichha Mrityu boon & Uttarayan Moksha comic panels."},
+            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "जब श्रीकृष्ण ने समय रोक दिया: महाभारत का 45 मिनट का रहस्य! (Vishwaroop Darshan)", "content_type": "long", "target_minutes": 7.5, "notes": "Frozen battlefield arrows, Krishna-Arjuna dialogue & cosmic Vishwaroop reveal."},
+            {"playlist": "Ramayana & Hanuman Katha", "title": "श्रीराम ने अपनी अंगूठी पाताल में क्यों फेंकी? हनुमान जी का सबसे बड़ा इम्तिहान!", "content_type": "long", "target_minutes": 7.0, "notes": "Multi-voice Shri Ram, Hanuman & Naglok Vasuki dialogue in comic panels."},
+            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "कर्ण का कवच-कुंडल दान: जब इंद्र देव भी काँप उठे! (Suryaputra Karna Comic)", "content_type": "long", "target_minutes": 7.0, "notes": "Dawn riverside confrontation between Karna, Surya Dev & disguised Indra."},
+            {"playlist": "Shiv Puran & Jyotirlinga Rahasya", "title": "समुद्र मंथन में जब हलाहल विष निकला: महादेव नीलकंठ कैसे बने?", "content_type": "long", "target_minutes": 7.5, "notes": "Devas vs Asuras churning the cosmic ocean, Vasuki venom & Shiva's sacrifice."},
+            {"playlist": "Festival & Ekadashi Special (Shorts)", "title": "कौन हैं भगवान दत्तात्रेय जिनमें समाए हैं ब्रह्मा, विष्णु और महेश? #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Trimurti aura comic reveal for Dattatreya Jayanti."},
+            {"playlist": "Festival & Ekadashi Special (Shorts)", "title": "हनुमान जी ने सिंदूर क्यों लगाया? रामायण का अद्भुत प्रसंग #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Mata Sita & Hanuman warm devotional comic Short."},
+        ],
+    },
 ]
 
 
@@ -397,9 +494,11 @@ def infer_sfx_profile_from_context(
 ) -> str:
     """Resolves the active reference-channel SFX profile (`tech_ui`, `finance_editorial`, `science_lab`, `geo_documentary`, or `auto`)."""
     raw = (sfx_profile or "").strip().lower()
-    if raw in ("tech_ui", "finance_editorial", "science_lab", "geo_documentary"):
+    if raw in ("tech_ui", "finance_editorial", "science_lab", "geo_documentary", "mythic_comic"):
         return raw
     blob = f"{language_tone or ''} {niche or ''} {bgm_preset or ''}".lower()
+    if any(k in blob for k in ("dharmagatha", "mahabharata", "mytholog", "religious", "devotional", "bhakti", "shankh", "pakhawaj", "comic")):
+        return "mythic_comic"
     if any(k in blob for k in ("fireship", "bytebytego", "system design", "ai & future tech", "coding", "lo-fi pulse")):
         return "tech_ui"
     if any(k in blob for k in ("plain bagel", "money & macro", "finance & macro", "finance & investing", "executive finance")):

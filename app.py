@@ -1108,18 +1108,27 @@ if not st.session_state.get("_flagship_blueprints_seeded"):
 
 
 def _apply_channel_defaults_to_session(channel_id: str, channel_title: str, *, force: bool = False) -> None:
-    """Applies saved per-channel defaults (Niche, Reference Voice/Language, BGM Preset, SFX Profile, Length) to session state."""
+    """Applies saved per-channel defaults (Format, Cinema/Comic Style, Niche, Reference Voice/Language, BGM Preset, SFX Profile, Length) to session state."""
     if not force and st.session_state.get("agent1_output"):
         return
     prof = db.get_channel_profile(channel_id) or {}
     bp = match_blueprint_for_channel(channel_id, channel_title) or {}
-    saved_niche = (prof.get("default_niche") or bp.get("default_niche") or "").strip()
-    saved_lang = (prof.get("default_language") or bp.get("default_language") or "").strip() or infer_default_channel_language(
+    is_dg = is_dharmagatha_channel(channel_title) or (bp.get("blueprint_key") == "dharmagatha")
+
+    saved_niche = (prof.get("default_niche") or bp.get("default_niche") or ("Religious & Devotional" if is_dg else "")).strip()
+    saved_lang = (prof.get("default_language") or bp.get("default_language") or ("Hindi (Expressive Storytelling)" if is_dg else "")).strip() or infer_default_channel_language(
         channel_title, saved_niche
     )
     saved_bgm = (prof.get("default_bgm_preset") or bp.get("default_bgm_preset") or "").strip()
-    saved_sfx = (prof.get("default_sfx_profile") or bp.get("default_sfx_profile") or "auto").strip()
+    saved_sfx = (prof.get("default_sfx_profile") or bp.get("default_sfx_profile") or ("mythic_comic" if is_dg else "auto")).strip()
     saved_min = float(prof.get("default_target_minutes") or bp.get("default_target_minutes") or 7.0)
+    saved_fmt = str(bp.get("default_video_format") or "long_and_short").strip().lower()
+    if saved_fmt not in ("long_and_short", "short_only"):
+        saved_fmt = "long_and_short"
+    saved_cinema = str(
+        bp.get("default_cinema_preset")
+        or (DHARMAGATHA_COMIC_PRESET if is_dg else DEFAULT_CINEMA_PRESET)
+    ).strip()
 
     if saved_niche in SUPPORTED_NICHES:
         st.session_state["omni_niche"] = saved_niche
@@ -1131,8 +1140,23 @@ def _apply_channel_defaults_to_session(channel_id: str, channel_title: str, *, f
         st.session_state["omni_sfx_profile"] = saved_sfx
     if 1.0 <= saved_min <= 12.0:
         st.session_state["omni_target_minutes"] = saved_min
+    st.session_state["omni_video_format"] = saved_fmt
+    if saved_cinema in CINEMA_STYLE_PRESETS:
+        st.session_state["omni_cinema_preset"] = saved_cinema
+
     if force:
-        for _wk in ("input_niche_field", "input_lang_field", "input_bgm_preset_s1", "input_dur_field"):
+        for _wk in (
+            "input_niche_field",
+            "input_lang_field",
+            "input_bgm_preset_s1",
+            "input_dur_field",
+            "input_video_format_field",
+            "input_cinema_preset_s1",
+            "cinema_preset_s2",
+            "render_cinema_preset_sel",
+            "render_bgm_preset_sel",
+            "opt_bgm_level",
+        ):
             st.session_state.pop(_wk, None)
 
 
@@ -4040,8 +4064,14 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
             + (f" *(Recommended Brand: `{sug_name}` · `{sug_handle}`)*" if sug_name and sug_name.lower() != sel_title.lower() else "")
         )
         d_c1, d_c2, d_c3 = st.columns(3)
+        def_eng = (prof.get("default_video_engine") or bp.get("default_video_engine") or "").strip()
+        vis_lbl = (
+            "🎨 Indian Mythic Comic Studio (Amar Chitra Katha · Character Lock · Motion-Comic FX)"
+            if (def_eng == "comic_motion_studio" or is_dharmagatha_channel(sel_title, def_niche))
+            else "2D/3D Code Motion Studio ($0)"
+        )
         d_c1.caption(f"🧭 **Category:** {def_niche}\n\n🏆 **Benchmarks:** {ref_chs or 'Custom'}")
-        d_c2.caption(f"🗣️ **Voiceover:** `{vp.get('edge_voice')}` ({vp.get('edge_rate', '+4%')})\n\n🎬 **Visuals:** 2D/3D Code Motion Studio ($0)")
+        d_c2.caption(f"🗣️ **Voiceover:** `{vp.get('edge_voice')}` ({vp.get('edge_rate', '+4%')})\n\n🎬 **Visuals:** {vis_lbl}")
         d_c3.caption(f"🎼 **BGM:** {def_bgm[:48]}\n\n🔊 **SFX:** {SFX_AUDIO_PROFILES.get(def_sfx, def_sfx)[:48]}")
 
     # 2. Curated YouTube Playlists for this Channel
@@ -6311,9 +6341,13 @@ elif step == 3:
                 )
             with rc2:
                 _bgm_low_s3 = f"{selected_bgm_preset_s3} {a1.niche} {a1.topic}".lower()
-                _default_bold_bgm = any(
-                    tok in _bgm_low_s3
-                    for tok in ("war", "mahabharata", "epic", "battle", "horror", "supernatural", "mytholog", "comic", "crime", "prison", "fight", "duel")
+                _default_bold_bgm = bool(
+                    is_dharmagatha_channel(st.session_state.get("omni_channel_title", ""), a1.niche)
+                    or is_comic_visual_preset(cinema_preset_s3)
+                    or any(
+                        tok in _bgm_low_s3
+                        for tok in ("war", "mahabharata", "epic", "battle", "horror", "supernatural", "mytholog", "comic", "crime", "prison", "fight", "duel", "religious", "devotional", "dharmagatha", "katha")
+                    )
                 )
                 bgm_level_opts = [
                     "🔥 Bold & Dramatic (War / Action / Horror)",
@@ -6558,7 +6592,14 @@ elif step == 3:
         # SECTION 1: 🍌 NANO BANANA ANIMATED & $0 STUDIO
         # ==============================================================
         with tab_nanobanana:
-            if is_tutorial_s3:
+            if is_dharmagatha_channel(active_ch_title_s3, a1.niche) or is_comic_visual_preset(cinema_preset_s3):
+                st.success(
+                    "🎨 **DharmaGatha Mythic Comic Format Active (Bheem vs. Duryodhana Style):** "
+                    "Amar Chitra Katha painterly comic panels · Multi-Character Cast Identity Lock · "
+                    "Motion-Comic Panel Zoom & Ink Border (`motion_comic_panel_fx`) · Multi-Speaker Hindi Character Voices · "
+                    "Bold Orchestral War/Devotional Score (`-7 dB`) + Real Wind/Combat/Temple SFX!"
+                )
+            elif is_tutorial_s3:
                 st.info(
                     "✨ **Tutorial & Explainer Studio Active:** Renders smoothly using the **2D/3D Code Motion & Three.js Engine** "
                     "with animated diagrams, circuits, charts & step-by-step visuals (`$0` Flow credits). "
@@ -6661,8 +6702,30 @@ elif step == 3:
                     )
 
                 px_k_s3, pb_k_s3 = get_free_stock_api_keys(db=db, config=cfg)
+                zc_missing_cnt = sum(
+                    1
+                    for _s in a2.scenes
+                    if not (
+                        _s.asset_mode == "custom_upload"
+                        and bool((_s.custom_asset_path or "").strip())
+                        and _safe_file_size(str(_s.custom_asset_path)) > 16384
+                    )
+                )
+                zc_auto_nb_cloud = bool(zc_missing_cnt > 0 and not zc_auto_fill and cfg.has_valid_gemini_key)
+                if is_short_only_s3:
+                    zc_btn_lbl = (
+                        "📱 Render Mythic Comic Short (9:16 · Auto Nano Banana Panels + Multi-Voice + SFX)"
+                        if (zc_auto_nb_cloud and is_comic_s3)
+                        else ("📱 Render Vertical Short Video (9:16 · Auto Nano Banana Stills)" if zc_auto_nb_cloud else "📱 Render Vertical Short Video (9:16 · $0)")
+                    )
+                else:
+                    zc_btn_lbl = (
+                        "🎨 Render Mythic Comic Video (16:9 + 9:16 · Auto Nano Banana Panels + Character Lock + SFX)"
+                        if (zc_auto_nb_cloud and is_comic_s3)
+                        else "🍌 Render Nano Banana Animated Video (16:9 + 9:16)"
+                    )
                 zc_render_btn = st.button(
-                    "📱 Render Vertical Short Video (9:16 · $0)" if is_short_only_s3 else "🍌 Render Nano Banana Animated Video (16:9 + 9:16)",
+                    zc_btn_lbl,
                     type="primary",
                     use_container_width=True,
                     disabled=any_busy,
@@ -6670,17 +6733,20 @@ elif step == 3:
                 )
                 if zc_render_btn:
                     st.session_state["agent3_output"] = None
+                    # When user clicks Render directly before generating stills, automatically generate
+                    # Nano Banana panels with Multi-Character Lock via `ai_keyframes_kenburns` instead of failing!
+                    eff_zc_quality = "ai_keyframes_kenburns" if zc_auto_nb_cloud else "zero_cost_studio"
                     launched_zc = worker.submit_task(
                         task_key=render_task_key,
                         project_id=pid,
                         job_type="master_render",
-                        label=f"Nano Banana Animated: {a1.topic[:24]}",
+                        label=f"Mythic Comic Studio: {a1.topic[:24]}" if is_comic_s3 else f"Nano Banana Animated: {a1.topic[:24]}",
                         fn=run_agent3_media_pipeline,
                         kwargs={
                             "project_id": pid,
                             "agent1": a1,
                             "agent2": a2,
-                            "render_quality": "zero_cost_studio",
+                            "render_quality": eff_zc_quality,
                             "force_ai_cinema": True,
                             "cinema_preset": cinema_preset_s3,
                             "bgm_preset": selected_bgm_preset_s3,
