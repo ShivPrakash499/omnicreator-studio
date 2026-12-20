@@ -98,6 +98,82 @@
       });
     }
 
+    async function loadBackdropImage(url) {
+      if (!url) return null;
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+    }
+
+    let threeOverlayRenderer = null;
+    function createThreeOverlayLayer(width, height, accentHex = '#f59e0b') {
+      try {
+        if (!threeOverlayRenderer) {
+          threeOverlayRenderer = new THREE.WebGLRenderer({
+            antialias: true,
+            alpha: true,
+            preserveDrawingBuffer: true,
+            powerPreference: 'high-performance',
+          });
+          threeOverlayRenderer.setClearColor(0x000000, 0);
+        }
+        threeOverlayRenderer.setPixelRatio(1);
+        threeOverlayRenderer.setSize(width, height, false);
+        const oScene = new THREE.Scene();
+        const oCam = new THREE.PerspectiveCamera(46, width / Math.max(1, height), 0.1, 120);
+        oCam.position.set(0, 1.4, 8.5);
+        oCam.lookAt(0, 0.2, 0);
+
+        const col = new THREE.Color(accentHex || '#f59e0b');
+        // Subtle 3D tilted perspective floor grid + floating luminous 3D particles & orbital glass arcs
+        const grid = new THREE.GridHelper(28, 22, col, new THREE.Color('#38bdf8'));
+        grid.position.set(0, -3.4, -4.0);
+        grid.material.opacity = 0.16;
+        grid.material.transparent = true;
+        oScene.add(grid);
+
+        const pCount = 85;
+        const pPos = new Float32Array(pCount * 3);
+        for (let i = 0; i < pCount; i++) {
+          pPos[i * 3 + 0] = (Math.sin(i * 12.9898) * 11.0);
+          pPos[i * 3 + 1] = (Math.cos(i * 78.233) * 5.2);
+          pPos[i * 3 + 2] = -2.0 - ((i * 7) % 14);
+        }
+        const pGeo = new THREE.BufferGeometry();
+        pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+        const pMat = new THREE.PointsMaterial({ color: col, size: 0.11, transparent: true, opacity: 0.55 });
+        const points = new THREE.Points(pGeo, pMat);
+        oScene.add(points);
+
+        const ringGeo = new THREE.TorusGeometry(4.2, 0.018, 12, 96);
+        const ringMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22 });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.position.set(0, -0.4, -5.5);
+        ring.rotation.x = Math.PI * 0.42;
+        oScene.add(ring);
+
+        return (ctx, W, H, t, u) => {
+          oCam.position.x = Math.sin(t * 0.35) * 0.65;
+          oCam.position.y = 1.4 + Math.cos(t * 0.28) * 0.25;
+          oCam.position.z = 8.5 - u * 0.85;
+          oCam.lookAt(0, 0.1, -2.0);
+          points.rotation.y = t * 0.06;
+          points.position.y = Math.sin(t * 0.5) * 0.22;
+          ring.rotation.z = t * 0.22;
+          threeOverlayRenderer.render(oScene, oCam);
+          ctx.save();
+          ctx.drawImage(threeOverlayRenderer.domElement, 0, 0, W, H);
+          ctx.restore();
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+
     function collectSceneRigs(sc) {
       const rigs = [];
       sc.traverse((o) => {
@@ -274,11 +350,20 @@
         let customFallbackReason = '';
         let motionMetrics = null;
         let usedCustomCanvas = false;
+        const backdropImg = await loadBackdropImage(spec.backdrop_url || '');
+        const chThemeId = spec.channel_visual_theme || 'blue3brown_science';
+        const threeAccent = chThemeId === 'wendover_geo' ? '#f59e0b' : (chThemeId === 'plain_bagel_finance' ? '#10b981' : '#38bdf8');
+        const renderThreeOverlay = backdropImg ? createThreeOverlayLayer(width, height, threeAccent) : null;
+        const motionRuntimeOpts = {
+          showTitleBanner: Boolean(spec.show_callout === true),
+          backdropImage: backdropImg,
+          renderThreeOverlay,
+        };
 
         if (spec.custom_canvas_js && String(spec.custom_canvas_js).trim()) {
           try {
             const sfxCollector = [];
-            const helpers = createMotionHelpers(sfxCollector, sceneDuration, spec.channel_visual_theme || 'blue3brown_science');
+            const helpers = createMotionHelpers(sfxCollector, sceneDuration, chThemeId, motionRuntimeOpts);
             const factory = new Function('spec', 'helpers', String(spec.custom_canvas_js));
             const candidate = factory(spec, helpers);
             if (typeof candidate === 'function') {
@@ -311,7 +396,7 @@
         }
 
         if (!motionCanvasRender) {
-          const built = buildMotionCanvasScene(spec);
+          const built = buildMotionCanvasScene(spec, motionRuntimeOpts);
           motionCanvasRender = built.render;
           activeSfxEvents = Array.isArray(built.sfxEvents)
             ? [...built.sfxEvents].sort((a, b) => a.t - b.t)
@@ -327,7 +412,8 @@
           usedCustomCanvas,
           customFallbackReason,
           motionMetrics,
-          hasBackdrop: false,
+          hasBackdrop: Boolean(backdropImg),
+          hasThreeOverlay: Boolean(renderThreeOverlay),
           shots: 1,
           rigCount: 0,
           robloxCharactersBlocked: blockRobloxChars,
@@ -508,8 +594,14 @@
 
       if (typeof motionCanvasRender === 'function') {
         const u = Math.max(0, Math.min(1, totFrames > 1 ? fIdx / (totFrames - 1) : (t / Math.max(0.01, sceneDuration))));
+        outCtx.setTransform(1, 0, 0, 1, 0, 0);
+        outCtx.globalAlpha = 1.0;
+        outCtx.shadowBlur = 0;
+        outCtx.globalCompositeOperation = 'source-over';
         outCtx.clearRect(0, 0, outCanvas.width, outCanvas.height);
+        outCtx.save();
         motionCanvasRender(outCtx, outCanvas.width, outCanvas.height, t, u);
+        outCtx.restore();
         return outCanvas.toDataURL('image/jpeg', 0.92);
       }
 

@@ -219,6 +219,7 @@ from backend.threejs_video_engine import (
     THREEJS_STYLE_PRESETS,
     TUTORIAL_NON_ROBLOX_STYLES,
     auto_recommend_threejs_style,
+    infer_channel_visual_theme,
     probe_threejs_runtime,
     run_threejs_batch_pipeline,
     sanitize_style_for_tutorial,
@@ -6387,11 +6388,17 @@ elif step == 3:
 
                 tj_o1, tj_o2, tj_o_t1 = st.columns(3)
                 is_motion_style_s3 = sel_style_3js in ("topperslab_edu_3d", "motion_canvas_2d")
+                ch_th_s3 = infer_channel_visual_theme(a1)
+                default_nb_hybrid = bool(cfg.has_valid_gemini_key and ch_th_s3 != "bytebytego_tech")
                 with tj_o1:
                     tj_nb_bg = st.checkbox(
-                        "🍌 Nano Banana Scenic Backdrops (Voxel 3D)",
-                        value=False,
-                        help="Optional backdrop plate behind Three.js Isometric Voxel scenes (OFF by default for clean Code Motion Studio).",
+                        "🍌 Nano Banana Images + Three.js Animations (0 Flow Credits)",
+                        value=default_nb_hybrid,
+                        help=(
+                            "Generates bespoke textless Nano Banana artwork per documentary/visual scene (0 Flow credits via local Flow MCP, "
+                            "or ~$0.03/scene via Vertex Nano Banana 3) and composites Three.js WebGL 3D depth + animated callouts, charts & arrows on top! "
+                            "Pure geographic map scenes automatically use our real Natural Earth vector maps."
+                        ),
                         key=f"s3_3js_nb_bg_{pid}",
                     )
                 with tj_o2:

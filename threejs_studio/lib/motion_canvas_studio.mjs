@@ -7,6 +7,8 @@
  * audio synchronization and passes an automated pixel-motion verification gate.
  */
 
+import { WORLD_COUNTRIES, US_STATES } from './world_geo_data.mjs';
+
 export const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
 export const prog = (u, a, b) => clamp((u - a) / Math.max(0.0001, b - a));
@@ -493,8 +495,64 @@ export function wrapTextLines(ctx, text, maxWidth, maxLines = 3) {
   return lines.slice(0, maxLines);
 }
 
-export function drawChannelBackdrop(ctx, W, H, t, themeId = 'bytebytego_tech') {
+export function drawNanoBananaBackdrop(ctx, W, H, t, u = 0, backdropImg = null, opts = {}) {
+  if (!backdropImg || !backdropImg.width || !backdropImg.height) return false;
+  const z0 = Number(opts.zoomFrom ?? 1.02);
+  const z1 = Number(opts.zoomTo ?? 1.11);
+  const ease = easeInOutCubic(clamp(u));
+  const zoom = lerp(z0, z1, ease);
+  const panX = Number(opts.panX ?? 0.03) * Math.sin(u * Math.PI);
+  const panY = Number(opts.panY ?? 0.02) * (ease - 0.5);
+  const scrimAlpha = clamp(Number(opts.scrim ?? 0.50), 0.0, 0.88);
+  const vignette = clamp(Number(opts.vignette ?? 0.42), 0.0, 0.85);
+
+  const imgAspect = backdropImg.width / Math.max(1, backdropImg.height);
+  const dstAspect = W / Math.max(1, H);
+  let dw, dh;
+  if (imgAspect > dstAspect) {
+    dh = H * zoom;
+    dw = dh * imgAspect;
+  } else {
+    dw = W * zoom;
+    dh = dw / imgAspect;
+  }
+  const dx = (W - dw) * 0.5 - panX * W;
+  const dy = (H - dh) * 0.5 - panY * H;
+
+  ctx.save();
+  ctx.drawImage(backdropImg, dx, dy, dw, dh);
+
+  // Subtle editorial darkening scrim so animated Three.js / Canvas charts, routes & typography pop crisply!
+  if (scrimAlpha > 0.01) {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, `rgba(6, 12, 24, ${(scrimAlpha * 0.82).toFixed(3)})`);
+    grad.addColorStop(0.5, `rgba(6, 12, 24, ${(scrimAlpha * 0.62).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(4, 9, 18, ${(Math.min(0.92, scrimAlpha * 1.18)).toFixed(3)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (vignette > 0.01) {
+    const vg = ctx.createRadialGradient(W * 0.5, H * 0.48, Math.min(W, H) * 0.25, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, `rgba(3, 7, 16, ${vignette.toFixed(3)})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+  }
+  ctx.restore();
+  return true;
+}
+
+export function drawChannelBackdrop(ctx, W, H, t, themeId = 'bytebytego_tech', backdropImg = null, u = 0, threeOverlayFn = null) {
   const th = getTheme(themeId);
+  if (backdropImg && !th.isLight) {
+    const drew = drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, { scrim: 0.44, vignette: 0.40 });
+    if (drew) {
+      if (typeof threeOverlayFn === 'function') {
+        threeOverlayFn(ctx, W, H, t, u);
+      }
+      return;
+    }
+  }
   const bg = ctx.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, th.bgTop);
   bg.addColorStop(0.55, th.bgMid);
@@ -522,53 +580,47 @@ export function drawChannelBackdrop(ctx, W, H, t, themeId = 'bytebytego_tech') {
     ctx.fillRect(0, 0, W, H);
   }
   ctx.restore();
+  if (typeof threeOverlayFn === 'function') {
+    threeOverlayFn(ctx, W, H, t, u);
+  }
 }
 
 export function drawTitleBanner(ctx, W, title, subtitle = '', progress = 1.0, themeId = 'bytebytego_tech', badgeNum = '') {
   const th = getTheme(themeId);
   const p = easeOutCubic(clamp(progress));
   if (p <= 0.01) return;
+  const cleanTitle = String(title || '').replace(/^\s*scene\s*\d+\s*[:.\-—|]\s*/i, '').trim();
+  const cleanSub = String(subtitle || '').replace(/^\s*scene\s*\d+\s*[:.\-—|]\s*/i, '').trim();
+  if (!cleanTitle) return;
   ctx.save();
   ctx.globalAlpha = p;
   const slideY = lerp(-24, 0, p);
   ctx.translate(0, slideY);
 
-  const barH = subtitle ? 112 : 84;
-  ctx.fillStyle = th.isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(10, 20, 38, 0.90)';
+  const barH = cleanSub ? 104 : 78;
+  ctx.fillStyle = th.isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(10, 20, 38, 0.88)';
   ctx.strokeStyle = th.isLight ? '#cbd5e1' : th.accent + '55';
   ctx.lineWidth = 2.5;
   ctx.shadowColor = th.cardShadow;
   ctx.shadowBlur = 18;
-  drawRoundedRect(ctx, 64, 34, W - 128, barH, 20);
+  drawRoundedRect(ctx, 64, 34, W - 128, barH, 18);
   ctx.fill(); ctx.stroke();
   ctx.shadowBlur = 0;
 
-  // Left color accent rail
   ctx.fillStyle = th.accent;
-  drawRoundedRect(ctx, 64, 34, 12, barH, [20, 0, 0, 20]);
+  drawRoundedRect(ctx, 64, 34, 10, barH, [18, 0, 0, 18]);
   ctx.fill();
 
-  let tx = 104;
-  if (badgeNum) {
-    ctx.fillStyle = th.accent;
-    drawRoundedRect(ctx, tx, 34 + (barH - 48) / 2, 54, 48, 12);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 26px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(badgeNum), tx + 27, 34 + barH / 2 + 1);
-    tx += 72;
-  }
-
+  const tx = 100;
   ctx.fillStyle = th.textPrimary;
-  ctx.font = '900 38px "SF Pro Display", Inter, -apple-system, sans-serif';
+  ctx.font = '900 36px "SF Pro Display", Inter, -apple-system, sans-serif';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(String(title || '').slice(0, 48), tx, subtitle ? 72 : 34 + barH / 2 + 1, W - tx - 110);
+  ctx.fillText(cleanTitle.slice(0, 50), tx, cleanSub ? 68 : 34 + barH / 2 + 1, W - tx - 104);
 
-  if (subtitle) {
+  if (cleanSub) {
     ctx.fillStyle = th.textSecondary;
-    ctx.font = '700 22px "JetBrains Mono", monospace';
-    ctx.fillText(String(subtitle).slice(0, 72), tx, 114, W - tx - 110);
+    ctx.font = '700 21px "JetBrains Mono", monospace';
+    ctx.fillText(cleanSub.slice(0, 74), tx, 108, W - tx - 104);
   }
   ctx.restore();
 }
@@ -893,89 +945,345 @@ export function drawMetricPill(ctx, cx, cy, value, label, accentColor = null, pr
   ctx.restore();
 }
 
-export function drawWorldMapStage(ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = 'wendover_geo') {
+// Real-World Natural Earth Geographic Camera Regions & City Coordinates (Lat, Lon)
+export const GEO_REGIONS = {
+  world: { lonMin: -155, lonMax: 165, latMin: -48, latMax: 72 },
+  usa: { lonMin: -128, lonMax: -65, latMin: 22, latMax: 52 },
+  california: { lonMin: -126.5, lonMax: -112.5, latMin: 31.5, latMax: 42.8 },
+  europe: { lonMin: -12, lonMax: 34, latMin: 35, latMax: 61 },
+  france: { lonMin: -6.5, lonMax: 10.5, latMin: 41.2, latMax: 51.8 },
+  japan: { lonMin: 127, lonMax: 147, latMin: 30, latMax: 46 },
+  china: { lonMin: 73, lonMax: 136, latMin: 17, latMax: 54 },
+  india: { lonMin: 66, lonMax: 99, latMin: 6, latMax: 37 },
+  east_asia: { lonMin: 98, lonMax: 149, latMin: 14, latMax: 50 },
+  southeast_asia: { lonMin: 92, lonMax: 128, latMin: -8, latMax: 26 },
+  middle_east: { lonMin: 26, lonMax: 66, latMin: 11, latMax: 43 },
+  north_atlantic: { lonMin: -98, lonMax: 24, latMin: 22, latMax: 62 },
+  indo_pacific: { lonMin: 55, lonMax: 155, latMin: -20, latMax: 50 },
+};
+
+export const GEO_CITIES = {
+  'san francisco': [37.77, -122.42],
+  'los angeles': [34.05, -118.24],
+  'fresno': [36.74, -119.79],
+  'bakersfield': [35.37, -119.02],
+  'sacramento': [38.58, -121.49],
+  'san jose': [37.34, -121.89],
+  'las vegas': [36.17, -115.14],
+  'new york': [40.71, -74.01],
+  'washington': [38.91, -77.04],
+  'washington dc': [38.91, -77.04],
+  'boston': [42.36, -71.06],
+  'chicago': [41.88, -87.63],
+  'dallas': [32.78, -96.80],
+  'houston': [29.76, -95.37],
+  'miami': [25.76, -80.19],
+  'seattle': [47.61, -122.33],
+  'denver': [39.74, -104.99],
+  'omaha': [41.26, -95.93],
+  'promontory': [41.62, -112.55],
+  'paris': [48.86, 2.35],
+  'lyon': [45.76, 4.84],
+  'marseille': [43.30, 5.37],
+  'madrid': [40.42, -3.70],
+  'barcelona': [41.39, 2.17],
+  'london': [51.51, -0.13],
+  'berlin': [52.52, 13.41],
+  'munich': [48.14, 11.58],
+  'zurich': [47.37, 8.54],
+  'milan': [45.46, 9.19],
+  'rome': [41.90, 12.50],
+  'amsterdam': [52.37, 4.90],
+  'eindhoven': [51.44, 5.47],
+  'brussels': [50.85, 4.35],
+  'vienna': [48.21, 16.37],
+  'kyiv': [50.45, 30.52],
+  'moscow': [55.76, 37.62],
+  'istanbul': [41.01, 28.98],
+  'tokyo': [35.68, 139.69],
+  'osaka': [34.69, 135.50],
+  'kyoto': [35.01, 135.77],
+  'nagoya': [35.18, 136.91],
+  'beijing': [39.90, 116.41],
+  'shanghai': [31.23, 121.47],
+  'shenzhen': [22.54, 114.06],
+  'hong kong': [22.32, 114.17],
+  'taipei': [25.03, 121.57],
+  'hsinchu': [24.81, 120.97],
+  'seoul': [37.57, 126.98],
+  'singapore': [1.35, 103.82],
+  'hanoi': [21.03, 105.85],
+  'saigon': [10.82, 106.63],
+  'ho chi minh': [10.82, 106.63],
+  'bangkok': [13.76, 100.50],
+  'delhi': [28.61, 77.21],
+  'mumbai': [19.08, 72.88],
+  'bengaluru': [12.97, 77.59],
+  'ahmedabad': [23.02, 72.57],
+  'chennai': [13.08, 80.27],
+  'kolkata': [22.57, 88.36],
+  'patna': [25.59, 85.14],
+  'dubai': [25.20, 55.27],
+  'riyadh': [24.71, 46.68],
+  'cairo': [30.04, 31.24],
+  'suez': [29.97, 32.55],
+  'panama': [9.08, -79.68],
+  'malacca': [2.20, 102.25],
+  'hormuz': [26.57, 56.25],
+  'sydney': [-33.87, 151.21],
+};
+
+function _mercY(latDeg) {
+  const rad = clamp(latDeg, -78, 82) * (Math.PI / 180);
+  return Math.log(Math.tan(Math.PI / 4 + rad / 2));
+}
+
+function _resolveGeoPoint(pt, projFn, x, y, w, h) {
+  if (typeof pt === 'string') {
+    const key = pt.trim().toLowerCase();
+    const hit = GEO_CITIES[key] || Object.entries(GEO_CITIES).find(([k]) => key.includes(k) || k.includes(key))?.[1];
+    if (hit) return projFn(hit[1], hit[0]);
+    return null;
+  }
+  if (Array.isArray(pt) && pt.length >= 2) {
+    const a = Number(pt[0]);
+    const b = Number(pt[1]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    // Normalized legacy [0..1, 0..1] vs real [lat, lon]
+    if (a >= 0 && a <= 1 && b >= 0 && b <= 1) {
+      return [x + a * w, y + b * h];
+    }
+    // Convention: [lat, lon] where |lat| <= 90
+    if (Math.abs(a) <= 90 && Math.abs(b) <= 180) {
+      return projFn(b, a);
+    }
+  }
+  if (pt && typeof pt === 'object' && pt.lat != null && pt.lon != null) {
+    return projFn(Number(pt.lon), Number(pt.lat));
+  }
+  return null;
+}
+
+export function drawWorldMapStage(ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = 'wendover_geo', opts = {}) {
   const th = getTheme(themeId);
   const p = easeOutCubic(clamp(progress));
+  const regionKey = String((opts && opts.region) || 'world').toLowerCase().trim();
+  const baseBounds = (opts && opts.bounds) || GEO_REGIONS[regionKey] || GEO_REGIONS.world;
+
+  // Smooth documentary camera zoom into target geographic region!
+  const zoomFrom = Number((opts && opts.zoomFrom) ?? 1.0);
+  const zoomTo = Number((opts && opts.zoomTo) ?? 1.10);
+  const camZoom = lerp(zoomFrom, zoomTo, p);
+
+  const lonC = (baseBounds.lonMin + baseBounds.lonMax) * 0.5;
+  const myMin0 = _mercY(baseBounds.latMin);
+  const myMax0 = _mercY(baseBounds.latMax);
+  const myC = (myMin0 + myMax0) * 0.5;
+
+  const lonSpan = (baseBounds.lonMax - baseBounds.lonMin) / Math.max(0.5, camZoom);
+  const mySpan = (myMax0 - myMin0) / Math.max(0.5, camZoom);
+
+  // Preserve true Mercator aspect ratio cleanly inside (w, h)
+  const radLonSpan = lonSpan * (Math.PI / 180);
+  const scale = Math.min(w / Math.max(0.01, radLonSpan), h / Math.max(0.01, mySpan)) * 0.94;
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.5;
+
+  const project = (lon, lat) => [
+    cx + ((lon - lonC) * (Math.PI / 180)) * scale,
+    cy - (_mercY(lat) - myC) * scale,
+  ];
+
   ctx.save();
-  ctx.fillStyle = th.isLight ? '#e2e8f0' : '#0b1424';
-  ctx.strokeStyle = th.accent + '66'; ctx.lineWidth = 2.5;
-  drawRoundedRect(ctx, x, y, w, h, 22);
-  ctx.fill(); ctx.stroke();
+  // Rich cartographic ocean bathymetry gradient
+  const ocean = ctx.createRadialGradient(cx, cy, Math.min(w, h) * 0.1, cx, cy, Math.max(w, h) * 0.75);
+  if (th.isLight) {
+    ocean.addColorStop(0, '#dbeafe');
+    ocean.addColorStop(1, '#bfdbfe');
+  } else {
+    ocean.addColorStop(0, '#0f213b');
+    ocean.addColorStop(0.65, '#091528');
+    ocean.addColorStop(1, '#050c19');
+  }
+  ctx.fillStyle = ocean;
+  ctx.strokeStyle = th.accent + '66';
+  ctx.lineWidth = 2.5;
+  drawRoundedRect(ctx, x, y, w, h, 20);
+  ctx.fill();
+  ctx.stroke();
   ctx.clip();
 
-  // Subtle lat/lon cartographic gridlines
-  ctx.strokeStyle = th.isLight ? 'rgba(100,116,139,0.2)' : 'rgba(148,163,184,0.12)';
-  ctx.lineWidth = 1.5;
-  for (let gx = 1; gx < 8; gx++) {
-    ctx.beginPath(); ctx.moveTo(x + (w * gx) / 8, y); ctx.lineTo(x + (w * gx) / 8, y + h); ctx.stroke();
+  // Real Latitude / Longitude Graticule Lines
+  const degStep = lonSpan < 25 ? 2 : (lonSpan < 75 ? 5 : 15);
+  ctx.strokeStyle = th.isLight ? 'rgba(71,85,105,0.16)' : 'rgba(148,163,184,0.11)';
+  ctx.lineWidth = 1.1;
+  for (let lon = Math.floor(baseBounds.lonMin / degStep) * degStep; lon <= baseBounds.lonMax + degStep; lon += degStep) {
+    const [px] = project(lon, 0);
+    if (px >= x - 2 && px <= x + w + 2) {
+      ctx.beginPath(); ctx.moveTo(px, y); ctx.lineTo(px, y + h); ctx.stroke();
+    }
   }
-  for (let gy = 1; gy < 5; gy++) {
-    ctx.beginPath(); ctx.moveTo(x, y + (h * gy) / 5); ctx.lineTo(x + w, y + (h * gy) / 5); ctx.stroke();
+  for (let lat = Math.floor(baseBounds.latMin / degStep) * degStep; lat <= baseBounds.latMax + degStep; lat += degStep) {
+    const [, py] = project(0, lat);
+    if (py >= y - 2 && py <= y + h + 2) {
+      ctx.beginPath(); ctx.moveTo(x, py); ctx.lineTo(x + w, py); ctx.stroke();
+    }
   }
 
-  // Stylized vector world continents (normalized 0..1 coordinates — clean Wendover editorial map!)
-  const continents = [
-    [[0.07,0.18],[0.24,0.14],[0.30,0.28],[0.24,0.44],[0.17,0.48],[0.11,0.36]], // N America
-    [[0.22,0.52],[0.31,0.54],[0.35,0.68],[0.28,0.88],[0.24,0.74]], // S America
-    [[0.44,0.16],[0.57,0.14],[0.59,0.29],[0.50,0.33],[0.44,0.28]], // Europe
-    [[0.45,0.36],[0.57,0.36],[0.62,0.56],[0.54,0.80],[0.48,0.74],[0.44,0.50]], // Africa
-    [[0.58,0.15],[0.88,0.18],[0.90,0.42],[0.78,0.54],[0.66,0.48],[0.59,0.34]], // Asia
-    [[0.77,0.64],[0.90,0.64],[0.92,0.80],[0.80,0.82]], // Australia
-  ];
-  ctx.fillStyle = th.isLight ? '#cbd5e1' : '#1b2942';
-  ctx.strokeStyle = th.isLight ? '#94a3b8' : 'rgba(148, 163, 184, 0.35)';
-  ctx.lineWidth = 2;
-  continents.forEach((poly) => {
-    ctx.beginPath();
-    poly.forEach(([nx, ny], idx) => {
-      const px = x + nx * w, py = y + ny * h;
-      if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    });
-    ctx.closePath(); ctx.fill(); ctx.stroke();
-  });
+  // Country highlight lookup
+  const hlCountries = new Set(
+    (Array.isArray(opts && opts.highlightCountries) ? opts.highlightCountries : []).map((s) => String(s).toLowerCase().trim())
+  );
+  const hlStates = new Set(
+    (Array.isArray(opts && opts.highlightStates) ? opts.highlightStates : []).map((s) => String(s).toLowerCase().trim())
+  );
 
-  // Animated curved shipping / cable / rail routes
-  const safeRoutes = Array.isArray(routes) ? routes.filter((r) => r && Array.isArray(r.from) && Array.isArray(r.to)) : [];
-  const defaultRoutes = safeRoutes.length ? safeRoutes : [
-    { from: [0.22, 0.34], to: [0.48, 0.25], col: '#f59e0b', label: 'ATLANTIC CORRIDOR' },
-    { from: [0.52, 0.34], to: [0.76, 0.45], col: '#14b8a6', label: 'SUEZ → MALACCA' },
-    { from: [0.80, 0.38], to: [0.16, 0.36], col: '#38bdf8', label: 'TRANS-PACIFIC' },
-  ];
-  defaultRoutes.forEach((rt, idx) => {
-    const rp = easeOutCubic(prog(p, idx * 0.16, idx * 0.16 + 0.52));
+  // Render REAL Natural Earth 110m World Countries (176 accurate coastlines & borders!)
+  for (let ci = 0; ci < WORLD_COUNTRIES.length; ci++) {
+    const c = WORLD_COUNTRIES[ci];
+    const cLow = c.n.toLowerCase();
+    const idLow = String(c.id || '').toLowerCase();
+    const isHl = hlCountries.has(cLow) || hlCountries.has(idLow) ||
+      (cLow.includes('united states') && (hlCountries.has('usa') || hlCountries.has('us') || hlCountries.has('united states')));
+
+    ctx.fillStyle = isHl
+      ? (th.isLight ? 'rgba(245, 158, 11, 0.34)' : 'rgba(245, 158, 11, 0.28)')
+      : (th.isLight ? '#cbd5e1' : '#1b2c46');
+    ctx.strokeStyle = isHl
+      ? th.accent
+      : (th.isLight ? '#94a3b8' : 'rgba(148, 178, 214, 0.36)');
+    ctx.lineWidth = isHl ? 2.2 : 1.15;
+
+    for (let ri = 0; ri < c.p.length; ri++) {
+      const ring = c.p[ri];
+      ctx.beginPath();
+      for (let pi = 0; pi < ring.length; pi++) {
+        const [px, py] = project(ring[pi][0], ring[pi][1]);
+        if (pi === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // Render REAL US State Borders whenever camera views USA / California / North America!
+  const showUsStates = Boolean(
+    (opts && opts.showUsStates) ||
+    regionKey === 'usa' ||
+    regionKey === 'california' ||
+    hlStates.size > 0 ||
+    (baseBounds.lonMin >= -135 && baseBounds.lonMax <= -55 && baseBounds.latMin >= 18)
+  );
+  if (showUsStates && Array.isArray(US_STATES)) {
+    for (let si = 0; si < US_STATES.length; si++) {
+      const st = US_STATES[si];
+      const isStHl = hlStates.has(st.n.toLowerCase()) || hlStates.has(String(st.id || '').toLowerCase());
+      ctx.fillStyle = isStHl ? 'rgba(239, 68, 68, 0.36)' : 'rgba(30, 50, 78, 0.25)';
+      ctx.strokeStyle = isStHl ? '#fbbf24' : 'rgba(148, 178, 214, 0.32)';
+      ctx.lineWidth = isStHl ? 2.6 : 1.0;
+      for (let ri = 0; ri < st.p.length; ri++) {
+        const ring = st.p[ri];
+        ctx.beginPath();
+        for (let pi = 0; pi < ring.length; pi++) {
+          const [px, py] = project(ring[pi][0], ring[pi][1]);
+          if (pi === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        if (isStHl) ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Animated great-circle routes (supports real city names, [lat, lon], or legacy normalized coords!)
+  const isCompactMap = w < 780;
+  const safeRoutes = Array.isArray(routes) ? routes.filter((r) => r && r.from != null && r.to != null) : [];
+  safeRoutes.forEach((rt, idx) => {
+    const rp = easeOutCubic(prog(p, idx * 0.14, idx * 0.14 + 0.54));
     if (rp <= 0.01) return;
-    const x0 = x + Number(rt.from[0]) * w, y0 = y + Number(rt.from[1]) * h;
-    const x1 = x + Number(rt.to[0]) * w, y1 = y + Number(rt.to[1]) * h;
-    drawLabeledArrow(ctx, x0, y0, x1, y1, rt.label || '', rt.col || th.accent, rp, t + idx * 0.4, themeId, { curveOffset: -45, lineWidth: 4.5 });
+    const p0 = _resolveGeoPoint(rt.from, project, x, y, w, h);
+    const p1 = _resolveGeoPoint(rt.to, project, x, y, w, h);
+    if (!p0 || !p1) return;
+    const dist = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const curve = rt.curveOffset != null ? Number(rt.curveOffset) : -Math.min(72, dist * 0.16);
+    const showRtLabel = (!isCompactMap && dist > 140) ? (rt.label || '') : '';
+    drawLabeledArrow(ctx, p0[0], p0[1], p1[0], p1[1], showRtLabel, rt.col || th.accent, rp, t + idx * 0.35, themeId, { curveOffset: curve, lineWidth: isCompactMap ? 4.0 : 5.0 });
   });
 
-  // Pulsing chokepoint pins
-  const safePins = Array.isArray(pins) ? pins.filter((pn) => pn && Array.isArray(pn.pos)) : [];
-  const defaultPins = safePins.length ? safePins : [
-    { pos: [0.23, 0.49], label: 'PANAMA' },
-    { pos: [0.55, 0.39], label: 'SUEZ' },
-    { pos: [0.75, 0.51], label: 'MALACCA' },
-  ];
-  defaultPins.forEach((pin, idx) => {
-    const pp = easeOutBack(prog(p, 0.25 + idx * 0.14, 0.45 + idx * 0.14));
+  // Pulsing real geographic city/hub pins with collision-avoided editorial pill labels
+  const placedLabels = [];
+  const safePins = Array.isArray(pins) ? pins.filter((pn) => pn && (pn.pos != null || pn.city != null || pn.lat != null)) : [];
+  safePins.forEach((pin, idx) => {
+    const pp = easeOutBack(prog(p, 0.15 + idx * 0.11, 0.38 + idx * 0.11));
     if (pp <= 0.01) return;
-    const px = x + Number(pin.pos[0]) * w, py = y + Number(pin.pos[1]) * h;
+    const rawPt = pin.pos != null ? pin.pos : (pin.city != null ? pin.city : { lat: pin.lat, lon: pin.lon });
+    const pt = _resolveGeoPoint(rawPt, project, x, y, w, h);
+    if (!pt) return;
+    const [px, py] = pt;
+    const pinCol = pin.col || th.danger;
     const pulse = 1 + 0.35 * Math.sin(t * 4.5 + idx);
-    ctx.strokeStyle = th.danger; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.arc(px, py, 14 * pulse * pp, 0, Math.PI * 2); ctx.stroke();
-    drawGlowCircle(ctx, px, py, 7 * pp, th.danger, 1.0, 22);
-    if (pin.label) {
+    ctx.strokeStyle = pinCol; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(px, py, (isCompactMap ? 11 : 14) * pulse * pp, 0, Math.PI * 2); ctx.stroke();
+    drawGlowCircle(ctx, px, py, (isCompactMap ? 6 : 7.5) * pp, pinCol, 1.0, isCompactMap ? 18 : 24);
+    const labelTxt = String(pin.label || (typeof pin.city === 'string' ? pin.city.toUpperCase() : '')).trim();
+    if (labelTxt) {
+      ctx.font = isCompactMap ? '800 14px "JetBrains Mono", monospace' : '800 17px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(labelTxt).width;
+      const bw = tw + (isCompactMap ? 16 : 22), bh = isCompactMap ? 24 : 28;
+      const candOffsets = [
+        [0, -38],
+        [0, 18],
+        [bw * 0.55 + 14, -12],
+        [-bw * 0.55 - 14, -12],
+      ];
+      let bestLx = clamp(px - bw / 2, x + 10, x + w - bw - 10);
+      let bestLy = clamp(py - 38, y + 10, y + h - bh - 10);
+      for (const [ox, oy] of candOffsets) {
+        const lx = clamp(px + ox - bw / 2, x + 10, x + w - bw - 10);
+        const ly = clamp(py + oy, y + 10, y + h - bh - 10);
+        const collides = placedLabels.some((b) => !(lx + bw + 4 < b[0] || lx > b[0] + b[2] + 4 || ly + bh + 4 < b[1] || ly > b[1] + b[3] + 4));
+        if (!collides) {
+          bestLx = lx; bestLy = ly;
+          break;
+        }
+      }
+      placedLabels.push([bestLx, bestLy, bw, bh]);
+      ctx.fillStyle = 'rgba(7, 14, 28, 0.90)';
+      ctx.strokeStyle = pinCol;
+      ctx.lineWidth = 1.6;
+      drawRoundedRect(ctx, bestLx, bestLy, bw, bh, 8);
+      ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#ffffff';
-      ctx.font = '800 16px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(pin.label, px, py - 20);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(labelTxt, bestLx + bw / 2, bestLy + bh / 2 + 1);
     }
   });
+
+  // Subtle compass / region stamp in bottom-left corner of map
+  if (opts && opts.mapCaption) {
+    const cap = String(opts.mapCaption).toUpperCase();
+    ctx.font = '800 15px "JetBrains Mono", monospace';
+    const cw = ctx.measureText(cap).width + 24;
+    ctx.fillStyle = 'rgba(7, 14, 28, 0.80)';
+    drawRoundedRect(ctx, x + 16, y + h - 42, cw, 28, 7);
+    ctx.fill();
+    ctx.fillStyle = th.accent;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(cap, x + 28, y + h - 27);
+  }
   ctx.restore();
 }
 
-export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 'blue3brown_science') {
+export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 'blue3brown_science', runtimeOpts = {}) {
   const defTh = defaultThemeId || 'blue3brown_science';
+  const showTitleBanner = Boolean(runtimeOpts && runtimeOpts.showTitleBanner === true);
+  const backdropImg = (runtimeOpts && runtimeOpts.backdropImage) || null;
+  const threeOverlayFn = (runtimeOpts && typeof runtimeOpts.renderThreeOverlay === 'function')
+    ? runtimeOpts.renderThreeOverlay
+    : null;
   return {
     clamp,
     lerp,
@@ -985,12 +1293,24 @@ export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 
     easeOutBack,
     easeOutElastic,
     CHANNEL_THEMES,
+    GEO_REGIONS,
+    GEO_CITIES,
+    hasBackdrop: Boolean(backdropImg),
+    backdropImage: backdropImg,
     getTheme: (themeId) => getTheme(themeId || defTh),
     wrapTextLines,
     drawStudioBackdrop,
-    drawChannelBackdrop: (ctx, W, H, t, themeId) => drawChannelBackdrop(ctx, W, H, t, themeId || defTh),
-    drawTitleBanner: (ctx, W, title, subtitle = '', progress = 1.0, themeId = null, badgeNum = '') =>
-      drawTitleBanner(ctx, W, title, subtitle, progress, themeId || defTh, badgeNum),
+    drawNanoBananaBackdrop: (ctx, W, H, t, u = 0, opts = {}) =>
+      drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, opts),
+    drawThreeParallaxLayer: (ctx, W, H, t, u = 0) => {
+      if (threeOverlayFn) threeOverlayFn(ctx, W, H, t, u);
+    },
+    drawChannelBackdrop: (ctx, W, H, t, themeId, u = 0) =>
+      drawChannelBackdrop(ctx, W, H, t, themeId || defTh, backdropImg, u, threeOverlayFn),
+    drawTitleBanner: (ctx, W, title, subtitle = '', progress = 1.0, themeId = null, badgeNum = '') => {
+      if (!showTitleBanner) return;
+      drawTitleBanner(ctx, W, title, subtitle, progress, themeId || defTh, badgeNum);
+    },
     drawDiagramBox: (ctx, x, y, w, h, title, lines = [], accentColor = null, progress = 1.0, themeId = null) =>
       drawDiagramBox(ctx, x, y, w, h, title, lines, accentColor, progress, themeId || defTh),
     drawLabeledArrow: (ctx, x1, y1, x2, y2, label = '', color = null, progress = 1.0, t = 0, themeId = null, opts = {}) =>
@@ -1003,8 +1323,8 @@ export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 
       drawBulletPanel(ctx, x, y, w, h, heading, bullets, accentColor, progress, themeId || defTh),
     drawMetricPill: (ctx, cx, cy, value, label, accentColor = null, progress = 1.0, themeId = null) =>
       drawMetricPill(ctx, cx, cy, value, label, accentColor, progress, themeId || defTh),
-    drawWorldMapStage: (ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = null) =>
-      drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, themeId || defTh),
+    drawWorldMapStage: (ctx, x, y, w, h, routes = [], pins = [], progress = 1.0, t = 0, themeId = null, opts = {}) =>
+      drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, themeId || defTh, opts),
     drawRoundedRect,
     drawGlowCircle,
     drawArrowHead,
@@ -1077,10 +1397,132 @@ function getDynamicLabels(spec) {
  * Builds one of 8 genuinely high-motion, continuously animated Canvas 2D + 3D-projected
  * visual choreographies with deterministic frame-accurate SFX cues.
  */
-export function buildMotionCanvasScene(spec) {
+function _inferGeoMapConfig(spec) {
+  const sceneBlob = `${spec.chapter_label || ''} ${spec.callout || ''} ${(spec.motion_data && spec.motion_data.headline) || ''} ${(spec.motion_data && Array.isArray(spec.motion_data.bullets) ? spec.motion_data.bullets.join(' ') : '')}`.toLowerCase();
+  const fullBlob = `${sceneBlob} ${(spec.motion_data && spec.motion_data.truth_text) || ''}`.toLowerCase();
+  const match = (keys) => keys.some((k) => sceneBlob.includes(k)) || (!sceneBlob.trim() && keys.some((k) => fullBlob.includes(k)));
+  if (match(['california', 'central valley', 'fresno', 'bakersfield', 'san francisco', 'los angeles', 'cahsr', 'viaduct'])) {
+    return {
+      region: 'california',
+      highlightStates: ['California'],
+      routes: [
+        { from: 'San Francisco', to: 'Fresno', col: '#f59e0b', label: 'CENTRAL VALLEY' },
+        { from: 'Fresno', to: 'Los Angeles', col: '#ef4444', label: 'LA CORRIDOR' },
+      ],
+      pins: [
+        { city: 'San Francisco', label: 'SAN FRANCISCO', col: '#38bdf8' },
+        { city: 'Fresno', label: 'FRESNO', col: '#f59e0b' },
+        { city: 'Los Angeles', label: 'LOS ANGELES', col: '#ef4444' },
+      ],
+      mapCaption: 'CALIFORNIA · NATURAL EARTH 110M',
+    };
+  }
+  if (match(['high-speed rail', 'rail', 'interstate', 'transcontinental', 'amtrak', 'u.s.', 'united states', 'america'])) {
+    return {
+      region: 'usa',
+      highlightCountries: ['United States of America'],
+      highlightStates: ['California', 'New York'],
+      routes: [
+        { from: 'San Francisco', to: 'Los Angeles', col: '#ef4444', label: 'CAHSR' },
+        { from: 'Boston', to: 'Washington DC', col: '#38bdf8', label: 'NE CORRIDOR' },
+        { from: 'San Francisco', to: 'Omaha', col: '#f59e0b', label: 'TRANSCONTINENTAL' },
+      ],
+      pins: [
+        { city: 'San Francisco', label: 'SAN FRANCISCO', col: '#f59e0b' },
+        { city: 'Los Angeles', label: 'LOS ANGELES', col: '#ef4444' },
+        { city: 'Chicago', label: 'CHICAGO', col: '#14b8a6' },
+        { city: 'New York', label: 'NEW YORK', col: '#38bdf8' },
+      ],
+      mapCaption: 'UNITED STATES · RAIL CORRIDORS',
+    };
+  }
+  if (match(['europe', 'france', 'spain', 'tgv', 'swiss', 'alps', 'paris', 'madrid'])) {
+    return {
+      region: 'europe',
+      highlightCountries: ['France', 'Spain', 'Switzerland', 'Germany', 'Italy'],
+      routes: [
+        { from: 'Paris', to: 'Lyon', col: '#14b8a6', label: 'TGV · $22M/MI' },
+        { from: 'Madrid', to: 'Barcelona', col: '#f59e0b', label: 'AVE · $29M/MI' },
+        { from: 'Zurich', to: 'Milan', col: '#38bdf8', label: 'GOTTHARD' },
+      ],
+      pins: [
+        { city: 'Paris', label: 'PARIS', col: '#14b8a6' },
+        { city: 'Madrid', label: 'MADRID', col: '#f59e0b' },
+        { city: 'Zurich', label: 'ZURICH', col: '#38bdf8' },
+      ],
+      mapCaption: 'EUROPE · HIGH-SPEED CORRIDORS',
+    };
+  }
+  if (match(['japan', 'shinkansen', 'tokyo', 'osaka'])) {
+    return {
+      region: 'japan',
+      highlightCountries: ['Japan'],
+      routes: [{ from: 'Tokyo', to: 'Osaka', col: '#14b8a6', label: 'SHINKANSEN' }],
+      pins: [
+        { city: 'Tokyo', label: 'TOKYO', col: '#14b8a6' },
+        { city: 'Osaka', label: 'OSAKA', col: '#38bdf8' },
+      ],
+      mapCaption: 'JAPAN · SHINKANSEN NETWORK',
+    };
+  }
+  if (match(['india', 'mumbai', 'delhi'])) {
+    return {
+      region: 'india',
+      highlightCountries: ['India'],
+      routes: [
+        { from: 'Mumbai', to: 'Ahmedabad', col: '#f59e0b', label: 'HSR CORRIDOR' },
+        { from: 'Delhi', to: 'Mumbai', col: '#14b8a6', label: 'WESTERN FREIGHT' },
+      ],
+      pins: [
+        { city: 'Delhi', label: 'DELHI', col: '#38bdf8' },
+        { city: 'Mumbai', label: 'MUMBAI', col: '#f59e0b' },
+        { city: 'Bengaluru', label: 'BENGALURU', col: '#14b8a6' },
+      ],
+      mapCaption: 'INDIA · STRATEGIC CORRIDORS',
+    };
+  }
+  if (match(['nvidia', 'taiwan', 'tsmc', 'chip'])) {
+    return {
+      region: 'world',
+      highlightCountries: ['United States of America', 'Taiwan', 'Netherlands', 'Japan'],
+      routes: [
+        { from: 'San Jose', to: 'Taipei', col: '#f59e0b', label: 'DESIGN → FAB' },
+        { from: 'Eindhoven', to: 'Taipei', col: '#38bdf8', label: 'ASML EUV' },
+      ],
+      pins: [
+        { city: 'San Jose', label: 'SILICON VALLEY', col: '#14b8a6' },
+        { city: 'Eindhoven', label: 'ASML', col: '#38bdf8' },
+        { city: 'Taipei', label: 'TSMC TAIWAN', col: '#ef4444' },
+      ],
+      mapCaption: 'GLOBAL SEMICONDUCTOR SUPPLY CHAIN',
+    };
+  }
+  return {
+    region: 'world',
+    highlightCountries: ['United States of America', 'France', 'Japan'],
+    routes: [
+      { from: 'New York', to: 'Paris', col: '#f59e0b', label: 'NORTH ATLANTIC' },
+      { from: 'Paris', to: 'Tokyo', col: '#14b8a6', label: 'EURASIA' },
+    ],
+    pins: [
+      { city: 'New York', label: 'USA', col: '#f59e0b' },
+      { city: 'Paris', label: 'EUROPE', col: '#14b8a6' },
+      { city: 'Tokyo', label: 'JAPAN', col: '#38bdf8' },
+    ],
+    mapCaption: 'GLOBAL COMPARISON · NATURAL EARTH',
+  };
+}
+
+export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
   const durationSec = Math.max(1.0, Number(spec.duration_sec || 8.0));
   const variant = String(spec.motion_variant || spec.set_variant || 'system_architecture_flow');
   const lbl = getDynamicLabels(spec);
+  const showBanner = Boolean(spec.show_callout === true);
+  const backdropImg = (runtimeOpts && runtimeOpts.backdropImage) || null;
+  const threeOverlayFn = (runtimeOpts && typeof runtimeOpts.renderThreeOverlay === 'function')
+    ? runtimeOpts.renderThreeOverlay
+    : null;
+  const topY = showBanner ? 190 : 72;
   const sfxEvents = [];
   const addU = (uPos, sfx, gain = 0.85) => {
     sfxEvents.push({ t: Number((clamp(uPos) * durationSec).toFixed(3)), sfx, gain });
@@ -1099,26 +1541,28 @@ export function buildMotionCanvasScene(spec) {
     renderVirtual = (ctx, W, H, t, u) => {
       const thId = 'bytebytego_tech';
       const th = getTheme(thId);
-      drawChannelBackdrop(ctx, W, H, t, thId);
-      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+      drawChannelBackdrop(ctx, W, H, t, thId, backdropImg, u, threeOverlayFn);
+      if (showBanner) drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId);
 
+      const r1Y = showBanner ? 195 : 108;
+      const r2Y = showBanner ? 520 : 458;
       // Row 1: 3 progressive architecture blocks + animated labeled arrows
-      drawDiagramBox(ctx, 84, 195, 450, 270, lbl.steps[0], [lbl.bullets[0] || 'Client initiates request'], th.accent, prog(u, 0.03, 0.18), thId);
-      drawLabeledArrow(ctx, 538, 330, 728, 330, 'REQUEST', th.accent, prog(u, 0.16, 0.34), t, thId);
+      drawDiagramBox(ctx, 84, r1Y, 450, 285, lbl.steps[0], [lbl.bullets[0] || 'Client initiates request'], th.accent, prog(u, 0.03, 0.18), thId);
+      drawLabeledArrow(ctx, 538, r1Y + 142, 728, r1Y + 142, 'REQUEST', th.accent, prog(u, 0.16, 0.34), t, thId);
 
-      drawDiagramBox(ctx, 734, 195, 450, 270, lbl.steps[1], [lbl.bullets[1] || 'Core layer validates & routes'], th.purple, prog(u, 0.24, 0.42), thId);
-      drawLabeledArrow(ctx, 1188, 330, 1378, 330, 'VERIFIED', th.secondary, prog(u, 0.40, 0.58), t, thId);
+      drawDiagramBox(ctx, 734, r1Y, 450, 285, lbl.steps[1], [lbl.bullets[1] || 'Core layer validates & routes'], th.purple, prog(u, 0.24, 0.42), thId);
+      drawLabeledArrow(ctx, 1188, r1Y + 142, 1378, r1Y + 142, 'VERIFIED', th.secondary, prog(u, 0.40, 0.58), t, thId);
 
-      drawDiagramBox(ctx, 1384, 195, 450, 270, lbl.steps[2], [lbl.bullets[2] || 'Atomic commit & response'], th.secondary, prog(u, 0.48, 0.66), thId);
+      drawDiagramBox(ctx, 1384, r1Y, 450, 285, lbl.steps[2], [lbl.bullets[2] || 'Atomic commit & response'], th.secondary, prog(u, 0.48, 0.66), thId);
 
       // Row 2: Live Code / Payload Card (left) + Progressive Bullet Takeaways (right)
       const activeLn = Math.floor(u * Math.max(1, lbl.codeLines.length)) % Math.max(1, lbl.codeLines.length);
-      drawCodeCard(ctx, 84, 520, 820, 320, `${lbl.steps[0]} · LIVE TRACE`, lbl.codeLines, activeLn, prog(u, 0.14, 0.34), thId);
-      drawBulletPanel(ctx, 944, 520, 890, 320, 'HOW IT WORKS STEP-BY-STEP', lbl.bullets, th.accent, prog(u, 0.22, 0.80), thId);
+      drawCodeCard(ctx, 84, r2Y, 820, 350, `${lbl.steps[0]} · LIVE TRACE`, lbl.codeLines, activeLn, prog(u, 0.14, 0.34), thId);
+      drawBulletPanel(ctx, 944, r2Y, 890, 350, 'HOW IT WORKS STEP-BY-STEP', lbl.bullets, th.accent, prog(u, 0.22, 0.80), thId);
 
       // Bottom modular equation lockup (ByteByteGo signature synthesis strip!)
       const eqText = lbl.equation || `${lbl.steps[0]}  +  ${lbl.steps[1]}  =  ${lbl.steps[2]}`;
-      drawFormulaCard(ctx, W / 2, 950, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
+      drawFormulaCard(ctx, W / 2, 940, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
     };
   } else if (variant === 'finance_waterfall_math') {
     // Plain Bagel / Money & Macro / Whiteboard Finance: crisp editorial chart + bold $ math + formula card!
@@ -1130,13 +1574,14 @@ export function buildMotionCanvasScene(spec) {
     renderVirtual = (ctx, W, H, t, u) => {
       const thId = 'plain_bagel_finance';
       const th = getTheme(thId);
-      drawChannelBackdrop(ctx, W, H, t, thId);
-      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+      drawChannelBackdrop(ctx, W, H, t, thId, backdropImg, u, threeOverlayFn);
+      if (showBanner) drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId);
 
       // Left main animated financial chart panel
-      const gx = 84, gy = 190, gw = 1040, gh = 640;
+      const gx = 84, gy = topY, gw = 1040, gh = showBanner ? 640 : 755;
       ctx.save();
-      ctx.fillStyle = th.cardBg; ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 2.5;
+      ctx.fillStyle = backdropImg ? 'rgba(9, 20, 35, 0.82)' : th.cardBg;
+      ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 2.5;
       drawRoundedRect(ctx, gx, gy, gw, gh, 22);
       ctx.fill(); ctx.stroke();
 
@@ -1148,7 +1593,6 @@ export function buildMotionCanvasScene(spec) {
         const y = cy0 - (ch * i) / 4;
         ctx.beginPath(); ctx.moveTo(cx0, y); ctx.lineTo(cx0 + cw, y); ctx.stroke();
       }
-      // Animated exponential curve + linear baseline
       ctx.strokeStyle = 'rgba(148,163,184,0.5)'; ctx.lineWidth = 3.5; ctx.setLineDash([10, 8]);
       ctx.beginPath(); ctx.moveTo(cx0, cy0); ctx.lineTo(cx0 + cw * drawP, cy0 - ch * 0.34 * drawP); ctx.stroke();
       ctx.setLineDash([]);
@@ -1170,34 +1614,58 @@ export function buildMotionCanvasScene(spec) {
       drawMetricPill(ctx, gx + 235, gy + 100, `$${curVal.toLocaleString('en-US')}`, lbl.steps[0], th.secondary, prog(u, 0.04, 0.16), thId);
 
       // Right breakdown bullets + comparison boxes
-      drawBulletPanel(ctx, 1160, 190, 676, 405, 'THE VISUAL MATH', lbl.bullets, th.accent, prog(u, 0.14, 0.74), thId);
-      drawDiagramBox(ctx, 1160, 622, 676, 208, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.42, 0.62), thId);
+      const rH1 = showBanner ? 405 : 485;
+      drawBulletPanel(ctx, 1160, gy, 676, rH1, 'THE VISUAL MATH', lbl.bullets, th.accent, prog(u, 0.14, 0.74), thId);
+      drawDiagramBox(ctx, 1160, gy + rH1 + 28, 676, gh - rH1 - 28, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.42, 0.62), thId);
 
       const eqText = lbl.equation || 'FV = PMT × ((1 + r)^n − 1) / r';
       drawFormulaCard(ctx, W / 2, 948, eqText, '', th.secondary, prog(u, 0.54, 0.76), thId);
     };
   } else if (variant === 'geopolitics_map_essay') {
-    // Wendover Productions / PolyMatter / RealLifeLore: dark cartographic map + animated trade routes + comparison bars!
+    // Wendover Productions / PolyMatter / RealLifeLore: REAL Natural Earth vector map OR Hybrid Nano Banana cinema + overlays!
     addU(0.05, 'whoosh', 0.72);
     addU(0.30, 'pop', 0.75);
     addU(0.58, 'tick', 0.65);
     addU(0.78, 'chime', 0.80);
 
+    const geoCfg = _inferGeoMapConfig(spec);
+
     renderVirtual = (ctx, W, H, t, u) => {
       const thId = 'wendover_geo';
       const th = getTheme(thId);
-      drawChannelBackdrop(ctx, W, H, t, thId);
-      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+      drawChannelBackdrop(ctx, W, H, t, thId, backdropImg, u, threeOverlayFn);
+      if (showBanner) drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId);
 
-      // Left stylized vector world map with animated corridors & chokepoints
-      drawWorldMapStage(ctx, 84, 190, 1120, 650, [], [], prog(u, 0.04, 0.78), t, thId);
-
-      // Right editorial data & strategic briefing panel
-      drawBulletPanel(ctx, 1240, 190, 596, 405, 'STRATEGIC BREAKDOWN', lbl.bullets, th.accent, prog(u, 0.16, 0.76), thId);
-      drawDiagramBox(ctx, 1240, 622, 596, 218, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.44, 0.64), thId);
+      if (backdropImg) {
+        // Hybrid Nano Banana Cinema Mode: keep 72%+ of real Nano Banana artwork shining through + sleek glass HUD & real locator map!
+        drawBulletPanel(ctx, 1265, topY, 585, 315, lbl.headline || 'KEY INSIGHT', lbl.bullets, th.accent, prog(u, 0.10, 0.74), thId);
+        drawWorldMapStage(ctx, 1265, topY + 345, 585, 370, geoCfg.routes, geoCfg.pins, prog(u, 0.18, 0.82), t, thId, {
+          region: geoCfg.region,
+          highlightCountries: geoCfg.highlightCountries,
+          highlightStates: geoCfg.highlightStates,
+          zoomFrom: 1.0,
+          zoomTo: 1.14,
+          mapCaption: geoCfg.mapCaption,
+        });
+        drawMetricPill(ctx, 310, 905, lbl.headline || lbl.steps[0], geoCfg.mapCaption || 'DOCUMENTARY FOCUS', th.accent, prog(u, 0.06, 0.24), thId);
+      } else {
+        // Full Real Natural Earth Vector Map Stage (zero crude blobs, zero artificial top slide bar!)
+        const mapH = showBanner ? 650 : 765;
+        drawWorldMapStage(ctx, 72, topY, 1140, mapH, geoCfg.routes, geoCfg.pins, prog(u, 0.04, 0.82), t, thId, {
+          region: geoCfg.region,
+          highlightCountries: geoCfg.highlightCountries,
+          highlightStates: geoCfg.highlightStates,
+          zoomFrom: 1.0,
+          zoomTo: 1.16,
+          mapCaption: geoCfg.mapCaption,
+        });
+        const rH1 = showBanner ? 405 : 495;
+        drawBulletPanel(ctx, 1244, topY, 604, rH1, 'KEY FACTS', lbl.bullets, th.accent, prog(u, 0.16, 0.76), thId);
+        drawDiagramBox(ctx, 1244, topY + rH1 + 28, 604, mapH - rH1 - 28, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.44, 0.64), thId);
+      }
 
       const eqText = lbl.equation || `${lbl.steps[0]}  →  ${lbl.steps[1]}  →  ${lbl.steps[2]}`;
-      drawFormulaCard(ctx, W / 2, 952, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
+      if (!backdropImg) drawFormulaCard(ctx, W / 2, 952, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
     };
   } else if (variant === 'circuit_poynting_field') {
     addU(0.06, 'whoosh', 0.65);
@@ -1862,11 +2330,11 @@ export function buildMotionCanvasScene(spec) {
     renderVirtual = (ctx, W, H, t, u) => {
       const thId = lbl.themeId || 'bytebytego_tech';
       const th = getTheme(thId);
-      drawChannelBackdrop(ctx, W, H, t, thId);
-      drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId, lbl.sceneNum);
+      drawChannelBackdrop(ctx, W, H, t, thId, backdropImg, u, threeOverlayFn);
+      if (showBanner) drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId);
 
       const colors = [th.accent, th.purple, th.secondary];
-      const boxW = 480, boxH = 290, boxY = 215;
+      const boxW = 480, boxH = 290, boxY = showBanner ? 215 : 120;
       const boxXs = [84, 720, 1356];
 
       drawDiagramBox(ctx, boxXs[0], boxY, boxW, boxH, lbl.steps[0], [lbl.bullets[0] || 'Stage 01 trigger'], colors[0], prog(u, 0.02, 0.18), thId);
@@ -1877,7 +2345,7 @@ export function buildMotionCanvasScene(spec) {
 
       drawDiagramBox(ctx, boxXs[2], boxY, boxW, boxH, lbl.steps[2], [lbl.bullets[2] || 'Stage 03 verified result'], colors[2], prog(u, 0.48, 0.68), thId);
 
-      drawBulletPanel(ctx, 84, 555, 1752, 270, 'KEY MECHANISM', lbl.bullets, th.accent, prog(u, 0.18, 0.78), thId);
+      drawBulletPanel(ctx, 84, boxY + 340, 1752, 290, 'KEY MECHANISM', lbl.bullets, th.accent, prog(u, 0.18, 0.78), thId);
       const eqText = lbl.equation || `${lbl.steps[0]}  +  ${lbl.steps[1]}  =  ${lbl.steps[2]}`;
       drawFormulaCard(ctx, W / 2, 940, eqText, '', th.accent, prog(u, 0.56, 0.78), thId);
     };

@@ -347,16 +347,24 @@ def _extract_diegetic_props(scene: SceneClipSpec, blob: str) -> Dict[str, Any]:
     }
 
 
+def _trim_words(text: str, max_len: int) -> str:
+    s = re.sub(r"\s+", " ", (text or "").strip())
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return cut if len(cut) >= max(4, max_len // 3) else s[:max_len].rstrip()
+
+
 def _extract_tutorial_step_labels(scene: SceneClipSpec, callout: str) -> List[str]:
-    """Extracts 3 crisp uppercase workflow step badges for 3D tutorial pipeline scenes."""
-    ch = re.sub(r"^chapter\s*\d+\s*[:\-]?\s*", "", (scene.chapter_label or "").strip(), flags=re.IGNORECASE)
-    ch = re.sub(r"[^A-Za-z0-9\s\-\.\+\/]", "", ch).strip().upper()[:16]
-    co = re.sub(r"[^A-Za-z0-9\s\-\.\+\/]", "", (callout or "").strip()).strip().upper()[:16]
+    """Extracts 3 crisp uppercase workflow step badges cleanly at word boundaries."""
+    ch = re.sub(r"^(?:chapter|scene)\s*\d+\s*[:.\-—|]?\s*", "", (scene.chapter_label or "").strip(), flags=re.IGNORECASE)
+    ch = _trim_words(re.sub(r"[^A-Za-z0-9\s\-\.\+\/$%×]", "", ch).strip().upper(), 22)
+    co = _trim_words(re.sub(r"[^A-Za-z0-9\s\-\.\+\/$%×]", "", (callout or "").strip()).strip().upper(), 22)
     idx = int(scene.scene_index or 1)
-    step1 = ch or f"STEP {idx:02d} INPUT"
-    step2 = co if (co and co != step1) else "CORE PROCESS"
-    step3 = "3D OUTPUT"
-    return [step1[:16], step2[:16], step3[:16]]
+    step1 = ch or f"STAGE {idx:02d}"
+    step2 = co if (co and co != step1) else "CORE MECHANISM"
+    step3 = "KEY TAKEAWAY"
+    return [step1, step2, step3]
 
 
 def _infer_motion_variant_and_data(
@@ -421,10 +429,10 @@ def _infer_motion_variant_and_data(
                 mv = _MOTION_CYCLE[(idx + 1) % len(_MOTION_CYCLE)]
 
     # 2. Extract crisp dynamic text labels for the visual canvas
-    clean_ch = re.sub(r"^chapter\s*\d+\s*[:\-]?\s*", "", (scene.chapter_label or "").strip(), flags=re.IGNORECASE).strip()
+    clean_ch = re.sub(r"^(?:chapter|scene)\s*\d+\s*[:.\-—|]?\s*", "", (scene.chapter_label or "").strip(), flags=re.IGNORECASE).strip()
     raw_callout = (scene.on_screen_callout or "").strip()
-    headline = (raw_callout or clean_ch or agent1.topic or f"CONCEPT {idx:02d}").strip().upper()[:36]
-    subline = (clean_ch or agent1.topic or "VISUAL BREAKDOWN").strip().upper()[:44]
+    headline = _trim_words((raw_callout or clean_ch or agent1.topic or f"CONCEPT {idx:02d}").strip().upper(), 34)
+    subline = _trim_words((clean_ch or agent1.topic or "VISUAL BREAKDOWN").strip().upper(), 42)
 
     eq_match = re.search(r"([A-Za-z0-9/()^+\-×·\s]{2,18}=\s*[A-Za-z0-9/()^+\-×·\s]{2,22})", f"{raw_callout} {scene.voiceover_text}")
     equation = eq_match.group(1).strip()[:36] if eq_match else ""
@@ -440,9 +448,9 @@ def _infer_motion_variant_and_data(
     raw_vo = re.sub(r"<[^>]+>", " ", (scene.voiceover_text or "").strip())
     raw_vo = re.sub(r"\s+", " ", raw_vo).strip()
     vo_clauses = [c.strip(" ,;:-") for c in re.split(r"[.!?]+|,\s+(?=and |but |so |while |where )", raw_vo) if len(c.strip()) >= 12]
-    bullets = [c[:62] for c in vo_clauses[:3]] or [
-        (clean_ch or "Step 1: Input enters pipeline")[:60],
-        (raw_callout or "Step 2: Core engine processes")[:60],
+    bullets = [_trim_words(c, 68) for c in vo_clauses[:3]] or [
+        _trim_words(clean_ch or "Step 1: Input enters pipeline", 62),
+        _trim_words(raw_callout or "Step 2: Core engine processes", 62),
         "Step 3: Verified high-speed output",
     ]
 
@@ -577,6 +585,22 @@ def _heuristic_scene_blueprint(
     }
 
 
+def _is_pure_map_focus_scene(scene: SceneClipSpec, ch_theme: str) -> bool:
+    """
+    Returns True when a Wendover/Meridian Brief scene should feature our real Natural Earth
+    vector map full-screen rather than an AI photographic backdrop.
+    """
+    if ch_theme != "wendover_geo":
+        return False
+    blob = f"{scene.chapter_label} {scene.on_screen_callout} {scene.voiceover_text[:220]} {scene.visual_prompt_veo_omni[:220]}".lower()
+    map_hits = sum(
+        1
+        for k in ("map", "corridor", "route", "border", "coast", "geography", "region", "country", "countries", "continent", "network", "chokepoint", "strait", "canal", "california", "europe", "japan", "transcontinental")
+        if k in blob
+    )
+    return map_hits >= 2
+
+
 def generate_threejs_scenic_backdrop(
     scene: SceneClipSpec,
     agent1: Agent1Output,
@@ -588,43 +612,51 @@ def generate_threejs_scenic_backdrop(
     nano_banana_tier: str = "highest",
 ) -> Optional[Path]:
     """
-    Generates a photorealistic, empty-stage Nano Banana scenic environment plate
-    matching the scene's script & time-of-day lighting to wrap behind the 3D Roblox stage.
+    Generates a bespoke, strictly textless Nano Banana artwork plate (`0 Flow credits` via local Flow MCP,
+    or Vertex Nano Banana 3) designed specifically for Three.js WebGL & Motion Graphics animation overlays!
     """
     out_png = Path(out_png)
     if out_png.exists() and out_png.stat().st_size > 12000:
         return out_png
 
     cfg = config or OmniStudioConfig()
+    ch_theme = str(blueprint.get("channel_visual_theme") or infer_channel_visual_theme(agent1))
+    scene_vis = (scene.visual_prompt_veo_omni or scene.voiceover_text or agent1.topic)[:280]
     mood = blueprint.get("lighting_mood", "daylight_clear")
     mood_desc = {
-        "daylight_clear": "bright vivid sunlit clear daylight with blue sky and crisp architectural shadows",
-        "tropical_overcast": "bright misty tropical daytime overcast daylight with lush humid green haze",
-        "golden_sunset": "dramatic warm golden-hour sunset sky with rich amber and orange horizon glow",
-        "indoor_bright": "brightly lit realistic architectural interior with warm overhead lamps and windows",
-        "tense_night": "cinematic moonlit night with dramatic city/torch highlights",
-    }.get(mood, "bright vivid daylight")
+        "daylight_clear": "dramatic cinematic daylight with crisp atmospheric depth",
+        "tropical_overcast": "moody overcast documentary atmosphere with subtle haze",
+        "golden_sunset": "rich golden-hour twilight cinema lighting with warm horizon glow",
+        "indoor_bright": "clean architectural editorial lighting with soft depth of field",
+        "tense_night": "cinematic night lighting with glowing architectural highlights",
+    }.get(mood, "cinematic editorial documentary lighting")
 
-    set_var = blueprint.get("set_variant", "saigon_daylight_street").replace("_", " ")
-    is_tutorial_plate = bool(
-        blueprint.get("no_roblox_characters")
-        or blueprint.get("style_id") in TUTORIAL_NON_ROBLOX_STYLES
-        or is_tutorial_video(agent1.niche, agent1.topic)
-    )
-    if is_tutorial_plate:
+    if ch_theme == "wendover_geo":
         prompt = (
-            f"Clean futuristic 3D instructional studio background plate for a visual tutorial about '{agent1.topic}'. "
-            f"Theme: {set_var}. Subtle glowing geometric blueprint depth, soft teal and sapphire studio ambient light, "
-            f"minimalist modern laboratory/tech environment with deep depth of field. "
-            f"IMPORTANT: STRICTLY EMPTY background plate — ZERO people, ZERO teachers, ZERO Roblox characters, "
-            f"ZERO cartoon avatars, ZERO faces, ZERO text, ZERO watermarks."
+            f"Cinematic 16:9 documentary editorial visual plate (Wendover Productions / Vox / Netflix documentary aesthetic) "
+            f"for '{agent1.topic}'. Scene subject: {scene_vis}. Lighting: {mood_desc}. "
+            f"Compose with rich atmospheric negative space along one side for animated data overlays. "
+            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO fake map text, ZERO watermarks, ZERO UI boxes."
+        )
+    elif ch_theme == "blue3brown_science":
+        prompt = (
+            f"Ultra-detailed 16:9 dark-studio 3D engineering / physics cutaway visual plate (Branch Education / Veritasium aesthetic) "
+            f"for '{agent1.topic}'. Subject: {scene_vis}. Deep midnight-navy studio lighting with subtle cyan and warm gold rim highlights, "
+            f"clean dark surrounding space for animated vectors and equations. "
+            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO people, ZERO cartoon avatars, ZERO watermarks."
+        )
+    elif ch_theme == "plain_bagel_finance":
+        prompt = (
+            f"Moody luxury 16:9 financial documentary editorial photograph (The Plain Bagel / Money & Macro aesthetic) "
+            f"for '{agent1.topic}'. Scene subject: {scene_vis}. Deep midnight-slate shadows with subtle emerald and warm gold architectural rim light, "
+            f"shallow depth of field leaving dark negative space for animated charts. "
+            f"STRICTLY ZERO text, ZERO ticker numbers, ZERO logos, ZERO watermarks."
         )
     else:
         prompt = (
-            f"Wide-angle cinematic scenic environment background plate for a documentary about '{agent1.topic}'. "
-            f"Setting: {set_var}. Scene context: {scene.visual_prompt_veo_omni[:220]}. "
-            f"Lighting: {mood_desc}. Ultra-detailed realistic architecture, sky, distant horizon, and atmospheric depth. "
-            f"IMPORTANT: EMPTY stage background plate — ZERO close-up people, ZERO foreground faces, ZERO text, ZERO watermarks."
+            f"Clean minimalist 16:9 architectural studio visual plate for '{agent1.topic}'. Subject: {scene_vis}. "
+            f"Crisp depth of field, subtle lighting, generous uncluttered space for animated diagrams. "
+            f"STRICTLY ZERO people, ZERO faces, ZERO text, ZERO letters, ZERO watermarks."
         )
     try:
         from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, probe_flow_mcp
@@ -786,41 +818,43 @@ def plan_threejs_scene_blueprint(
                         "- Draw animated physics apparatus, electromagnetic waves, glowing vectors, zoom cutaways, mathematical equations (`helpers.drawFormulaCard`, e.g., `S = (1/μ₀)(E × B)`), and progressive callout cards (`helpers.drawDiagramBox` / `helpers.drawBulletPanel`)."
                     ),
                     "wendover_geo": (
-                        "CHANNEL VISUAL IDENTITY: **Wendover Productions / PolyMatter / RealLifeLore**.\n"
-                        "- ALWAYS start with `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo')` (matte dark cartographic slate `#0e1624` with warm amber `#f59e0b`, teal `#14b8a6`, crimson `#ef4444`).\n"
-                        "- Use `helpers.drawWorldMapStage(...)` for maps/trade corridors/chokepoints, animated comparison bars & timelines, `helpers.drawMetricPill(...)` for GDP/cost multipliers (`10× COST`), and `helpers.drawBulletPanel(...)` for concise documentary insights."
+                        "CHANNEL VISUAL IDENTITY: **Wendover Productions / PolyMatter / RealLifeLore / Vox**.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
+                        "- For ANY geography, country, rail, trade, or regional topic, use our **REAL Natural Earth 110m Vector Map** `helpers.drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, 'wendover_geo', { region: 'usa'|'california'|'europe'|'japan'|'china'|'india'|'world', highlightCountries: [...], highlightStates: [...], zoomFrom: 1.0, zoomTo: 1.18, mapCaption: '...' })` with REAL city names (`from: 'San Francisco', to: 'Los Angeles'`) or `[lat, lon]` pairs — NEVER draw crude hand-coded continent triangles!\n"
+                        "- When `helpers.hasBackdrop` is true, keep 60%+ of the real Nano Banana image clearly visible and float crisp animated comparison bars, glowing arrows, `helpers.drawMetricPill(...)` stats (`10× COST`), or a side `helpers.drawBulletPanel(...)` cleanly on top!"
                     ),
                 }
                 js_prompt = (
-                    f"Write a crash-proof JavaScript function body for `function(spec, helpers)` that returns a smooth, high-density "
-                    f"HTML5 Canvas 2D renderer `function(ctx, W, H, t, u) {{ ... }}` (where `t` is seconds and `u` is 0..1 progress).\n\n"
+                    f"Write a crash-proof JavaScript function body for `function(spec, helpers)` that returns a smooth, cinematic "
+                    f"HTML5 Canvas 2D + Three.js Hybrid renderer `function(ctx, W, H, t, u) {{ ... }}` (where `t` is seconds and `u` is 0..1 progress).\n\n"
                     f"{theme_guides.get(ch_theme, theme_guides['bytebytego_tech'])}\n\n"
-                    f"CRITICAL LAYOUT, READABILITY & RELIABILITY RULES (ZERO BLANK FRAMES!):\n"
+                    f"CRITICAL CINEMA LAYOUT & QUALITY RULES (ZERO ARTIFICIAL SLIDE HEADERS!):\n"
                     f"1. ALWAYS scale cleanly from virtual 1920×1080 inside your returned function:\n"
                     f"   `ctx.save(); ctx.scale(W / 1920, H / 1080); ... your 1920x1080 drawing ...; ctx.restore();`\n"
-                    f"2. NEVER START BLANK: Call `helpers.drawTitleBanner(ctx, 1920, title, sub, helpers.prog(u, 0, 0.05), '{ch_theme}', '{int(scene.scene_index):02d}')` AND begin drawing the primary visual element by `u = 0.04` so frame 1 is ALREADY vivid and legible!\n"
-                    f"3. FILL 80%+ OF THE 1920×1080 CANVAS cleanly (use multi-column or 2-row balanced layouts between `y=170` and `y=990`; leave `y=1000..1080` uncluttered for subtitles). For horizontal flow rows, use at most 3 wide boxes (`w=440`, `x=80, 740, 1400`) so arrows have ~220px breathing room and labels never touch box headers; place `drawFormulaCard` ALONE centered on its own bottom row (never place side MetricPills on the same `y` as `drawFormulaCard`), and NEVER draw arrows behind or across text panels!\n"
-                    f"4. ADDITIVE CLAUSE-SYNCED MOTION: Build the diagram step-by-step across `u = 0.04 -> 0.85` using `helpers.prog(u, a, b)` so each new box, arrow, metric, code line, or formula pops in sync with the narration! Keep packets/curves/pulses moving smoothly with `t`.\n"
-                    f"5. ZERO ROBLOX CHARACTERS, ZERO HUMANS, ZERO FACES. Pure high-craft motion graphics, diagrams, text, numbers, code & formulas!\n"
-                    f"6. Schedule 4-6 crisp SFX cues at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` "
+                    f"2. **NO ARTIFICIAL SCENE NAMES OR SLIDE NUMBERS:** NEVER draw `SCENE 01`, `01`, `05`, chapter numbers, or PowerPoint top title banners across the top of the frame! Start visuals right from `y=60` to `y=985` (leaving `y=1000..1080` clear for subtitles) so every shot looks like a real documentary or animated explainer — NOT a slide deck!\n"
+                    f"3. NEVER START BLANK: Draw the backdrop (Nano Banana image + Three.js 3D parallax if `helpers.hasBackdrop`, else clean themed backdrop) AND primary map/diagram element by `u = 0.04` so frame 1 is immediately rich and clear.\n"
+                    f"4. BALANCED CLEAN COMPOSITION: For horizontal flow rows use at most 3 wide boxes (`w=440`, `x=80, 740, 1400`); place `drawFormulaCard` ALONE centered on its own bottom row; NEVER draw arrows behind or across text panels; NEVER overlap badges on top of numbers!\n"
+                    f"5. ADDITIVE CLAUSE-SYNCED MOTION: Build maps, routes, charts, counters, arrows, and callouts progressively across `u = 0.04 -> 0.85` using `helpers.prog(u, a, b)`. Keep routes/pulses/camera zoom moving smoothly with `t` and `u`.\n"
+                    f"6. ZERO ROBLOX CHARACTERS, ZERO HUMANS, ZERO FACES.\n"
+                    f"7. Schedule 4-6 crisp SFX cues at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` "
                     f"(allowed sfxName: 'whoosh', 'pop', 'switch_snap', 'spark_burst', 'stamp_slam', 'tick', 'chime', 'power_bloom', 'hum_swell').\n\n"
-                    f"BUILT-IN CRASH-PROOF HELPERS (PREFER THESE — THEY HANDLE TEXT WRAPPING, SHADOWS & SPRING MOTION!):\n"
-                    f"- `helpers.clamp(v, a, b)`, `helpers.lerp(a, b, t)`, `helpers.prog(u, a, b)`\n"
-                    f"- `helpers.easeOutCubic(x)`, `helpers.easeInOutCubic(x)`, `helpers.easeOutBack(x)`, `helpers.easeOutElastic(x)`\n"
-                    f"- `helpers.getTheme('{ch_theme}')`, `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, '{ch_theme}')`\n"
-                    f"- `helpers.drawTitleBanner(ctx, 1920, title, subtitle, progress, '{ch_theme}', '{int(scene.scene_index):02d}')`\n"
+                    f"BUILT-IN CRASH-PROOF HELPERS:\n"
+                    f"- `helpers.clamp(v, a, b)`, `helpers.lerp(a, b, t)`, `helpers.prog(u, a, b)`, `helpers.easeOutCubic(x)`, `helpers.easeInOutCubic(x)`, `helpers.easeOutBack(x)`\n"
+                    f"- `helpers.hasBackdrop` (boolean), `helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, {{ scrim: 0.44, zoomFrom: 1.02, zoomTo: 1.11 }})`, `helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u)`\n"
+                    f"- `helpers.getTheme('{ch_theme}')`, `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, '{ch_theme}', u)`\n"
+                    f"- REAL NATURAL EARTH VECTOR MAP: `helpers.drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, '{ch_theme}', {{ region: 'usa'|'california'|'europe'|'japan'|'china'|'india'|'world', highlightCountries: ['United States of America'], highlightStates: ['California'], zoomFrom: 1.0, zoomTo: 1.16, mapCaption: 'REGION' }})`\n"
+                    f"  -> `routes`: `[{{ from: 'San Francisco', to: 'Los Angeles', col: '#ef4444', label: '$128B' }}]` (supports 60+ real city names or `[lat, lon]`!)\n"
+                    f"  -> `pins`: `[{{ city: 'Fresno', label: 'CENTRAL VALLEY', col: '#f59e0b' }}]`\n"
                     f"- `helpers.drawDiagramBox(ctx, x, y, w, h, title, ['line1', 'line2'], accentColor, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawLabeledArrow(ctx, x1, y1, x2, y2, 'LABEL', color, progress, t, '{ch_theme}', {{ curveOffset: 0, crossedOut: false }})`\n"
                     f"- `helpers.drawFormulaCard(ctx, cx, cy, 'A + B = C', 'short caption', color, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawCodeCard(ctx, x, y, w, h, 'TITLE', ['line 1', 'line 2'], activeIdx, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawBulletPanel(ctx, x, y, w, h, 'HEADING', ['pt 1', 'pt 2', 'pt 3'], color, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawMetricPill(ctx, cx, cy, '$1,000,000', 'LABEL', color, progress, '{ch_theme}')`\n"
-                    f"- `helpers.drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, '{ch_theme}')`\n"
-                    f"- `helpers.drawRoundedRect(ctx, x, y, w, h, r)`, `helpers.drawGlowCircle(ctx, x, y, r, color, alpha, glowR)`, `helpers.drawFlowCurve(...)`, `helpers.drawParticleBurst(...)`, `helpers.drawBattery(...)`, `helpers.drawLightBulb(...)`, `helpers.drawStampBadge(...)`\n\n"
+                    f"- `helpers.drawRoundedRect(...)`, `helpers.drawGlowCircle(...)`, `helpers.drawFlowCurve(...)`, `helpers.drawParticleBurst(...)`, `helpers.drawStampBadge(...)`\n\n"
                     f"SCENE CONTENT TO VISUALIZE:\n"
                     f"- Topic: {agent1.topic} ({agent1.niche})\n"
-                    f"- Scene #{scene.scene_index} Chapter: {scene.chapter_label}\n"
-                    f"- On-Screen Callout: {scene.on_screen_callout}\n"
+                    f"- Visual Concept: {scene.on_screen_callout}\n"
                     f"- Exact Spoken Narration: {scene.voiceover_text[:420]}\n"
                     f"- Visual Direction: {scene.visual_prompt_veo_omni[:320]}\n\n"
                     f"Return ONLY valid raw JavaScript statements ending with `return function(ctx, W, H, t, u) {{ ... }};` (NO markdown fences, NO outer function wrapper)."
@@ -1134,7 +1168,12 @@ def run_threejs_batch_pipeline(
             spec["show_presenter"] = False
             spec["no_roblox_characters"] = True
             spec["characters"] = []
-        if use_nanobanana_backdrops and style_id not in MOTION_CANVAS_STYLES:
+        ch_th_plan = str(spec.get("channel_visual_theme") or infer_channel_visual_theme(agent1))
+        should_gen_nb = bool(
+            use_nanobanana_backdrops
+            and not _is_pure_map_focus_scene(sc, ch_th_plan)
+        )
+        if should_gen_nb:
             bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
             gen_bd = generate_threejs_scenic_backdrop(
                 sc,

@@ -598,7 +598,8 @@ server.close();
 
         def _fake_thumb(out_path, **kwargs):
             Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-            Image.new("RGB", (1280, 720), (12, 24, 48)).save(out_path, format="PNG")
+            sz = (1080, 1920) if kwargs.get("aspect_ratio") == "9:16" else (1280, 720)
+            Image.new("RGB", sz, (12, 24, 48)).save(out_path, format="PNG")
             return Path(out_path), "mock_thumb"
 
         def _fake_bgm(out_wav, **kwargs):
@@ -638,6 +639,50 @@ server.close();
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         probe = subprocess.run([ffmpeg_exe, "-i", out.video_9x16_shorts_path], capture_output=True, text=True)
         self.assertIn("1080x1920", probe.stderr, f"Expected native 1080x1920 vertical Short, ffmpeg info:\n{probe.stderr[-500:]}")
+
+    def test_real_natural_earth_map_and_hybrid_nanobanana_threejs_no_scene_titles(self) -> None:
+        from PIL import Image
+        from backend.threejs_video_engine import _is_pure_map_focus_scene, render_threejs_scene_clip
+
+        a1_geo, a2_geo = self._sample_project(
+            niche="History & Geopolitics",
+            topic="Why US High-Speed Rail Costs 10x More Than Europe & Japan",
+        )
+        sc_map = a2_geo.scenes[0].model_copy(
+            update={
+                "chapter_label": "SCENE 05: CALIFORNIA RAIL CORRIDOR",
+                "voiceover_text": "Across California's Central Valley corridor from San Francisco to Los Angeles, the map shows massive route delays.",
+                "on_screen_callout": "CALIFORNIA CORRIDOR MAP",
+            }
+        )
+        self.assertTrue(_is_pure_map_focus_scene(sc_map, "wendover_geo"))
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1) Real Natural Earth map render with show_callout=False
+            bp_map = plan_threejs_scene_blueprint(
+                sc_map, a1_geo, style_id="motion_canvas_2d",
+                use_ai_director=False, generate_custom_js=False, show_callout=False,
+            )
+            bp_map["motion_variant"] = "geopolitics_map_essay"
+            mp4_m, prev_m = render_threejs_scene_clip(
+                bp_map, td_p / "map.mp4", preview_png=td_p / "map.png",
+                width=640, height=360, fps=12, duration_sec=2.0,
+            )
+            self.assertTrue(mp4_m.exists() and mp4_m.stat().st_size > 4096)
+            self.assertTrue(prev_m.exists() and prev_m.stat().st_size > 4096)
+
+            # 2) Hybrid Nano Banana backdrop + Three.js WebGL overlay in motion_canvas_2d!
+            bd_img = td_p / "nb_backdrop.png"
+            Image.new("RGB", (640, 360), (42, 68, 95)).save(bd_img, format="PNG")
+            bp_hyb = dict(bp_map)
+            bp_hyb["backdrop_image_path"] = str(bd_img)
+            mp4_h, prev_h = render_threejs_scene_clip(
+                bp_hyb, td_p / "hybrid.mp4", preview_png=td_p / "hybrid.png",
+                width=640, height=360, fps=12, duration_sec=2.0,
+            )
+            self.assertTrue(mp4_h.exists() and mp4_h.stat().st_size > 4096)
+            self.assertTrue(prev_h.exists() and prev_h.stat().st_size > 4096)
 
     def test_motion_canvas_2d_renders_landscape_portrait_motion_gate_and_custom_fallback(self) -> None:
         # 1. Verify Finance & Tech recommend motion_canvas_2d and consecutive scenes vary motion_variant
