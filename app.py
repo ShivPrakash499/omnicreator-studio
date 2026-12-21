@@ -3615,7 +3615,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
 
     meta_b1, meta_b2 = st.columns(2)
     with meta_b1:
-        if st.button("✨ Auto-Detect Niche (Gemini 4 Carbon)", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
+        if st.button("✨ Auto-Detect Niche (Gemini 4 Hydrogen)", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
             pack_n = generate_channel_branding_copy(
                 sel_title,
                 current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
