@@ -274,6 +274,32 @@ OmniCreator Studio v2 has **one shared SQLite database** (`storage/omni_studio.d
 
 ---
 
+### G. Step 4 — Direct Facebook & Instagram Publisher (`16:9` Long · `9:16` Reels)
+
+Inside Step 4, the **`📘📸 Publish to Facebook & Instagram`** panel lets you cross-post directly from your iMac to **Facebook Pages** and **Instagram Business** accounts mapped 1-to-1 to your 5 YouTube channels using Meta's official **Graph API v22.0 Resumable Upload (`rupload.facebook.com`)**—no public media hosting server required.
+
+#### 1. One-Time Connection (`🔗 Connect & Map Meta`)
+- **Tab 1 — `✨ Auto-Discover All Pages & IG Accounts` (Recommended):**
+  1. Ensure each Instagram account is switched to a **Professional (Business/Creator)** account and linked to its matching Facebook Page inside **Meta Business Suite (`business.facebook.com`)**. *(For your existing monetized `@jwalababu` account: open Meta Business Suite → Settings → Accounts → Instagram Accounts → Add `@jwalababu`, and link it to your chosen Page so monetization stays unified under your Business Portfolio.)*
+  2. Open **Meta Graph API Explorer** (`developers.facebook.com/tools/explorer/`), select your Meta App, add permissions `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish`, and generate a **User Access Token**.
+  3. Paste the token (plus optional **Meta App ID** & **App Secret** to auto-upgrade to **never-expiring Page Access Tokens**) and click **`🔍 Auto-Discover All FB Pages & Instagram Accounts`**. All 5 Pages + linked IG accounts are saved and auto-mapped to matching YouTube channels!
+- **Tab 2 — `🔑 Manual Page / System User Token`:** Paste a permanent **Meta Business Suite System User Token** (or single Page Token + Page ID + IG Business Account ID) and pick its YouTube Channel mapping.
+- **Tab 3 — `🗺️ Channel Mappings`:** Reassign any Facebook Page + Instagram pair to any YouTube channel, click **`🩺 Test`** to live-verify token health on both FB and IG, or click **`🗑️`** to remove.
+
+#### 2. Publishing Controls
+- **`🎯 Target Facebook Page & Instagram Account`**: Automatically pre-selects the Meta destination mapped to the active YouTube channel.
+- **Tab A — `🎬 Publish Reels (Facebook + Instagram 9:16)`:**
+  - **`📱 Choose 9:16 Vertical Short / Reel`**: Pick your Hook Short, any Extra Short, or a custom uploaded clip.
+  - **`📝 Reels Caption & Hashtags`**: Auto-populated with hook copy, `#hashtags`, and your YouTube Full Video link.
+  - Toggle **`📘 Publish Facebook Reel`** (`Publish Now` / `Schedule` / `Draft`) and/or **`📸 Publish Instagram Reel`** (`Show IG Reel on Profile Grid`), then click **`🚀 Publish 9:16 Reel`**.
+- **Tab B — `📺 Publish Long Video (Facebook Page 16:9)`:**
+  - Edit **`Facebook Long Video Title`** and **`Facebook Video Description & Chapters`**.
+  - Choose **`📘 Facebook Visibility`** (`Publish Now` / `Schedule` / `Draft`), check **`🖼️ Attach 16:9 Cover Thumbnail`**, and click **`🚀 Publish 16:9 Long Video`** (streams reliably in chunks to `graph-video.facebook.com`).
+- **`📋 Facebook & Instagram Publish History`**: Tracks every upload status, format, and direct post permalink in SQLite.
+- **CLI Support:** Automate Meta discovery & publishing via `.venv/bin/python backend/omni_cli.py meta-list`, `meta-discover`, and `meta-publish`.
+
+---
+
 ## 5. Power Commands Inside Antigravity Chat (Fastest Way to Produce!)
 
 Just type natural requests in Antigravity—our installed **`omni-studio-producer`** and **`omni-trend-researcher`** plugins automatically run the full parallel Frontier Ultra workflow and sync directly into `http://localhost:8501`:
@@ -300,3 +326,5 @@ Just type natural requests in Antigravity—our installed **`omni-studio-produce
 | Multi-Language Audio disabled in YouTube Studio | Channel needs **Advanced Features** enabled | YouTube Studio → Settings → Channel → Feature eligibility → enable **3. Advanced features** |
 | Newly created Antigravity video not yet visible in sidebar | Browser tab hasn't refreshed | Click **`🔄`** next to `➕ New Video Project` in the left sidebar |
 | Vertex image call slows down mid-batch | Temporary Vertex RPM burst | Engine now automatically runs **3 backoff waves + 3-worker cap + PG-13 soft-rewrite** (and uses **0-credit Flow 2K** first whenever Flow has an open project!) |
+| Facebook/Instagram Reels upload says missing IG Business ID | Instagram account is Personal or not linked to the Facebook Page | Switch IG to **Professional (Business/Creator)**, link it to your Facebook Page in **Meta Business Suite**, then re-run **`🔍 Auto-Discover`** in Step 4 |
+| Facebook Page creation asks to wait / security checkpoint | Meta new-browser cooldown or rapid Page creation | Wait for the Meta cooldown (~1 hour), create the Page on your regular signed-in Chrome or Facebook mobile app (space 5 new brand Pages 1–2 per day), then connect via Step 4 |

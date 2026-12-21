@@ -237,6 +237,42 @@ class OmniDatabase:
 
                 CREATE INDEX IF NOT EXISTS idx_cal_channel_month
                     ON channel_calendar_slots(channel_id, month_key, scheduled_date);
+
+                CREATE TABLE IF NOT EXISTS meta_destinations (
+                    id TEXT PRIMARY KEY,
+                    youtube_channel_id TEXT DEFAULT '',
+                    label TEXT NOT NULL,
+                    fb_page_id TEXT DEFAULT '',
+                    fb_page_name TEXT DEFAULT '',
+                    fb_page_access_token TEXT DEFAULT '',
+                    ig_user_id TEXT DEFAULT '',
+                    ig_username TEXT DEFAULT '',
+                    ig_access_token TEXT DEFAULT '',
+                    category TEXT DEFAULT '',
+                    followers_count INTEGER DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_meta_dest_yt
+                    ON meta_destinations(youtube_channel_id);
+
+                CREATE TABLE IF NOT EXISTS meta_publish_records (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    destination_id TEXT DEFAULT '',
+                    platform TEXT NOT NULL,
+                    format_type TEXT NOT NULL,
+                    media_id TEXT DEFAULT '',
+                    permalink TEXT DEFAULT '',
+                    caption TEXT DEFAULT '',
+                    status TEXT DEFAULT 'published',
+                    scheduled_publish_at TEXT DEFAULT '',
+                    error_text TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_meta_pub_project
+                    ON meta_publish_records(project_id, created_at DESC);
                 """
             )
             # Safe, race-proof, retryable idempotent migration for existing SQLite databases
@@ -828,6 +864,160 @@ class OmniDatabase:
     def delete_oauth_token(self, provider: str = "youtube") -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM oauth_tokens WHERE provider = ?", (provider,))
+
+    # ------------------------------------------------------------------
+    # Meta (Facebook Pages + Instagram Business) Destinations & History
+    # ------------------------------------------------------------------
+    def upsert_meta_destination(
+        self,
+        *,
+        dest_id: str,
+        label: str,
+        youtube_channel_id: str = "",
+        fb_page_id: str = "",
+        fb_page_name: str = "",
+        fb_page_access_token: str = "",
+        ig_user_id: str = "",
+        ig_username: str = "",
+        ig_access_token: str = "",
+        category: str = "",
+        followers_count: int = 0,
+    ) -> str:
+        did = (dest_id or "").strip() or f"meta_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO meta_destinations (
+                    id, youtube_channel_id, label,
+                    fb_page_id, fb_page_name, fb_page_access_token,
+                    ig_user_id, ig_username, ig_access_token,
+                    category, followers_count, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    youtube_channel_id = CASE WHEN excluded.youtube_channel_id != '' THEN excluded.youtube_channel_id ELSE meta_destinations.youtube_channel_id END,
+                    label = excluded.label,
+                    fb_page_id = excluded.fb_page_id,
+                    fb_page_name = excluded.fb_page_name,
+                    fb_page_access_token = CASE WHEN excluded.fb_page_access_token != '' THEN excluded.fb_page_access_token ELSE meta_destinations.fb_page_access_token END,
+                    ig_user_id = CASE WHEN excluded.ig_user_id != '' THEN excluded.ig_user_id ELSE meta_destinations.ig_user_id END,
+                    ig_username = CASE WHEN excluded.ig_username != '' THEN excluded.ig_username ELSE meta_destinations.ig_username END,
+                    ig_access_token = CASE WHEN excluded.ig_access_token != '' THEN excluded.ig_access_token ELSE meta_destinations.ig_access_token END,
+                    category = excluded.category,
+                    followers_count = excluded.followers_count,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    did,
+                    (youtube_channel_id or "").strip(),
+                    (label or fb_page_name or ig_username or did).strip(),
+                    (fb_page_id or "").strip(),
+                    (fb_page_name or "").strip(),
+                    (fb_page_access_token or "").strip(),
+                    (ig_user_id or "").strip(),
+                    (ig_username or "").strip().lstrip("@"),
+                    (ig_access_token or "").strip(),
+                    (category or "").strip(),
+                    int(followers_count or 0),
+                    now,
+                ),
+            )
+        return did
+
+    def map_meta_destination_to_youtube_channel(self, dest_id: str, youtube_channel_id: str) -> None:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE meta_destinations SET youtube_channel_id = ?, updated_at = ? WHERE id = ?",
+                ((youtube_channel_id or "").strip(), now, dest_id.strip()),
+            )
+
+    def list_meta_destinations(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM meta_destinations ORDER BY updated_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_meta_destination(self, dest_id: str) -> Optional[Dict[str, Any]]:
+        if not (dest_id or "").strip():
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM meta_destinations WHERE id = ?",
+                (dest_id.strip(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_meta_destination_for_youtube_channel(self, youtube_channel_id: str) -> Optional[Dict[str, Any]]:
+        cid = (youtube_channel_id or "").strip()
+        if not cid:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM meta_destinations WHERE youtube_channel_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (cid,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_meta_destination(self, dest_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM meta_destinations WHERE id = ?", (dest_id.strip(),))
+
+    def save_meta_publish_record(
+        self,
+        *,
+        project_id: str,
+        destination_id: str,
+        platform: str,
+        format_type: str,
+        media_id: str = "",
+        permalink: str = "",
+        caption: str = "",
+        status: str = "published",
+        scheduled_publish_at: str = "",
+        error_text: str = "",
+    ) -> str:
+        rid = f"mpub_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO meta_publish_records (
+                    id, project_id, destination_id, platform, format_type,
+                    media_id, permalink, caption, status, scheduled_publish_at, error_text, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    project_id,
+                    destination_id,
+                    platform,
+                    format_type,
+                    media_id,
+                    permalink,
+                    (caption or "")[:1000],
+                    status,
+                    scheduled_publish_at or "",
+                    (error_text or "")[:1000],
+                    now,
+                ),
+            )
+        return rid
+
+    def list_meta_publish_records(self, project_id: Optional[str] = None, limit: int = 40) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            if project_id:
+                rows = conn.execute(
+                    "SELECT * FROM meta_publish_records WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (project_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM meta_publish_records ORDER BY created_at DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [dict(r) for r in rows]
 
     def list_youtube_channels(self) -> List[Dict[str, Any]]:
         """Lists ALL unique connected YouTube channels stored in SQLite (`youtube` or `youtube:<channel_id>`)."""

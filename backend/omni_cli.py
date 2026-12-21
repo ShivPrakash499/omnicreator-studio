@@ -69,6 +69,12 @@ from backend.multilang_dubbing import (
     generate_multilang_dub_pack,
     infer_youtube_default_language,
 )
+from backend.meta_publisher import (
+    build_meta_caption,
+    discover_and_save_meta_pages,
+    publish_project_to_meta,
+    save_manual_meta_destination,
+)
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output
 from backend.threejs_video_engine import (
     _validate_canvas_js_syntax,
@@ -781,6 +787,102 @@ def cmd_verify(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase
     }
 
 
+def cmd_meta_list(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    dests = db.list_meta_destinations()
+    safe_dests = []
+    for d in dests:
+        safe_dests.append({
+            "id": d["id"],
+            "label": d["label"],
+            "youtube_channel_id": d.get("youtube_channel_id", ""),
+            "fb_page_id": d.get("fb_page_id", ""),
+            "fb_page_name": d.get("fb_page_name", ""),
+            "has_fb_token": bool(d.get("fb_page_access_token")),
+            "ig_user_id": d.get("ig_user_id", ""),
+            "ig_username": d.get("ig_username", ""),
+            "has_ig_token": bool(d.get("ig_access_token") or d.get("fb_page_access_token")),
+            "followers_count": d.get("followers_count", 0),
+        })
+    return {"ok": True, "destinations": safe_dests}
+
+
+def cmd_meta_discover(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    yt_chs = list_connected_youtube_channels(cfg, db)
+    if args.fb_page_id:
+        return save_manual_meta_destination(
+            label=args.label or args.fb_page_id,
+            fb_page_id=args.fb_page_id,
+            fb_page_access_token=args.user_token,
+            youtube_channel_id=args.youtube_channel_id or "",
+            ig_user_id=args.ig_user_id or "",
+            ig_username=args.ig_username or "",
+            db=db,
+        )
+    return discover_and_save_meta_pages(
+        user_access_token=args.user_token,
+        app_id=args.app_id or "",
+        app_secret=args.app_secret or "",
+        yt_channels=yt_chs,
+        db=db,
+    )
+
+
+def cmd_meta_publish(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    rec, a1, _a2, a3 = _load_project_models(db, args.project_id, require_agent1=True, require_agent2=False, require_agent3=True)
+    assert a1 is not None and a3 is not None
+    dest = db.get_meta_destination(args.dest_id) if args.dest_id else None
+    if dest is None:
+        ch_id = str(rec.get("target_channel_id") or "")
+        dest = db.get_meta_destination_for_youtube_channel(ch_id)
+    if dest is None:
+        all_d = db.list_meta_destinations()
+        if len(all_d) == 1:
+            dest = all_d[0]
+    if dest is None:
+        raise ValueError("No mapped Meta destination found. Run `omni_cli.py meta-discover` or pass --dest-id.")
+
+    targets = [t.strip().lower() for t in (args.targets or "fb_reel,ig_reel").split(",") if t.strip()]
+    long_p = Path(a3.video_16x9_path) if (a3.video_16x9_path and Path(a3.video_16x9_path).exists()) else None
+    reel_p: Optional[Path] = None
+    if int(args.short_index or 0) > 0 and a3.extra_shorts and int(args.short_index) <= len(a3.extra_shorts):
+        cand = str((a3.extra_shorts[int(args.short_index) - 1] or {}).get("video_path") or "")
+        if cand and Path(cand).exists():
+            reel_p = Path(cand)
+    if reel_p is None and a3.video_9x16_shorts_path and Path(a3.video_9x16_shorts_path).exists():
+        reel_p = Path(a3.video_9x16_shorts_path)
+    t16_p = Path(a3.thumbnail_16x9_path) if (a3.thumbnail_16x9_path and Path(a3.thumbnail_16x9_path).exists()) else None
+
+    yt_url = (args.youtube_url or "").strip() or str(rec.get("youtube_url") or "").strip()
+    long_desc = build_meta_caption(
+        title=a1.selected_title or a1.topic,
+        description=(a1.seo_description or "") + (f"\n\n⏱️ CHAPTERS:\n{a3.exact_chapters_text}" if a3.exact_chapters_text else ""),
+        tags=list(a1.tags or []),
+        linked_youtube_url=yt_url,
+        is_reel=False,
+    )
+    reel_cap = build_meta_caption(
+        title=a1.selected_title or a1.topic,
+        description=a1.short_hook_script or a1.seo_description[:400],
+        tags=list(a1.tags or []),
+        linked_youtube_url=yt_url,
+        is_reel=True,
+    )
+    return publish_project_to_meta(
+        project_id=args.project_id,
+        destination=dest,
+        targets=targets,
+        long_video_path=long_p,
+        reel_video_path=reel_p,
+        thumbnail_16x9_path=t16_p,
+        title=a1.selected_title or a1.topic,
+        long_description=long_desc,
+        reel_caption=reel_cap,
+        publish_mode=args.mode,
+        scheduled_publish_at_iso=args.schedule_iso or None,
+        db=db,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omni_cli", description="OmniCreator Studio v2 Headless Engine CLI")
     p.add_argument("--db-path", default="", help="Optional SQLite DB path override")
@@ -878,6 +980,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_vf = sub.add_parser("verify")
     p_vf.add_argument("--project-id", required=True)
 
+    sub.add_parser("meta-list")
+
+    p_md = sub.add_parser("meta-discover")
+    p_md.add_argument("--user-token", required=True)
+    p_md.add_argument("--app-id", default="")
+    p_md.add_argument("--app-secret", default="")
+    p_md.add_argument("--fb-page-id", default="")
+    p_md.add_argument("--ig-user-id", default="")
+    p_md.add_argument("--ig-username", default="")
+    p_md.add_argument("--label", default="")
+    p_md.add_argument("--youtube-channel-id", default="")
+
+    p_mp = sub.add_parser("meta-publish")
+    p_mp.add_argument("--project-id", required=True)
+    p_mp.add_argument("--targets", default="fb_reel,ig_reel", help="Comma list: fb_long,fb_reel,ig_reel")
+    p_mp.add_argument("--dest-id", default="")
+    p_mp.add_argument("--mode", default="published", choices=["published", "scheduled", "draft"])
+    p_mp.add_argument("--schedule-iso", default="")
+    p_mp.add_argument("--short-index", type=int, default=0, help="0 = Hook Short, 1..N = Extra Short #N")
+    p_mp.add_argument("--youtube-url", default="")
+
     return p
 
 
@@ -899,6 +1022,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         "dub": cmd_dub,
         "publish": cmd_publish,
         "verify": cmd_verify,
+        "meta-list": cmd_meta_list,
+        "meta-discover": cmd_meta_discover,
+        "meta-publish": cmd_meta_publish,
     }
     try:
         res = handlers[args.cmd](args, cfg, db)
