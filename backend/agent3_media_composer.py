@@ -1179,74 +1179,120 @@ def generate_scene_keyframe_image(
     last_err = "no image returned"
     v_creds, v_proj = get_vertex_adc_credentials()
     raw_img_models = list(get_nano_banana_model_chain(nano_banana_tier))
-    with _IMG_MODEL_429_LOCK:
-        _now_m = _time.monotonic()
-        healthy_models = [m for m in raw_img_models if _now_m >= _IMG_MODEL_429_UNTIL.get(m, 0.0)]
-        cooled_models = [m for m in raw_img_models if _now_m < _IMG_MODEL_429_UNTIL.get(m, 0.0)]
-    gemini_img_models = healthy_models + cooled_models
+
     if v_creds is not None and v_proj:
-        for m_idx, m_kf in enumerate(gemini_img_models):
-            try_char_ref = has_char_ref
-            has_next_tier = m_idx < (len(gemini_img_models) - 1)
-            for attempt in range(1, 3):
-                try:
-                    _pace_vertex_image_call(0.55)
-                    client = get_genai_client(config.gemini_api_key, location="global")
-                    if try_char_ref and active_refs:
-                        kf_contents: Any = [
-                            *[
-                                genai_types.Part.from_bytes(data=r["portrait_bytes"], mime_type="image/png")
-                                for r in active_refs
-                            ],
-                            kf_ref_prompt,
-                        ]
-                    else:
-                        kf_contents = f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt
-                    resp = client.models.generate_content(
-                        model=m_kf,
-                        contents=kf_contents,
-                        config=genai_types.GenerateContentConfig(
-                            response_modalities=["IMAGE"],
-                            image_config=genai_types.ImageConfig(aspect_ratio=aspect_ratio),
-                        ),
-                    )
-                    for cand in getattr(resp, "candidates", []) or []:
-                        for part in getattr(getattr(cand, "content", None), "parts", []) or []:
-                            if getattr(part, "inline_data", None) and part.inline_data.data:
-                                raw_bytes = bytes(part.inline_data.data)
-                                if len(raw_bytes) > 8192:
-                                    output_png.write_bytes(raw_bytes)
-                                    _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
-                                    ref_suffix = f",ref_lock={len(active_refs)}" if try_char_ref else ""
-                                    return output_png, f"vertex_keyframe({m_kf}{ref_suffix})"
-                    # Empty response (e.g. ref-image safety filter) -> retry once text-only
-                    last_err = f"{m_kf} returned empty image"
-                    if try_char_ref:
-                        try_char_ref = False
-                        continue
-                    break
-                except BudgetLimitExceededError:
-                    raise
-                except Exception as kf_exc:
-                    last_err = f"{m_kf}: {kf_exc}"
-                    err_low = str(kf_exc).lower()
-                    if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout", "unavailable")):
-                        # Mark this tier rate-limited for 45s and fail over IMMEDIATELY to the next healthy Nano Banana tier!
-                        with _IMG_MODEL_429_LOCK:
-                            _IMG_MODEL_429_UNTIL[m_kf] = _time.monotonic() + 45.0
-                        if has_next_tier:
-                            logger.info("Scene %d (%s) hit 429/503; failing over immediately to next Nano Banana tier.", scene.scene_index, m_kf)
-                            break
-                        if attempt < 2:
-                            _time.sleep(3.5)
+        # Up to 3 full waves across all Nano Banana tiers so transient Vertex 429 per-minute bursts
+        # NEVER abort a 45-scene video on Scene 07 or Scene 20!
+        for wave in range(1, 4):
+            with _IMG_MODEL_429_LOCK:
+                _now_m = _time.monotonic()
+                healthy_models = [m for m in raw_img_models if _now_m >= _IMG_MODEL_429_UNTIL.get(m, 0.0)]
+                cooled_models = [m for m in raw_img_models if _now_m < _IMG_MODEL_429_UNTIL.get(m, 0.0)]
+            if not healthy_models and wave > 1:
+                with _IMG_MODEL_429_LOCK:
+                    earliest = min((_IMG_MODEL_429_UNTIL.get(m, 0.0) for m in raw_img_models), default=0.0)
+                wait_s = max(12.0, min(35.0, (earliest - _time.monotonic()) + 2.0))
+                logger.info(
+                    "Scene %d: all Nano Banana tiers cooling down (wave %d/3) — pausing %.1fs for Vertex RPM bucket refill...",
+                    scene.scene_index, wave, wait_s,
+                )
+                _time.sleep(wait_s)
+                gemini_img_models = list(raw_img_models)
+            else:
+                gemini_img_models = healthy_models + cooled_models
+
+            wave_hit_429 = False
+            wave_hit_empty = False
+            # On wave 3 after empty/safety blocks, soften wording to majestic devotional/editorial art
+            soft_safe_prompt = (
+                f"Epic hand-inked graphic novel & cinema key art ({ar_label}) symbolizing '{topic}' ({niche}), "
+                f"dramatic golden twilight sky, sacred volumetric sunbeams, ancient sandstone architecture, "
+                f"atmospheric mist and glowing embers, calm noble heroic composition, strictly peaceful PG-13 art, "
+                f"ZERO violence, ZERO weapons striking, ZERO text, ZERO speech bubbles, ZERO cameras."
+                if is_comic_visual_preset(cinema_preset)
+                else f"Atmospheric {ar_label} theatrical documentary still representing '{topic}' ({niche}), "
+                     f"sweeping golden-hour lighting, shallow depth of field, strictly PG-13, ZERO text, ZERO cameras."
+            )
+
+            for m_idx, m_kf in enumerate(gemini_img_models):
+                try_char_ref = has_char_ref and (wave < 3)
+                has_next_tier = m_idx < (len(gemini_img_models) - 1)
+                for attempt in range(1, 3):
+                    try:
+                        _pace_vertex_image_call(1.15)
+                        client = get_genai_client(config.gemini_api_key, location="global")
+                        if wave == 3 and wave_hit_empty and not wave_hit_429:
+                            kf_contents: Any = soft_safe_prompt
+                        elif try_char_ref and active_refs:
+                            kf_contents = [
+                                *[
+                                    genai_types.Part.from_bytes(data=r["portrait_bytes"], mime_type="image/png")
+                                    for r in active_refs
+                                ],
+                                kf_ref_prompt,
+                            ]
+                        else:
+                            kf_contents = f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt
+                        resp = client.models.generate_content(
+                            model=m_kf,
+                            contents=kf_contents,
+                            config=genai_types.GenerateContentConfig(
+                                response_modalities=["IMAGE"],
+                                image_config=genai_types.ImageConfig(aspect_ratio=aspect_ratio),
+                            ),
+                        )
+                        for cand in getattr(resp, "candidates", []) or []:
+                            for part in getattr(getattr(cand, "content", None), "parts", []) or []:
+                                if getattr(part, "inline_data", None) and part.inline_data.data:
+                                    raw_bytes = bytes(part.inline_data.data)
+                                    if len(raw_bytes) > 8192:
+                                        output_png.write_bytes(raw_bytes)
+                                        _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
+                                        ref_suffix = f",ref_lock={len(active_refs)}" if try_char_ref else ""
+                                        return output_png, f"vertex_keyframe({m_kf}{ref_suffix})"
+                        # Empty response (e.g. ref-image safety filter) -> retry once text-only
+                        last_err = f"{m_kf} returned empty image"
+                        wave_hit_empty = True
+                        if try_char_ref:
+                            try_char_ref = False
                             continue
                         break
-                    if try_char_ref and attempt < 2:
-                        logger.info("Scene %d keyframe (%s) retrying text-only after error: %s", scene.scene_index, m_kf, kf_exc)
-                        try_char_ref = False
-                        continue
-                    logger.info("Scene %d keyframe (%s) skipped: %s", scene.scene_index, m_kf, kf_exc)
-                    break
+                    except BudgetLimitExceededError:
+                        raise
+                    except Exception as kf_exc:
+                        last_err = f"{m_kf}: {kf_exc}"
+                        err_low = str(kf_exc).lower()
+                        if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout", "unavailable")):
+                            wave_hit_429 = True
+                            with _IMG_MODEL_429_LOCK:
+                                _IMG_MODEL_429_UNTIL[m_kf] = _time.monotonic() + 30.0
+                            if has_next_tier:
+                                logger.info("Scene %d (%s) hit 429/503; failing over immediately to next Nano Banana tier.", scene.scene_index, m_kf)
+                                break
+                            if attempt < 2:
+                                _time.sleep(8.0)
+                                continue
+                            break
+                        if try_char_ref and attempt < 2:
+                            logger.info("Scene %d keyframe (%s) retrying text-only after error: %s", scene.scene_index, m_kf, kf_exc)
+                            try_char_ref = False
+                            continue
+                        logger.info("Scene %d keyframe (%s) skipped: %s", scene.scene_index, m_kf, kf_exc)
+                        break
+
+            # If wave 1/2 failed due to rate limit OR safety-filter empty output, sleep cleanly and try next wave!
+            if wave < 3 and (wave_hit_429 or wave_hit_empty):
+                backoff_s = (16.0 * wave) if wave_hit_429 else 2.5
+                logger.info(
+                    "Scene %d wave %d/3 exhausted (%s); retrying wave %d/3 after %.1fs...",
+                    scene.scene_index, wave, "429 burst" if wave_hit_429 else "safety soft-rewrite", wave + 1, backoff_s,
+                )
+                _time.sleep(backoff_s)
+                if wave == 2 and wave_hit_empty:
+                    # Force soft safe rewrite on wave 3
+                    wave_hit_429 = False
+                continue
+            break
     else:
         try:
             client = get_genai_client(config.gemini_api_key)
@@ -3073,7 +3119,11 @@ def run_agent3_media_pipeline(
 
     # Parallel visual normalization/generation bounded safely by eff_parallel & _FFMPEG_ENCODE_LOCK semaphore
     gc.collect()
-    vis_workers = max(2, min(6, eff_parallel + 2)) if _DEFAULT_FFMPEG_CONCURRENCY > 1 else (1 if (reuse_existing_clips or using_sewn_master) else 2)
+    if needs_ai_visuals and render_quality in ("ai_keyframes_kenburns", "hybrid_cinema", "full_omni_video"):
+        # Cap concurrent AI image API threads to 3 so Vertex RPM never slams into a wall on Scene 07!
+        vis_workers = max(1, min(3, eff_parallel))
+    else:
+        vis_workers = max(2, min(6, eff_parallel + 2)) if _DEFAULT_FFMPEG_CONCURRENCY > 1 else (1 if (reuse_existing_clips or using_sewn_master) else 2)
     engine_counts: Dict[str, int] = {}
     with ThreadPoolExecutor(max_workers=vis_workers) as pool:
         futs = [pool.submit(_render_vis, sc) for sc in scenes]
