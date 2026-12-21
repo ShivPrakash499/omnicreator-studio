@@ -315,27 +315,46 @@ def extract_flow_ai_foley_for_scene(
     extracts vocal-notched audio via `extract_native_video_foley`.
     """
     try:
-        from backend.flow_mcp_client import FlowMCPClient
+        from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
 
-        fc = FlowMCPClient(base_url=flow_mcp_url or None)
-        st = fc.status()
-        if not (st.get("running") and st.get("signedIn") and st.get("inProject")):
-            logger.info("Google Flow AI Foley skipped: Flow MCP not in an active project (%s).", st.get("statusText", ""))
+        fc = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
+        if not fc.health(timeout=1.5):
             return None
-        tmp_vid = output_foley_wav.with_suffix(".flow_sfx.mp4")
-        res = fc.generate_and_wait(
-            prompt=(
-                f"Atmospheric environmental cinema shot with rich hyper-realistic natural sound effects only "
-                f"(ZERO music, ZERO speech, ZERO vocals): {scene_sfx_prompt}"
-            ),
-            mode="text_to_video",
-            aspect_ratio="16:9",
-            download_path=tmp_vid,
+        fc.ensure_project_open(title="OmniStudio Foley SFX")
+        res = fc.generate(
+            project="omni_foley_sfx",
+            scenes=[
+                {
+                    "prompt": (
+                        f"Atmospheric environmental cinema shot with rich hyper-realistic natural sound effects only "
+                        f"(ZERO music, ZERO speech, ZERO vocals): {scene_sfx_prompt}"
+                    ),
+                    "type": "video",
+                    "model": "Omni 1.2 Flash",
+                    "resolution": "360p",
+                    "duration": max(4, min(8, int(round(target_duration_sec)))),
+                    "aspect_ratio": "16:9",
+                    "max_credits": 10,
+                    "variants": 1,
+                    "retries": 1,
+                    "on_screen_text": False,
+                }
+            ],
+            concurrency=1,
+            auto_open_project=False,
         )
-        if res and tmp_vid.exists() and tmp_vid.stat().st_size > 16384:
-            wav = extract_native_video_foley(tmp_vid, output_foley_wav, target_duration_sec=target_duration_sec)
-            tmp_vid.unlink(missing_ok=True)
-            return wav
+        jobs = res.get("jobs") if isinstance(res, dict) else []
+        jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
+        if not jids:
+            return None
+        done = _poll_jobs_until_done(fc, jids, max_wait_s=240)
+        for dj in done:
+            if dj.get("status") != "done":
+                continue
+            for f_raw in dj.get("files") or []:
+                fp = Path(str(f_raw))
+                if fp.exists() and fp.suffix.lower() in (".mp4", ".mov", ".webm") and fp.stat().st_size > 16384:
+                    return extract_native_video_foley(fp, output_foley_wav, target_duration_sec=target_duration_sec)
     except Exception as exc:
         logger.info("Google Flow AI Foley extraction skipped: %s", exc)
     return None

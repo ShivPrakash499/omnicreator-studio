@@ -68,9 +68,10 @@ logger = logging.getLogger("omni_studio.config")
 # ==============================================================================
 # 1. LATEST GA / PAID TIER 1 MODEL STACK (Interactions API)
 # ==============================================================================
-SCRIPT_FRONTIER_MODEL: str = os.getenv("SCRIPT_MODEL", "gemini-4-carbon")
+SCRIPT_FRONTIER_MODEL: str = os.getenv("SCRIPT_MODEL", "gemini-4-hydrogen")
 REASONING_FALLBACK_MODEL: str = os.getenv("REASONING_MODEL", "gemini-4-argon")
 FAST_AGENT_MODEL: str = os.getenv("FAST_MODEL", "gemini-3.8-flash")
+LITE_AGENT_MODEL: str = os.getenv("LITE_MODEL", "gemini-3.5-flash-lite")
 
 IMAGE_NB3_MODEL: str = os.getenv("IMAGE_NB3_MODEL", "gemini-nano-banana-3")
 IMAGE_PRO_MODEL: str = os.getenv("IMAGE_MODEL", "gemini-3-pro-image")
@@ -120,13 +121,17 @@ def get_nano_banana_model_chain(tier: str = "highest") -> List[str]:
 
 
 def get_flow_nano_banana_models(tier: str = "highest") -> List[str]:
-    """Returns Google Flow UI model labels ordered by highest subscription tier available."""
+    """
+    Returns Google Flow UI image model labels ordered by highest 0-credit quality.
+    An empty string `""` tells Flow to omit the model selector and automatically pick
+    its newest built-in Nano Banana model (guaranteed valid across Flow UI updates).
+    """
     t_norm = (tier or "").strip().lower()
     if t_norm == "workhorse":
-        return ["Nano Banana 2.1", "Nano Banana 3", "Nano Banana Pro"]
+        return ["", "Nano Banana Pro"]
     if t_norm == "pro":
-        return ["Nano Banana Pro", "Nano Banana 3", "Nano Banana 2.1"]
-    return ["Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1"]
+        return ["Nano Banana Pro", ""]
+    return ["Nano Banana Pro", ""]
 
 
 # ==============================================================================
@@ -2232,15 +2237,21 @@ def get_vertex_adc_credentials(force_refresh: bool = False) -> Tuple[Optional[Go
 def get_genai_client(api_key: Optional[str] = None, location: str = "global") -> genai.Client:
     """
     Returns a `google.genai.Client`:
-    - Priority 1: Vertex AI ADC (`vertexai=True`, `location='global'`) using Google AI Ultra / Cloud credits.
+    - If `PREFER_AI_STUDIO_KEY=true` and `GEMINI_API_KEY` is configured, uses Google AI Studio API Key
+      (ideal when Google AI Ultra monthly developer credits are linked to an AI Studio key).
+    - Otherwise Priority 1: Vertex AI ADC (`vertexai=True`, `location='global'`).
     - Priority 2: Developer API key (`GEMINI_API_KEY`).
     """
+    key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+    prefer_ai_studio = os.getenv("PREFER_AI_STUDIO_KEY", "").strip().lower() in ("1", "true", "yes")
+    if prefer_ai_studio and key and key != "your_gemini_api_key_here":
+        return genai.Client(api_key=key)
+
     v_creds, v_proj = get_vertex_adc_credentials()
     if v_creds is not None and v_proj:
         return genai.Client(vertexai=True, credentials=v_creds, project=v_proj, location=location)
 
-    key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
-    if key:
+    if key and key != "your_gemini_api_key_here":
         return genai.Client(api_key=key)
     return genai.Client()
 

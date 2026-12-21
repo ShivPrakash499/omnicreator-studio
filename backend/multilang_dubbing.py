@@ -1363,6 +1363,7 @@ def generate_multilang_dub_pack(
     bgm_duck_db: float = -13.5,
     enable_foley_sfx: bool = True,
     offline_tts_only: bool = False,
+    pretranslated_by_lang: Optional[Dict[str, Dict[str, Any]]] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
     task_key: str = "",
@@ -1562,7 +1563,17 @@ def generate_multilang_dub_pack(
 
     def _process_one_language(lcode: str) -> Dict[str, Any]:
         lang_meta = GLOBAL_DUB_LANGUAGES[lcode]
-        tr = translate_project_for_dub_language(
+        pre_tr = (pretranslated_by_lang or {}).get(lcode)
+        if isinstance(pre_tr, dict) and pre_tr.get("scene_texts"):
+            tr = dict(pre_tr)
+            tr.setdefault("translated_by", "antigravity_frontier")
+            tr.setdefault("title", agent1.selected_title or agent1.topic)
+            tr.setdefault("description", agent1.seo_description or "")
+            tr.setdefault("thumbnail_headline", agent1.thumbnail_hook_headline or "")
+            tr.setdefault("thumbnail_badge", agent1.thumbnail_badge_label or "")
+            tr.setdefault("indian_style", indian_style if lcode in INDIAN_DUB_LANG_CODES else "pure_native")
+        else:
+            tr = translate_project_for_dub_language(
             agent1,
             agent2,
             lcode,

@@ -307,9 +307,10 @@ def generate_channel_branding_copy(
         return out
 
     model_chain = [
-        resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-carbon"),
+        resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
         resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
         resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
+        "gemini-3.5-flash-lite",
     ]
     niche_list_str = ", ".join(SUPPORTED_NICHES)
     avatar_directive = (

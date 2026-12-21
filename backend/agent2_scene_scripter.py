@@ -314,7 +314,8 @@ def run_agent2_scene_scripting(
         models_chain = [
             resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
             resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-carbon"),
+            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
+            "gemini-3.5-flash-lite",
         ]
 
         lang_low = (agent1.language_tone or "").lower()

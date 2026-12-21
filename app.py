@@ -1393,17 +1393,23 @@ def _friendly_project_status(status: str) -> str:
 # ==============================================================================
 with st.sidebar:
     st.markdown("### 🗂️ My Projects")
-    if st.button("➕ New Video Project", use_container_width=True, type="primary"):
-        _reset_workspace()
-        st.rerun()
+    sb_c1, sb_c2 = st.columns([3, 1])
+    with sb_c1:
+        if st.button("➕ New Video Project", use_container_width=True, type="primary"):
+            _reset_workspace()
+            st.rerun()
+    with sb_c2:
+        if st.button("🔄", key="btn_refresh_projects", help="Sync projects produced by Antigravity v2", use_container_width=True):
+            st.rerun()
 
-    recent_projects = db.list_projects(limit=15)
+    recent_projects = db.list_projects(limit=25)
     if recent_projects:
-        st.caption("Open a saved project:")
+        st.caption("Open a saved project (`✨` = Antigravity v2 Ultra):")
         for rp in recent_projects:
             status_lbl = _friendly_project_status(rp.get("status", ""))
-            fmt_ico = "📱" if rp.get("video_format") == "short_only" else "🎬"
-            lbl = f"{fmt_ico} {rp['topic'][:26]} · {status_lbl}"
+            is_ag = db.get_setting(f"project_origin_{rp['id']}", "") == "antigravity_v2"
+            fmt_ico = "✨📱" if (is_ag and rp.get("video_format") == "short_only") else ("✨🎬" if is_ag else ("📱" if rp.get("video_format") == "short_only" else "🎬"))
+            lbl = f"{fmt_ico} {rp['topic'][:24]} · {status_lbl}"
             if st.button(lbl, key=f"load_proj_{rp['id']}", use_container_width=True):
                 with st.status(f"Opening '{rp['topic'][:30]}'...", expanded=False):
                     _load_project_into_session(rp["id"])
@@ -3278,7 +3284,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
     sync_c1, sync_c2, sync_c3 = st.columns([1.4, 1.0, 1.0])
     with sync_c1:
         st.markdown(f"**Branding & SEO for {sel_title}** (`{sel_cid}`)")
-        st.caption("Frontier Copy: `gemini-4-carbon → 4-argon` · Visuals: `Nano Banana 3 (gemini-nano-banana-3 → Pro → 2.1)`")
+        st.caption("Frontier Copy: `gemini-4-hydrogen → 4-argon → 3.8-flash` · Visuals: `Flow 0-Cr Nano Banana 2K → Vertex Nano Banana`")
     with sync_c2:
         if st.button(
             "✨ Auto-Generate Full Brand Kit",
@@ -3353,7 +3359,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                     f"ch_kw_in_{sel_cid}": pack["keywords"],
                 }
             vis_note = " + Avatar/Banner" if (raw_pic or raw_ban) else " (Text/SEO ready)"
-            st.toast(f"Generated Brand Kit via {pack.get('model_used', 'gemini-4-carbon')}{vis_note}!", icon="✨")
+            st.toast(f"Generated Brand Kit via {pack.get('model_used', 'gemini-4-hydrogen')}{vis_note}!", icon="✨")
             st.rerun()
     with sync_c3:
         if st.button(
@@ -3678,7 +3684,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 weekly_long_goal=int(ed_wlong_ch),
             )
             st.session_state[pending_key] = {f"ch_desc_in_{sel_cid}": pack_d["description"]}
-            st.toast(f"Generated Bio via {pack_d.get('model_used', 'gemini-4-carbon')}!", icon="📝")
+            st.toast(f"Generated Bio via {pack_d.get('model_used', 'gemini-4-hydrogen')}!", icon="📝")
             st.rerun()
     with desc_hdr_c3:
         if st.button(
@@ -3732,7 +3738,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 weekly_long_goal=int(ed_wlong_ch),
             )
             st.session_state[pending_key] = {f"ch_kw_in_{sel_cid}": pack_k["keywords"]}
-            st.toast(f"Generated SEO Keywords via {pack_k.get('model_used', 'gemini-4-carbon')}!", icon="🏷️")
+            st.toast(f"Generated SEO Keywords via {pack_k.get('model_used', 'gemini-4-hydrogen')}!", icon="🏷️")
             st.rerun()
     with kw_hdr_c3:
         if st.button(

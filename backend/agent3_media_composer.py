@@ -630,22 +630,102 @@ def _enrich_cast_tokens(char_entry: Dict[str, Any]) -> Dict[str, Any]:
     return char_entry
 
 
+def _try_flow_local_image(
+    prompt: str,
+    output_png: Path,
+    *,
+    aspect_ratio: str = "16:9",
+    reference_paths: Optional[List[str]] = None,
+    nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
+    project_slug: str = "omni_kf_nb",
+) -> Tuple[Optional[Path], str]:
+    """
+    Tries 0-credit local Google Flow Nano Banana (2K upscaled!) before Vertex AI.
+    Safe & fast-failing when Flow MCP is offline (e.g., cloud deploys).
+    """
+    try:
+        from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
+        from backend.config import get_flow_nano_banana_models
+
+        client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
+        if not client.health(timeout=1.2):
+            return None, ""
+        valid_refs = [str(Path(p).resolve()) for p in (reference_paths or []) if p and Path(p).exists()][:3]
+        for model_lbl in get_flow_nano_banana_models(nano_banana_tier):
+            try:
+                scene_obj: Dict[str, Any] = {
+                    "prompt": prompt,
+                    "type": "image",
+                    "aspect_ratio": aspect_ratio,
+                    "max_credits": 0,
+                    "variants": 1,
+                    "retries": 1,
+                    "download_quality": "upscaled",
+                    "on_screen_text": False,
+                }
+                if model_lbl:
+                    scene_obj["model"] = model_lbl
+                if valid_refs:
+                    scene_obj["reference_images"] = valid_refs
+                res = client.generate(project=project_slug, scenes=[scene_obj], concurrency=1)
+                jobs = res.get("jobs") if isinstance(res, dict) else []
+                jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
+                if not jids:
+                    continue
+                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=120)
+                for dj in done_jobs:
+                    if dj.get("status") != "done":
+                        continue
+                    for f_raw in dj.get("files") or []:
+                        fp = Path(str(f_raw))
+                        if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and fp.stat().st_size > 8192:
+                            output_png.parent.mkdir(parents=True, exist_ok=True)
+                            try:
+                                with Image.open(fp) as im_f:
+                                    im_f.convert("RGB").save(output_png, format="PNG")
+                            except Exception:
+                                output_png.write_bytes(fp.read_bytes())
+                            lbl = model_lbl or "Nano Banana Auto"
+                            ref_tag = f",ref_lock={len(valid_refs)}" if valid_refs else ""
+                            return output_png, f"flow_0cr({lbl}{ref_tag})"
+            except Exception as exc:
+                logger.info("Flow 0-cr image (%s) skipped: %s", model_lbl or "auto", exc)
+    except Exception:
+        pass
+    return None, ""
+
+
 def _generate_single_cast_portrait_image(
     portrait_prompt: str,
     output_png: Path,
     *,
     nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
     config: OmniStudioConfig,
 ) -> Optional[Path]:
-    """Generates ONE 1:1 studio or comic character reference sheet portrait via Nano Banana."""
+    """Generates ONE 1:1 studio or comic character reference sheet portrait via 0-credit Flow or Nano Banana."""
     import time as _time
+
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+    full_prompt = f"{portrait_prompt.strip()} {STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}".strip()
+
+    # Priority 1: 0-credit local Google Flow Nano Banana 2K (zero Vertex quota!)
+    flow_p, _ = _try_flow_local_image(
+        full_prompt,
+        output_png,
+        aspect_ratio="1:1",
+        nano_banana_tier=nano_banana_tier,
+        flow_mcp_url=flow_mcp_url,
+        project_slug="omni_cast_portrait",
+    )
+    if flow_p is not None and flow_p.exists() and flow_p.stat().st_size > 8192:
+        return flow_p
 
     if not config.has_valid_gemini_key:
         return None
-    output_png.parent.mkdir(parents=True, exist_ok=True)
     v_creds, v_proj = get_vertex_adc_credentials()
     nb_chain = get_nano_banana_model_chain(nano_banana_tier)
-    full_prompt = f"{portrait_prompt.strip()} {STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE}".strip()
 
     if v_creds is not None and v_proj:
         for m_kf in nb_chain:
@@ -704,6 +784,7 @@ def resolve_and_ensure_cast_portraits(
     series_lead_portrait_path: Optional[str] = None,
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
     nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
     regenerate_existing: bool = False,
     project_id: str = "",
     cost_limit_usd: Optional[float] = None,
@@ -818,13 +899,14 @@ def resolve_and_ensure_cast_portraits(
             elif idx == 0 and lead_anchor_file.exists() and lead_anchor_file.stat().st_size > 8192:
                 chosen_path = lead_anchor_file
 
-        # Priority 3: Generate fresh locked cast portrait ONCE via Nano Banana
-        if chosen_path is None and config.has_valid_gemini_key:
+        # Priority 3: Generate fresh locked cast portrait ONCE via 0-credit Flow or Nano Banana
+        if chosen_path is None:
             _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
             gen_p = _generate_single_cast_portrait_image(
                 ch["portrait_prompt"],
                 local_png,
                 nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
                 config=config,
             )
             if gen_p and gen_p.exists() and gen_p.stat().st_size > 8192:
@@ -946,20 +1028,19 @@ def generate_scene_keyframe_image(
     cost_limit_usd: Optional[float] = None,
     allow_fallback_plate: bool = False,
     nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
+    allow_flow_local: bool = True,
     config: OmniStudioConfig,
     database: Optional[OmniDatabase] = None,
 ) -> Tuple[Path, str]:
     """
     Step 1 of the Human-in-the-Loop Image-to-Video (I2V) Pipeline:
-    Generates ONE crisp, verified 2D scene keyframe (~$0.03–$0.05 — 10-15x cheaper than video!)
-    using Multi-Character Identity Reference Lock (up to 3 simultaneous locked cast sheets!) +
-    Universal Comic/Cinema styling + Zero-Camera/Anatomy Negative Blacklist.
+    Generates ONE crisp, verified 2D/2K scene keyframe using Multi-Character Identity Reference Lock
+    (up to 3 simultaneous locked cast sheets!) + Universal Comic/Cinema styling + Zero-Camera Blacklist.
 
     Fallback ladder (always real AI visuals, NEVER silent Python code plates unless `allow_fallback_plate=True`):
-      1. Vertex `gemini-3-pro-image` (multi-character ref -> single ref -> text-only retry)
-      2. Vertex `gemini-nano-banana-2.1` (multi-character ref -> text-only retry)
-      3. Vertex `imagen-3.0-generate-002` (us-central1)
-      4. Vertex `imagen-3.0-fast-generate-001` (us-central1 — lowest-cost fast AI image)
+      1. Local 0-credit Google Flow MCP Nano Banana (2K upscaled, auto-opens project!)
+      2. Vertex Nano Banana Chain (`gemini-nano-banana-3` -> `gemini-3-pro-image` -> `gemini-nano-banana-2.1` -> `gemini-3.1-flash-lite-image`)
     """
     import time as _time
     from worker import BudgetLimitExceededError
@@ -982,6 +1063,7 @@ def generate_scene_keyframe_image(
             active_refs.append({
                 "name": str(item.get("name") or "Character").strip(),
                 "description": str(item.get("description") or "").strip(),
+                "portrait_path": str(item.get("portrait_path") or "").strip(),
                 "portrait_bytes": bytes(pb),
             })
     active_refs = active_refs[:3]
@@ -1061,6 +1143,26 @@ def generate_scene_keyframe_image(
         kf_ref_prompt = (
             f"{lock_header} Render a photorealistic {aspect_ratio} theatrical movie still.{char_note}\n\n{kf_prompt}"
         )
+
+    # Priority 1: Local 0-credit Google Flow MCP Nano Banana (2K upscaled, zero Vertex 429s!)
+    if allow_flow_local:
+        flow_ref_paths = [
+            str(r.get("portrait_path") or "")
+            for r in active_refs
+            if r.get("portrait_path") and Path(str(r.get("portrait_path"))).exists()
+        ]
+        flow_prompt = kf_ref_prompt if flow_ref_paths else (f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt)
+        f_png, f_tag = _try_flow_local_image(
+            flow_prompt,
+            output_png,
+            aspect_ratio=aspect_ratio,
+            reference_paths=flow_ref_paths,
+            nano_banana_tier=nano_banana_tier,
+            flow_mcp_url=flow_mcp_url,
+            project_slug=f"omni_kf_{sanitize_slug(project_id or topic, 18)}",
+        )
+        if f_png is not None and f_png.exists() and f_png.stat().st_size > 8192:
+            return f_png, f_tag
 
     if not config.has_valid_gemini_key:
         if allow_fallback_plate:
@@ -1144,43 +1246,6 @@ def generate_scene_keyframe_image(
                         try_char_ref = False
                         continue
                     logger.info("Scene %d keyframe (%s) skipped: %s", scene.scene_index, m_kf, kf_exc)
-                    break
-
-        # Tier 3 & 4: Lower-cost Vertex Imagen 3 fallbacks (us-central1 — real AI stills, never code plates!)
-        imagen_prompt = f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt
-        for m_im, est_cost in (("imagen-3.0-generate-002", 0.04), ("imagen-3.0-fast-generate-001", 0.02)):
-            for attempt in range(1, 3):
-                try:
-                    _pace_vertex_image_call(0.55)
-                    v_us = get_genai_client(config.gemini_api_key, location="us-central1")
-                    im_resp = v_us.models.generate_images(
-                        model=m_im,
-                        prompt=imagen_prompt[:1800],
-                        config=genai_types.GenerateImagesConfig(
-                            number_of_images=1,
-                            aspect_ratio=aspect_ratio,
-                            output_mime_type="image/png",
-                            person_generation="allow_adult",
-                        ),
-                    )
-                    gen_imgs = getattr(im_resp, "generated_images", None) or []
-                    if gen_imgs and getattr(gen_imgs[0], "image", None) and getattr(gen_imgs[0].image, "image_bytes", None):
-                        raw_bytes = bytes(gen_imgs[0].image.image_bytes)
-                        if len(raw_bytes) > 8192:
-                            output_png.write_bytes(raw_bytes)
-                            _record_paid_api_spend(project_id, "scene_keyframe", est_cost, model=m_im, database=database)
-                            return output_png, f"vertex_imagen({m_im})"
-                    last_err = f"{m_im} returned no image"
-                    break
-                except BudgetLimitExceededError:
-                    raise
-                except Exception as im_exc:
-                    last_err = f"{m_im}: {im_exc}"
-                    err_low = str(im_exc).lower()
-                    if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout")) and attempt < 2:
-                        _time.sleep(8.0)
-                        continue
-                    logger.info("Scene %d Imagen fallback (%s) skipped: %s", scene.scene_index, m_im, im_exc)
                     break
     else:
         try:
@@ -1584,6 +1649,7 @@ def _generate_ai_scene_visual(
     approved_keyframe_path: Optional[Path] = None,
     image_animation_style: str = "cinematic_ken_burns_fx",
     nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
     project_id: str = "",
     cost_limit_usd: Optional[float] = None,
     database: Optional[OmniDatabase] = None,
@@ -1633,7 +1699,12 @@ def _generate_ai_scene_visual(
             if foley_out_wav is not None:
                 extract_native_video_foley(custom_p, foley_out_wav, target_duration_sec=dur)
             _normalize_video_clip_exact(custom_p, output_mp4, w=w, h=h, fps=fps, exact_frames=n_frames)
-            src_tag = "threejs_3d_engine" if custom_p.name.endswith("_threejs.mp4") else "custom_uploaded_video"
+            if custom_p.name.endswith("_threejs.mp4"):
+                src_tag = "threejs_3d_engine"
+            elif "_flow" in custom_p.name:
+                src_tag = "flow_hero_video"
+            else:
+                src_tag = "custom_uploaded_video"
             return output_mp4, src_tag
         else:
             _animate_still_image_cinematic(
@@ -1834,7 +1905,7 @@ def _generate_ai_scene_visual(
     ):
         frame_png = approved_keyframe_path
         source_tag = "verified_keyframe(reused)"
-    elif render_quality in ("full_omni_video", "ai_keyframes_kenburns", "hybrid_cinema") and config.has_valid_gemini_key:
+    elif render_quality in ("full_omni_video", "ai_keyframes_kenburns", "hybrid_cinema"):
         frame_png, source_tag = generate_scene_keyframe_image(
             scene,
             frame_png,
@@ -1850,6 +1921,7 @@ def _generate_ai_scene_visual(
             cost_limit_usd=cost_limit_usd,
             allow_fallback_plate=False,
             nano_banana_tier=nano_banana_tier,
+            flow_mcp_url=flow_mcp_url,
             config=config,
             database=database,
         )
@@ -2884,6 +2956,7 @@ def run_agent3_media_pipeline(
             series_lead_portrait_path=series_lead_portrait_path,
             cinema_preset=cinema_preset,
             nano_banana_tier=nano_banana_tier,
+            flow_mcp_url=flow_mcp_url,
             regenerate_existing=False,
             project_id=project_id,
             cost_limit_usd=cost_limit_usd,
@@ -2984,6 +3057,7 @@ def run_agent3_media_pipeline(
                 approved_keyframe_path=approved_kf if approved_kf.exists() else None,
                 image_animation_style=image_animation_style,
                 nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=flow_mcp_url,
                 project_id=project_id,
                 cost_limit_usd=cost_limit_usd,
                 database=database,
@@ -3045,7 +3119,7 @@ def run_agent3_media_pipeline(
                 vp_cand = Path(v_pair[0])
                 if not (vp_cand.exists() and vp_cand.stat().st_size > 16384):
                     continue
-                cand_dur = max(1.0, float(voice_durations.get(cand_sc.scene_index, 4.0)))
+                cand_dur = max(1.0, float(voice_results.get(cand_sc.scene_index, (None, 4.0, ""))[1]))
                 seek_t = max(0.8, min(cand_dur * 0.48, cand_dur - 0.5))
                 out_bd = renders_dir / "_stage3_hero_backdrop.png"
                 subprocess.run(

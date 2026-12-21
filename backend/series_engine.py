@@ -385,7 +385,8 @@ def generate_series_bible_and_cast(
         models_chain = [
             resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
             resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-carbon"),
+            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
+            "gemini-3.5-flash-lite",
         ]
         inter = call_interaction_with_fallback(
             client,
@@ -483,20 +484,21 @@ def generate_locked_character_portrait(
         last_flow_err = ""
         for flow_nb_model in get_flow_nano_banana_models("highest"):
             try:
+                scene_obj: Dict[str, Any] = {
+                    "prompt": studio_prompt,
+                    "type": "image",
+                    "aspect_ratio": "1:1",
+                    "max_credits": 0,
+                    "variants": 1,
+                    "retries": 1,
+                    "download_quality": "upscaled",
+                    "on_screen_text": False,
+                }
+                if flow_nb_model:
+                    scene_obj["model"] = flow_nb_model
                 res = client.generate(
                     project=f"series_cast_{sanitize_slug(character.name, 18)}",
-                    scenes=[
-                        {
-                            "prompt": studio_prompt,
-                            "type": "image",
-                            "aspect_ratio": "1:1",
-                            "max_credits": 0,
-                            "variants": 1,
-                            "retries": 1,
-                            "model": flow_nb_model,
-                            "on_screen_text": False,
-                        }
-                    ],
+                    scenes=[scene_obj],
                     concurrency=1,
                 )
                 jobs = res.get("jobs") if isinstance(res, dict) else []
@@ -512,10 +514,11 @@ def generate_locked_character_portrait(
                         if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
                             with Image.open(fp) as im:
                                 im.convert("RGB").save(out_png, format="PNG")
-                            return out_png, f"flow_{sanitize_slug(flow_nb_model, 20)}_0cr"
+                            lbl = flow_nb_model or "nano_banana_auto"
+                            return out_png, f"flow_{sanitize_slug(lbl, 20)}_0cr"
             except Exception as f_exc:
                 last_flow_err = str(f_exc)
-                logger.info("Flow portrait (%s) skipped: %s", flow_nb_model, f_exc)
+                logger.info("Flow portrait (%s) skipped: %s", flow_nb_model or "auto", f_exc)
         raise RuntimeError(
             f"flow-mcp finished portrait job for '{character.name}' without an image output"
             + (f" ({last_flow_err})." if last_flow_err else ".")
@@ -554,26 +557,6 @@ def generate_locked_character_portrait(
                         continue
                     logger.info("Vertex portrait (%s) skipped: %s", m_kf, exc)
                     break
-
-        # Imagen 3 fallback
-        for im_model in ("imagen-3.0-generate-002", "imagen-3.0-fast-generate-001"):
-            try:
-                gclient = get_genai_client(cfg.gemini_api_key, location="us-central1")
-                im_resp = gclient.models.generate_images(
-                    model=im_model,
-                    prompt=studio_prompt[:1800],
-                    config=genai_types.GenerateImagesConfig(
-                        number_of_images=1,
-                        aspect_ratio="1:1",
-                        output_mime_type="image/png",
-                    ),
-                )
-                gen_imgs = getattr(im_resp, "generated_images", []) or []
-                if gen_imgs and getattr(gen_imgs[0], "image", None) and gen_imgs[0].image.image_bytes:
-                    out_png.write_bytes(bytes(gen_imgs[0].image.image_bytes))
-                    return out_png, f"vertex_imagen({im_model})"
-            except Exception as exc:
-                logger.info("Imagen 3 portrait fallback (%s) skipped: %s", im_model, exc)
     else:
         gclient = get_genai_client(cfg.gemini_api_key)
         inter = call_interaction_with_fallback(

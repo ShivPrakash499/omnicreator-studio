@@ -1147,36 +1147,37 @@ def _try_flow_mcp_thumbnail(
         ar = (aspect_ratio or "16:9").strip() or "16:9"
         for model_lbl in get_flow_nano_banana_models(nano_banana_tier):
             try:
+                scene_payload: Dict[str, Any] = {
+                    "prompt": prompt,
+                    "type": "image",
+                    "aspect_ratio": ar,
+                    "max_credits": 0,
+                    "variants": 1,
+                    "retries": 1,
+                    "download_quality": "upscaled",
+                    "on_screen_text": False,
+                }
+                if model_lbl:
+                    scene_payload["model"] = model_lbl
                 res = client.generate(
                     project="omni_thumb_nb",
-                    scenes=[
-                        {
-                            "prompt": prompt,
-                            "type": "image",
-                            "aspect_ratio": ar,
-                            "max_credits": 0,
-                            "variants": 1,
-                            "retries": 1,
-                            "model": model_lbl,
-                            "on_screen_text": False,
-                        }
-                    ],
+                    scenes=[scene_payload],
                     concurrency=1,
                 )
                 jobs = res.get("jobs") if isinstance(res, dict) else []
                 jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
                 if not jids:
                     continue
-                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=75)
+                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=90)
                 for dj in done_jobs:
                     if dj.get("status") != "done":
                         continue
                     for f_raw in dj.get("files") or []:
                         fp = Path(str(f_raw))
                         if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                            return fp.read_bytes(), f"flow({model_lbl})"
+                            return fp.read_bytes(), f"flow({model_lbl or 'Nano Banana Auto'})"
             except Exception as f_exc:
-                logger.info("Flow thumbnail (%s) skipped: %s", model_lbl, f_exc)
+                logger.info("Flow thumbnail (%s) skipped: %s", model_lbl or "auto", f_exc)
     except Exception:
         pass
     return None, ""

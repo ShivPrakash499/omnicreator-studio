@@ -880,6 +880,7 @@ class FlowBackdropBatchPrefetcher:
                     "max_credits": 0,
                     "variants": 1,
                     "retries": 1,
+                    "download_quality": "upscaled",
                     "on_screen_text": False,
                 }
                 if model_lbl:
@@ -962,6 +963,32 @@ def plan_threejs_scene_blueprint(
         prev_motion_variant=prev_motion_variant,
     )
     cfg = config or OmniStudioConfig()
+
+    # Fast-path: If Antigravity's Frontier Ultra agent ALREADY authored & attached validated custom JS
+    # inside `scene.motion_graphic_payload`, use it directly with ZERO Vertex LLM calls!
+    mg_payload = getattr(scene, "motion_graphic_payload", None) or {}
+    if isinstance(mg_payload, dict):
+        pre_mv = str(mg_payload.get("motion_variant") or "").strip()
+        if pre_mv:
+            bp["motion_variant"] = pre_mv
+        if isinstance(mg_payload.get("motion_data"), dict) and mg_payload["motion_data"]:
+            bp["motion_data"] = dict(mg_payload["motion_data"])
+        pre_js = str(mg_payload.get("custom_canvas_js") or "").strip()
+        if pre_js and is_motion_canvas and _validate_canvas_js_syntax(pre_js)[0]:
+            bp["custom_canvas_js"] = pre_js
+            if is_tutorial_no_roblox:
+                bp["show_presenter"] = False
+                bp["no_roblox_characters"] = True
+                bp["characters"] = []
+            return bp
+        pre_3js = str(mg_payload.get("custom_scene_js") or "").strip()
+        if pre_3js and not is_motion_canvas:
+            bp["custom_scene_js"] = pre_3js
+            if is_tutorial_no_roblox:
+                bp["show_presenter"] = False
+                bp["no_roblox_characters"] = True
+                bp["characters"] = []
+            return bp
 
     if not use_ai_director or not getattr(cfg, "has_valid_gemini_key", False):
         if is_tutorial_no_roblox:
