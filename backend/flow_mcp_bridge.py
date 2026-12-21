@@ -51,6 +51,7 @@ logger = logging.getLogger("omni_studio.flow_mcp")
 
 _FLOW_PROJECT_LOCK = threading.Lock()
 _FLOW_PROJECT_VERIFIED_AT: Dict[str, float] = {}
+_FLOW_OPEN_FAIL_UNTIL: Dict[str, float] = {}
 
 DEFAULT_FLOW_MCP_PORT = int(os.getenv("FLOW_MCP_PORT", "8787") or "8787")
 DEFAULT_FLOW_MCP_URL = (
@@ -172,6 +173,10 @@ class FlowMCPClient:
         with _FLOW_PROJECT_LOCK:
             if not force_check and (now_t - _FLOW_PROJECT_VERIFIED_AT.get(self.base_url, 0.0)) < cache_ttl_sec:
                 return False
+            if not force_check and now_t < _FLOW_OPEN_FAIL_UNTIL.get(self.base_url, 0.0):
+                raise FlowMCPError(
+                    "Google Flow Chrome is not yet in a project (cooldown active). Open/sign into a Flow project window to enable 0-credit Flow."
+                )
             st = self.status(detailed=False)
             flow = st.get("flow") if isinstance(st, dict) else {}
             if not isinstance(flow, dict):
@@ -180,6 +185,7 @@ class FlowMCPClient:
             if signed_in is None:
                 signed_in = flow.get("signed_in", flow.get("logged_in", True))
             if signed_in is False:
+                _FLOW_OPEN_FAIL_UNTIL[self.base_url] = time.monotonic() + 60.0
                 raise FlowMCPError(
                     "Google Flow is not signed in. Sign in to Google Flow in the Flow Chrome window and retry."
                 )
@@ -192,11 +198,17 @@ class FlowMCPClient:
             )
             if in_proj:
                 _FLOW_PROJECT_VERIFIED_AT[self.base_url] = time.monotonic()
+                _FLOW_OPEN_FAIL_UNTIL.pop(self.base_url, None)
                 return False
             proj_title = (title or "OmniCreator Studio").strip()[:80]
             logger.info("Flow Chrome signed in with no open project; auto-creating project '%s'...", proj_title)
-            self.call("new_project", {"title": proj_title}, timeout=90.0)
+            try:
+                self.call("new_project", {"title": proj_title}, timeout=90.0)
+            except Exception:
+                _FLOW_OPEN_FAIL_UNTIL[self.base_url] = time.monotonic() + 60.0
+                raise
             _FLOW_PROJECT_VERIFIED_AT[self.base_url] = time.monotonic()
+            _FLOW_OPEN_FAIL_UNTIL.pop(self.base_url, None)
             return True
 
     def characters(self, *, auto_open_project: bool = True) -> List[Dict[str, Any]]:
