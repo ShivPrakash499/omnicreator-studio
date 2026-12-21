@@ -98,8 +98,14 @@ logger = logging.getLogger("omni_studio.agent3")
 # - Local multi-core desktop (macOS / Windows / >=4-core Linux dev): allow 3 parallel FFmpeg encodes (~3x speedup!)
 # - Tiny 1-2 vCPU cloud containers (Streamlit Community Cloud): serialize to 1 to avoid Linux OOM SIGKILL.
 _HOST_CPUS = os.cpu_count() or 2
-_DEFAULT_FFMPEG_CONCURRENCY = 3 if (_HOST_CPUS >= 4 and (os.name != "posix" or hasattr(os, "uname") and os.uname().sysname == "Darwin")) else (2 if _HOST_CPUS >= 6 else 1)
+_DEFAULT_FFMPEG_CONCURRENCY = (
+    4
+    if (_HOST_CPUS >= 8 and (os.name != "posix" or hasattr(os, "uname") and os.uname().sysname == "Darwin"))
+    else (3 if (_HOST_CPUS >= 4 and (os.name != "posix" or hasattr(os, "uname") and os.uname().sysname == "Darwin")) else (2 if _HOST_CPUS >= 6 else 1))
+)
 _FFMPEG_ENCODE_LOCK = threading.Semaphore(_DEFAULT_FFMPEG_CONCURRENCY)
+_IMG_MODEL_429_LOCK = threading.Lock()
+_IMG_MODEL_429_UNTIL: Dict[str, float] = {}
 _LOW_RAM_X264_ARGS: List[str] = [
     "-threads", "2",
     "-x264-params", "rc-lookahead=10:sync-lookahead=0:threads=2",
@@ -1070,13 +1076,19 @@ def generate_scene_keyframe_image(
 
     last_err = "no image returned"
     v_creds, v_proj = get_vertex_adc_credentials()
-    gemini_img_models = get_nano_banana_model_chain(nano_banana_tier)
+    raw_img_models = list(get_nano_banana_model_chain(nano_banana_tier))
+    with _IMG_MODEL_429_LOCK:
+        _now_m = _time.monotonic()
+        healthy_models = [m for m in raw_img_models if _now_m >= _IMG_MODEL_429_UNTIL.get(m, 0.0)]
+        cooled_models = [m for m in raw_img_models if _now_m < _IMG_MODEL_429_UNTIL.get(m, 0.0)]
+    gemini_img_models = healthy_models + cooled_models
     if v_creds is not None and v_proj:
-        for m_kf in gemini_img_models:
+        for m_idx, m_kf in enumerate(gemini_img_models):
             try_char_ref = has_char_ref
-            for attempt in range(1, 4):
+            has_next_tier = m_idx < (len(gemini_img_models) - 1)
+            for attempt in range(1, 3):
                 try:
-                    _pace_vertex_image_call(2.2)
+                    _pace_vertex_image_call(0.55)
                     client = get_genai_client(config.gemini_api_key, location="global")
                     if try_char_ref and active_refs:
                         kf_contents: Any = [
@@ -1110,19 +1122,24 @@ def generate_scene_keyframe_image(
                     if try_char_ref:
                         try_char_ref = False
                         continue
-                    if attempt < 3:
-                        _time.sleep(4.0 * attempt)
-                        continue
                     break
                 except BudgetLimitExceededError:
                     raise
                 except Exception as kf_exc:
                     last_err = f"{m_kf}: {kf_exc}"
                     err_low = str(kf_exc).lower()
-                    if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout", "unavailable")) and attempt < 3:
-                        _time.sleep([5.0, 12.0, 24.0][min(attempt - 1, 2)])
-                        continue
-                    if try_char_ref and attempt < 3:
+                    if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout", "unavailable")):
+                        # Mark this tier rate-limited for 45s and fail over IMMEDIATELY to the next healthy Nano Banana tier!
+                        with _IMG_MODEL_429_LOCK:
+                            _IMG_MODEL_429_UNTIL[m_kf] = _time.monotonic() + 45.0
+                        if has_next_tier:
+                            logger.info("Scene %d (%s) hit 429/503; failing over immediately to next Nano Banana tier.", scene.scene_index, m_kf)
+                            break
+                        if attempt < 2:
+                            _time.sleep(3.5)
+                            continue
+                        break
+                    if try_char_ref and attempt < 2:
                         logger.info("Scene %d keyframe (%s) retrying text-only after error: %s", scene.scene_index, m_kf, kf_exc)
                         try_char_ref = False
                         continue
@@ -1134,7 +1151,7 @@ def generate_scene_keyframe_image(
         for m_im, est_cost in (("imagen-3.0-generate-002", 0.04), ("imagen-3.0-fast-generate-001", 0.02)):
             for attempt in range(1, 3):
                 try:
-                    _pace_vertex_image_call(2.2)
+                    _pace_vertex_image_call(0.55)
                     v_us = get_genai_client(config.gemini_api_key, location="us-central1")
                     im_resp = v_us.models.generate_images(
                         model=m_im,
@@ -1503,26 +1520,28 @@ def _animate_still_image_cinematic(
             # Diagonal cinema drift + zoom
             zp = f"z='min(zoom+{step_z * 0.85:.6f},1.15)':x='max(0,min(iw-iw/zoom,(iw-iw/zoom)*(on/{max(1, n_fr - 1):.1f})))':y='max(0,min(ih-ih/zoom,(ih-ih/zoom)*(on/{max(1, n_fr - 1):.1f})))'"
 
-        grade_fx = "eq=contrast=1.06:saturation=1.10,vignette=PI/5"
+        # Apply color/sharpen ONCE to the static image BEFORE zoompan (240x less filter CPU vs per-frame!)
+        pre_fx = "eq=contrast=1.06:saturation=1.10"
+        post_fx = "vignette=PI/5"
         if is_motion_comic:
-            # Motion-Comic Panel FX: crisp ink-line unsharp, vivid graphic-novel color pop & genre-matched ink+accent border!
+            # Motion-Comic Panel FX: crisp ink-line unsharp & punchy color baked once pre-zoompan + sharp border!
             b_outer = max(10, int(min(w, h) * 0.015))
             b_inner_off = b_outer + 3
             comic_prof = get_comic_style_profile(cinema_preset, niche)
             accent_box_hex = comic_prof.get("border_hex", "0xF59E0B")
-            grade_fx = (
-                "unsharp=5:5:0.85:5:5:0.0,"
-                "eq=contrast=1.12:saturation=1.22,"
+            pre_fx = "unsharp=5:5:0.85:5:5:0.0,eq=contrast=1.12:saturation=1.22"
+            post_fx = (
                 "vignette=PI/5,"
                 f"drawbox=x=0:y=0:w={w}:h={h}:color=0x090D16@1.0:t={b_outer},"
                 f"drawbox=x={b_inner_off}:y={b_inner_off}:w={w - b_inner_off * 2}:h={h - b_inner_off * 2}:color={accent_box_hex}@0.90:t=3"
             )
         elif style == "dramatic_zoom_fx":
-            grade_fx = "eq=contrast=1.09:saturation=1.14,noise=alls=3:allf=t+u,vignette=PI/4"
+            pre_fx = "eq=contrast=1.09:saturation=1.14"
+            post_fx = "noise=alls=3:allf=t+u,vignette=PI/4"
 
         vf = (
-            f"{pre_scale},zoompan={zp}:d={n_fr}:s={w}x{h}:fps={fps},"
-            f"{grade_fx},fade=t=in:st=0:d={fade_d:.3f},fade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
+            f"{pre_scale},{pre_fx},zoompan={zp}:d={n_fr}:s={w}x{h}:fps={fps},"
+            f"{post_fx},fade=t=in:st=0:d={fade_d:.3f},fade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
             f"setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p"
         )
         cmd = [
@@ -1537,7 +1556,7 @@ def _animate_still_image_cinematic(
         "-bf", "0", "-g", str(fps),
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
         "-an",
-        "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21",
         *_LOW_RAM_X264_ARGS,
         str(output_mp4),
     ])
@@ -2980,7 +2999,7 @@ def run_agent3_media_pipeline(
 
     # Parallel visual normalization/generation bounded safely by eff_parallel & _FFMPEG_ENCODE_LOCK semaphore
     gc.collect()
-    vis_workers = max(1, min(4, eff_parallel)) if _DEFAULT_FFMPEG_CONCURRENCY > 1 else (1 if (reuse_existing_clips or using_sewn_master) else 2)
+    vis_workers = max(2, min(6, eff_parallel + 2)) if _DEFAULT_FFMPEG_CONCURRENCY > 1 else (1 if (reuse_existing_clips or using_sewn_master) else 2)
     engine_counts: Dict[str, int] = {}
     with ThreadPoolExecutor(max_workers=vis_workers) as pool:
         futs = [pool.submit(_render_vis, sc) for sc in scenes]

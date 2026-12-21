@@ -1167,7 +1167,7 @@ def _try_flow_mcp_thumbnail(
                 jids = [str(j["id"]) for j in jobs if isinstance(j, dict) and j.get("id")]
                 if not jids:
                     continue
-                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=240)
+                done_jobs = _poll_jobs_until_done(client, jids, max_wait_s=75)
                 for dj in done_jobs:
                     if dj.get("status") != "done":
                         continue
@@ -1195,8 +1195,9 @@ def _call_ai_image_generation(
     """Calls highest available Nano Banana tier (`Pro -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
     ar = (aspect_ratio or "16:9").strip() or "16:9"
     valid_refs = [Path(p) for p in (reference_paths or []) if p and Path(p).exists()]
-    # Prefer 0-credit local Google Flow Nano Banana whenever Flow MCP is running and no face refs need multimodal upload
-    if not valid_refs and (prefer_flow_local or bool((flow_mcp_url or "").strip())):
+    # Only route through local Google Flow (slow sequential queue) when caller explicitly prefers Flow
+    # OR when no Vertex/Gemini cloud key is configured (avoids 3-5 min stalls on cloud/batch renders!).
+    if not valid_refs and prefer_flow_local:
         f_bytes, f_eng = _try_flow_mcp_thumbnail(
             prompt=prompt,
             flow_mcp_url=flow_mcp_url,
@@ -1207,7 +1208,7 @@ def _call_ai_image_generation(
             return f_bytes, f_eng
 
     if not config.has_valid_gemini_key:
-        if not prefer_flow_local and not (flow_mcp_url or "").strip():
+        if not prefer_flow_local:
             return _try_flow_mcp_thumbnail(
                 prompt=prompt,
                 flow_mcp_url=flow_mcp_url,
