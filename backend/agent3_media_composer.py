@@ -1029,7 +1029,7 @@ def generate_scene_keyframe_image(
     allow_fallback_plate: bool = False,
     nano_banana_tier: str = "highest",
     flow_mcp_url: str = "",
-    allow_flow_local: bool = True,
+    allow_flow_local: bool = False,
     config: OmniStudioConfig,
     database: Optional[OmniDatabase] = None,
 ) -> Tuple[Path, str]:
@@ -1144,8 +1144,10 @@ def generate_scene_keyframe_image(
             f"{lock_header} Render a photorealistic {aspect_ratio} theatrical movie still.{char_note}\n\n{kf_prompt}"
         )
 
-    # Priority 1: Local 0-credit Google Flow MCP Nano Banana (2K upscaled, zero Vertex 429s!)
-    if allow_flow_local:
+    # Priority 1: Local 0-credit Google Flow MCP Nano Banana ONLY when explicitly requested OR when no
+    # Vertex/Gemini cloud credentials exist (prevents 3 parallel scene threads from stacking 120s behind
+    # Flow's 45s per-job pacing — use batched `flow-hybrid` / `FlowBackdropBatchPrefetcher` for bulk Flow!).
+    if allow_flow_local or not config.has_valid_gemini_key:
         flow_ref_paths = [
             str(r.get("portrait_path") or "")
             for r in active_refs
