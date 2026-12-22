@@ -131,6 +131,7 @@ from backend.agent3_media_composer import (
 )
 from backend.agent4_youtube_publisher import (
     attach_thumbnail_to_published_video,
+    build_related_videos_description_block,
     build_short_funnel_description,
     build_youtube_oauth_url,
     create_youtube_playlist,
@@ -146,12 +147,14 @@ from backend.agent4_youtube_publisher import (
     list_connected_youtube_channels,
     list_recent_channel_videos,
     list_user_youtube_playlists,
+    post_youtube_top_comment,
     push_youtube_localizations_and_captions,
     resolve_guaranteed_short_title,
     run_agent4_youtube_publish,
     sync_connected_youtube_channels_metadata,
     update_youtube_channel_branding,
 )
+from render_engine.channel_intro import resolve_channel_intro_theme
 from backend.multilang_dubbing import (
     DUB_LANGUAGE_PRESETS,
     GLOBAL_DUB_LANGUAGES,
@@ -2592,6 +2595,32 @@ def _render_series_engine_hub() -> None:
                     key="series_new_bgm",
                 )
 
+            sc_6, sc_7 = st.columns([1.4, 1.0])
+            with sc_6:
+                ser_fmt_labels = {
+                    "long_and_short": "📺 Long-Form Series (16:9 + 3 Shorts/Ep)",
+                    "short_only": "📱 Vertical Shorts Series (9:16 Only)",
+                }
+                if st.session_state.get("series_new_format") not in ser_fmt_labels:
+                    st.session_state["series_new_format"] = "long_and_short"
+                s_fmt_in = st.selectbox(
+                    "Series Video Format:",
+                    options=list(ser_fmt_labels.keys()),
+                    format_func=lambda k: ser_fmt_labels.get(k, k),
+                    key="series_new_format",
+                    help="Choose whether episodes in this series default to Full-Length 16:9 videos (with 3 Shorts) or standalone 9:16 Vertical Shorts (30–60s). You can still override per episode!",
+                )
+            with sc_7:
+                s_target_eps_in = st.number_input(
+                    "Planned Season Episodes (0 = Open-Ended):",
+                    min_value=0,
+                    max_value=50,
+                    value=0,
+                    step=1,
+                    key="series_new_target_eps",
+                    help="Leave at 0 for an ongoing open-ended series (create episodes one-by-one as long as you want), or enter a Season target like 6, 10, or 12 episodes.",
+                )
+
             if st.button("✨ Generate Series Bible & Cast On-the-Fly", type="primary", use_container_width=True, key="series_btn_create"):
                 if not s_title_in.strip():
                     st.warning("Enter a Series Title first.")
@@ -2612,6 +2641,8 @@ def _render_series_engine_hub() -> None:
                             bgm_preset=s_bgm_in,
                             num_characters=s_cast_cnt,
                             series_id=new_sid,
+                            video_format=s_fmt_in,
+                            target_episodes=int(s_target_eps_in),
                             config=cfg,
                         )
                         db.update_series_bible(new_sid, bible_obj.model_dump())
@@ -2621,6 +2652,7 @@ def _render_series_engine_hub() -> None:
                         st.session_state["omni_language"] = s_lang_in
                         st.session_state["omni_cinema_preset"] = s_cin_in
                         st.session_state["omni_bgm_preset"] = s_bgm_in
+                        st.session_state["omni_video_format"] = s_fmt_in
                         ser_st.update(label=f"✅ '{bible_obj.title}' & {len(bible_obj.characters)} Locked Characters Ready!", state="complete", expanded=False)
                     st.toast(f"🎬 '{bible_obj.title}' created with {len(bible_obj.characters)} locked characters!", icon="✅")
                     st.rerun()
@@ -2779,8 +2811,17 @@ def _render_series_engine_hub() -> None:
     # Episode Builder & Continuity Tracker
     past_eps = db.list_series_episodes(picked_sid)
     next_ep_default = (max((int(e.get("episode_number") or 0) for e in past_eps), default=0) + 1)
+    planned_eps_cnt = int(getattr(bible, "target_episodes", 0) or 0)
+    default_ser_fmt = str(getattr(bible, "video_format", "long_and_short") or "long_and_short")
+    season_badge = (
+        f" · Season Target: {len(past_eps)}/{planned_eps_cnt} Ep"
+        if planned_eps_cnt > 0
+        else f" · Open-Ended Series ({len(past_eps)} Ep created)"
+    )
+    fmt_badge = "📱 Shorts (9:16)" if default_ser_fmt == "short_only" else "📺 Long-Form + Shorts (16:9)"
     with st.container(border=True):
         st.markdown(f"#### 📺 Episode Builder · {bible.title}")
+        st.caption(f"Default Format: **{fmt_badge}**{season_badge} — episodes stay connected automatically via cliffhanger continuity.")
         if past_eps:
             with st.expander(f"📚 Previously Created Episodes ({len(past_eps)})", expanded=False):
                 for ep_r in past_eps:
@@ -2792,10 +2833,18 @@ def _render_series_engine_hub() -> None:
                             _load_project_into_session(ep_r["id"])
                             st.rerun()
 
-        ep_c1, ep_c2, ep_c3 = st.columns([0.8, 2.2, 0.9])
+        ep_fmt_map = {
+            "long_and_short": "📺 Long-Form (16:9 + 3 Shorts)",
+            "short_only": "📱 Vertical Short Only (9:16)",
+        }
+        ep_fmt_key = f"series_ep_fmt_{picked_sid}"
+        if st.session_state.get(ep_fmt_key) not in ep_fmt_map:
+            st.session_state[ep_fmt_key] = default_ser_fmt if default_ser_fmt in ep_fmt_map else "long_and_short"
+
+        ep_c1, ep_c2, ep_c3, ep_c4 = st.columns([0.65, 1.95, 1.15, 0.9])
         with ep_c1:
             ep_num_in = st.number_input(
-                "Episode #:",
+                "Ep #:",
                 min_value=1,
                 max_value=999,
                 value=next_ep_default,
@@ -2805,18 +2854,39 @@ def _render_series_engine_hub() -> None:
         with ep_c2:
             ep_topic_in = st.text_input(
                 "Episode Premise / Title Concept:",
-                placeholder="e.g., The Midnight Arms Deal at Garrison Tavern, Breaking the Infirmary Vent...",
+                placeholder="e.g., Bal Krishna Outsmarts Putana, The Midnight Arms Deal...",
                 key=f"series_ep_topic_{picked_sid}",
             )
         with ep_c3:
-            ep_dur_in = st.slider(
-                "Length (min):",
-                min_value=1.0,
-                max_value=8.0,
-                value=6.0,
-                step=0.5,
-                key=f"series_ep_dur_{picked_sid}",
+            ep_fmt_in = st.selectbox(
+                "Episode Format:",
+                options=list(ep_fmt_map.keys()),
+                format_func=lambda k: ep_fmt_map.get(k, k),
+                key=ep_fmt_key,
             )
+            # Persist format toggle back onto Series Bible when changed cleanly
+            if ep_fmt_in != default_ser_fmt:
+                bible.video_format = ep_fmt_in  # type: ignore[assignment]
+                db.update_series_bible(picked_sid, bible.model_dump())
+        with ep_c4:
+            if ep_fmt_in == "short_only":
+                ep_short_sec = st.selectbox(
+                    "Short Length:",
+                    options=[30, 45, 60, 90],
+                    index=1,
+                    format_func=lambda s: f"{s}s Short",
+                    key=f"series_ep_sh_dur_{picked_sid}",
+                )
+                ep_dur_in = round(float(ep_short_sec) / 60.0, 2)
+            else:
+                ep_dur_in = st.slider(
+                    "Length (min):",
+                    min_value=1.0,
+                    max_value=10.0,
+                    value=6.0,
+                    step=0.5,
+                    key=f"series_ep_dur_{picked_sid}",
+                )
 
         ep_ctx_preview = build_series_episode_context(bible, int(ep_num_in))
         default_prev_cliff = ep_ctx_preview.get("previous_cliffhanger") or ep_ctx_preview.get("previous_episode_recap") or ""
@@ -2842,16 +2912,18 @@ def _render_series_engine_hub() -> None:
                 st.session_state["omni_language"] = bible.language_tone if bible.language_tone in SUPPORTED_LANGUAGES else SUPPORTED_LANGUAGES[0]
                 st.session_state["omni_cinema_preset"] = bible.cinema_preset if bible.cinema_preset in CINEMA_STYLE_PRESETS else DEFAULT_CINEMA_PRESET
                 st.session_state["omni_bgm_preset"] = bible.bgm_preset if bible.bgm_preset in BGM_SCORE_PRESETS else DEFAULT_BGM_PRESET
+                st.session_state["omni_video_format"] = ep_fmt_in
                 st.session_state["omni_target_minutes"] = float(ep_dur_in)
                 st.session_state["omni_episode_number"] = int(ep_num_in)
 
-                with st.status(f"🎞️ Scripting {bible.title} · Episode {int(ep_num_in):02d}...", expanded=True) as ep_st:
-                    st.write("🔍 Crafting inverted cold open, retention beats & cliffhanger with locked cast...")
+                with st.status(f"🎞️ Scripting {bible.title} · Episode {int(ep_num_in):02d} ({'9:16 Short' if ep_fmt_in == 'short_only' else '16:9 Long-Form'})...", expanded=True) as ep_st:
+                    st.write("🔍 Crafting curiosity cold-open hook, retention beats & cliffhanger with locked cast...")
                     a1_ep = run_agent1_seo_and_storyboard(
                         topic=ep_topic_in.strip(),
                         niche=st.session_state["omni_niche"],
                         language_tone=st.session_state["omni_language"],
                         target_duration_minutes=float(ep_dur_in),
+                        video_format=ep_fmt_in,
                         series_context=ser_ctx,
                         config=cfg,
                     )
@@ -6710,6 +6782,48 @@ elif step == 3:
                     help="Turn OFF if you plan to attach multiple dubbed audio tracks on one YouTube video so Spanish/German/Hindi/Tamil viewers use YouTube native CC captions instead of hardcoded text.",
                     key="opt_burn_subtitles_s3",
                 )
+                is_short_only_intro_chk = getattr(a1, "video_format", "long_and_short") == "short_only"
+                enable_channel_intro_s3 = (
+                    False
+                    if is_short_only_intro_chk
+                    else st.checkbox(
+                        "🎬 Insert Channel Theme Intro Bumper After Opening Hook (~3s)",
+                        value=True,
+                        help="Automatically stitches your channel's consistent theme intro right after Scene 1's high-energy cold-open hook and before Scene 2's main content (0 credits, cached per channel).",
+                        key="opt_enable_channel_intro_s3",
+                    )
+                )
+                if enable_channel_intro_s3:
+                    _intro_ch_name = (
+                        st.session_state.get("omni_channel_title")
+                        or str((db.get_project(pid) or {}).get("target_channel_title") or "")
+                        or a1.niche
+                    )
+                    _intro_th = resolve_channel_intro_theme(_intro_ch_name, a1.niche)
+                    _intro_slug = sanitize_slug(_intro_ch_name or str(_intro_th["theme_key"]), 36) or str(_intro_th["theme_key"])
+                    _intros_dir = cfg.projects_dir.parent / "channel_intros"
+                    _custom_intro_p = _intros_dir / f"{_intro_slug}_custom_intro.mp4"
+                    with st.expander(f"🎨 Channel Intro Settings ({_intro_th['display_name']})", expanded=False):
+                        if _custom_intro_p.exists() and _custom_intro_p.stat().st_size > 8192:
+                            st.success("✅ Custom uploaded channel intro active for all long-form videos on this channel!")
+                            if st.button("🔄 Revert to Auto-Generated Theme Intro", key=f"btn_rm_custom_intro_{_intro_slug}_{pid}"):
+                                _custom_intro_p.unlink(missing_ok=True)
+                                st.rerun()
+                        else:
+                            st.caption(
+                                f"Auto-generating a 3.0s **{_intro_th['display_name']}** animated intro matching your channel theme & signature audio sting (0 credits). "
+                                "Or upload your own reusable `.mp4` intro below:"
+                            )
+                        up_intro_mp4 = st.file_uploader(
+                            "Upload Custom Channel Intro (.mp4, 2–7s):",
+                            type=["mp4", "mov"],
+                            key=f"up_ch_intro_{_intro_slug}_{pid}",
+                        )
+                        if up_intro_mp4 is not None:
+                            _intros_dir.mkdir(parents=True, exist_ok=True)
+                            _custom_intro_p.write_bytes(up_intro_mp4.getvalue())
+                            st.toast(f"Saved reusable custom intro for {_intro_th['display_name']}!", icon="🎬")
+                            st.rerun()
 
             st.markdown("**⚡ Parallel Speed & 📱 Multi-Shorts Extraction:**")
             is_short_only_shared = getattr(a1, "video_format", "long_and_short") == "short_only"
@@ -7087,6 +7201,8 @@ elif step == 3:
                             "bgm_duck_db": selected_bgm_duck_db,
                             "enable_foley_sfx": enable_foley_sfx,
                             "burn_subtitles": bool(burn_subtitles_s3),
+                            "enable_channel_intro": bool(enable_channel_intro_s3),
+                            "channel_title_override": str(st.session_state.get("omni_channel_title") or ""),
                             "reuse_existing_clips": False,
                             "include_avatar_in_thumbnail": include_avatar_thumb,
                             "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -7455,6 +7571,8 @@ elif step == 3:
                                 "bgm_duck_db": selected_bgm_duck_db,
                                 "enable_foley_sfx": enable_foley_sfx,
                                 "burn_subtitles": bool(burn_subtitles_s3),
+                                "enable_channel_intro": bool(enable_channel_intro_s3),
+                                "channel_title_override": str(st.session_state.get("omni_channel_title") or ""),
                                 "reuse_existing_clips": False,
                                 "include_avatar_in_thumbnail": include_avatar_thumb,
                                 "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -8155,6 +8273,8 @@ elif step == 3:
                             "bgm_duck_db": selected_bgm_duck_db,
                             "enable_foley_sfx": enable_foley_sfx,
                             "burn_subtitles": bool(burn_subtitles_s3),
+                            "enable_channel_intro": bool(enable_channel_intro_s3),
+                            "channel_title_override": str(st.session_state.get("omni_channel_title") or ""),
                             "reuse_existing_clips": bool(resume_stitch),
                             "include_avatar_in_thumbnail": include_avatar_thumb,
                             "avatar_thumbnail_mode": avatar_thumb_mode,
@@ -8753,6 +8873,16 @@ elif step == 4:
                         f"📺 **Full-Length Video Live:** [{resolved_long_url}]({resolved_long_url})  ·  "
                         f"[Open in Studio]({resolved_long_studio})"
                     )
+                    if resolved_long_vid and creds is not None:
+                        _icard_sec = getattr(a3, "i_card_cue_sec", None)
+                        _icard_ts = format_timestamp(float(_icard_sec)) if _icard_sec is not None else "mid-video (~45%)"
+                        _icard_lbl = str(getattr(a3, "i_card_cue_label", "") or "").strip()
+                        _studio_editor_url = f"https://studio.youtube.com/video/{resolved_long_vid}/editor"
+                        st.info(
+                            f"ℹ️ **YouTube `i`-Button Card & End-Screen Helper** *(YouTube API doesn't expose Info Cards programmatically — 1 click opens the exact editor!)*\n\n"
+                            f"- **Exact `i`-Button Cue Timestamp:** `{_icard_ts}`" + (f" ({_icard_lbl})" if _icard_lbl else "") + "\n"
+                            f"- 👉 **[Open Info Cards & End-Screen Editor in YouTube Studio]({_studio_editor_url})**"
+                        )
                     thumb_p_s4 = Path(a3.thumbnail_16x9_path)
                     if resolved_long_vid and thumb_p_s4.exists() and creds is not None:
                         if st.button(
@@ -8860,14 +8990,64 @@ elif step == 4:
                     max_chars=100,
                     key=f"pub_long_title_{pid}",
                 )
+                # Build channel + same-series Related Video candidates for auto-linking in Description & Top Comment!
+                rel_candidates_map: Dict[str, Dict[str, str]] = {}
+                default_rel_labels: List[str] = []
+                # Priority 1: Already-published episodes from the SAME Series
+                if getattr(a1, "series_id", ""):
+                    for _ser_ep in db.list_series_episodes(a1.series_id):
+                        _svid = str(_ser_ep.get("youtube_video_id") or "").strip()
+                        if _svid and _svid != resolved_long_vid:
+                            _slbl = f"🎞️ Ep {int(_ser_ep.get('episode_number') or 0):02d}: {str(_ser_ep.get('topic') or '')[:52]} ({_svid})"
+                            if _slbl not in rel_candidates_map:
+                                rel_candidates_map[_slbl] = {"video_id": _svid, "title": str(_ser_ep.get("topic") or "Series Episode")}
+                                if len(default_rel_labels) < 2:
+                                    default_rel_labels.append(_slbl)
+                # Priority 2: Recent published long videos on the target YouTube channel
+                for _rv in recent_long_videos:
+                    _rvid = str(_rv.get("video_id") or "").strip()
+                    if not _rvid or _rvid == resolved_long_vid:
+                        continue
+                    if any(v["video_id"] == _rvid for v in rel_candidates_map.values()):
+                        continue
+                    _rlbl = f"📺 {str(_rv.get('title') or '')[:58]} ({_rvid})"
+                    rel_candidates_map[_rlbl] = {"video_id": _rvid, "title": str(_rv.get("title") or "Related Video")}
+                    if len(default_rel_labels) < 2:
+                        default_rel_labels.append(_rlbl)
+
+                picked_rel_labels: List[str] = []
+                if rel_candidates_map:
+                    picked_rel_labels = st.multiselect(
+                        "🔗 Related Videos to Auto-Link in Description & Top Comment (Watch Next):",
+                        options=list(rel_candidates_map.keys()),
+                        default=default_rel_labels,
+                        max_selections=4,
+                        key=f"pub_rel_vids_{active_ch_id_s4}_{pid}",
+                        help="Selected videos are automatically embedded as clickable YouTube links in your Description and optional pinned-ready Top Comment!",
+                    )
+                selected_related_vids = [rel_candidates_map[lbl] for lbl in picked_rel_labels if lbl in rel_candidates_map]
+                auto_post_comment_s4 = st.checkbox(
+                    "💬 Auto-Post Constructive Discussion Question & Related Video Links as Top Comment",
+                    value=bool(selected_related_vids),
+                    help="Posts a discussion question + clickable Watch Next links under your video right after publishing (works on Public / Unlisted videos; pin it in 1 click in Studio).",
+                    key=f"pub_auto_comment_{pid}",
+                )
+
                 base_long_desc = a1.seo_description
                 if a3.exact_chapters_text and "00:00" not in base_long_desc:
                     base_long_desc = f"{base_long_desc}\n\n⏱️ CHAPTERS:\n{a3.exact_chapters_text}"
+                if selected_related_vids:
+                    _rv_preview = build_related_videos_description_block(
+                        selected_related_vids,
+                        language_tone=a1.language_tone,
+                    )
+                    if _rv_preview and "WATCH NEXT" not in base_long_desc:
+                        base_long_desc = f"{base_long_desc}\n\n{_rv_preview}"
                 long_desc = st.text_area(
-                    "Full Video Description (includes Chapters):",
+                    "Full Video Description (includes Chapters & Related Video Links):",
                     value=base_long_desc,
-                    height=145,
-                    key=f"pub_long_desc_{pid}",
+                    height=165,
+                    key=f"pub_long_desc_{pid}_{len(selected_related_vids)}",
                 )
 
                 pc1, pc2, pc3 = st.columns(3)
@@ -8933,6 +9113,8 @@ elif step == 4:
                             "playlist_id": None if sel_long_pl_id == "NONE" else sel_long_pl_id,
                             "channel_id": active_ch_id_s4 or None,
                             "is_short": False,
+                            "related_videos": selected_related_vids,
+                            "auto_post_related_comment": bool(auto_post_comment_s4),
                             "default_language": infer_youtube_default_language(a1.language_tone),
                             "config": cfg,
                             "db": db,

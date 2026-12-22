@@ -1334,6 +1334,80 @@ def _sanitize_youtube_text(text: str, max_len: int) -> str:
     return cleaned[:max_len].strip()
 
 
+def build_related_videos_description_block(
+    related_videos: Sequence[Dict[str, str]],
+    *,
+    playlist_id: str = "",
+    language_tone: str = "",
+) -> str:
+    """
+    Formats a clean clickable `📺 WATCH NEXT / RELATED VIDEOS` block for YouTube descriptions
+    from channel/series videos (`[{'video_id': '...', 'title': '...'}]`).
+    """
+    lang_low = (language_tone or "").lower()
+    is_hinglish = "hinglish" in lang_low
+    is_hindi = "hindi" in lang_low and not is_hinglish
+    header = (
+        "📺 संबंधित वीडियो ज़रूर देखें (WATCH NEXT):"
+        if is_hindi
+        else ("📺 YEH RELATED VIDEOS BHI DEKHO (WATCH NEXT):" if is_hinglish else "📺 WATCH NEXT / RELATED VIDEOS:")
+    )
+    lines: List[str] = []
+    seen: set = set()
+    for rv in related_videos or []:
+        vid = extract_youtube_video_id(str(rv.get("video_id") or rv.get("url") or ""))
+        if not vid or vid in seen:
+            continue
+        seen.add(vid)
+        rtitle = _sanitize_youtube_text(str(rv.get("title") or "Related Video"), 88)
+        lines.append(f"▶ {rtitle}: https://youtu.be/{vid}")
+        if len(lines) >= 4:
+            break
+    pl_clean = (playlist_id or "").strip()
+    if pl_clean and pl_clean != "NONE":
+        lines.append(f"📂 Full Series / Playlist: https://www.youtube.com/playlist?list={pl_clean}")
+    if not lines:
+        return ""
+    return f"{header}\n" + "\n".join(lines)
+
+
+def post_youtube_top_comment(
+    creds: Credentials,
+    video_id: str,
+    comment_text: str,
+) -> Optional[str]:
+    """
+    Posts a constructive discussion & related-videos top comment under a published YouTube video
+    via YouTube Data API v3 `commentThreads.insert` (powered by `youtube.force-ssl` scope).
+    Returns the created comment thread ID on success, or None (non-fatal if comments are off or video is private).
+    """
+    txt = _sanitize_youtube_text(comment_text, 2000)
+    if not txt or not (video_id or "").strip():
+        return None
+    try:
+        resp = requests.post(
+            "https://www.googleapis.com/youtube/v3/commentThreads",
+            params={"part": "snippet"},
+            headers={
+                "Authorization": f"Bearer {creds.token}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "snippet": {
+                    "videoId": video_id.strip(),
+                    "topLevelComment": {"snippet": {"textOriginal": txt}},
+                }
+            },
+            timeout=15.0,
+        )
+        if resp.status_code in (200, 201):
+            return str(resp.json().get("id") or "")
+        logger.info("YouTube top comment skipped (HTTP %s): %s", resp.status_code, resp.text[:180])
+    except Exception as exc:
+        logger.info("YouTube top comment post skipped: %s", exc)
+    return None
+
+
 def build_short_funnel_description(
     *,
     topic: str,
@@ -1469,6 +1543,9 @@ def run_agent4_youtube_publish(
     category_id: str = "27",
     is_short: bool = False,
     linked_long_video_url: Optional[str] = None,
+    related_videos: Optional[List[Dict[str, str]]] = None,
+    auto_post_related_comment: bool = False,
+    related_comment_text: str = "",
     default_language: str = "",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
@@ -1496,21 +1573,48 @@ def run_agent4_youtube_publish(
         )
     target_ch_name = (ch_rec or {}).get("channel_title") or "Connected YouTube Channel"
 
+    proj_rec = database.get_project(project_id) if project_id else None
+    proj_a1 = (proj_rec or {}).get("agent1_data") if isinstance((proj_rec or {}).get("agent1_data"), dict) else {}
+
     final_desc = description.strip()
+    linked_related_ids: List[str] = []
     if is_short:
         # Ensure the linked Full-Length YouTube URL is ALWAYS embedded in the Short's description!
         linked_clean = (linked_long_video_url or "").strip()
         if linked_clean and linked_clean not in final_desc:
             final_desc = f"🎬 Watch Full Video: {linked_clean}\n\n{final_desc}".strip()
+        if related_videos:
+            rv_blk = build_related_videos_description_block(
+                related_videos,
+                playlist_id=playlist_id or "",
+                language_tone=str(proj_a1.get("language_tone") or default_language),
+            )
+            if rv_blk and "youtu.be/" not in final_desc:
+                final_desc = f"{final_desc}\n\n{rv_blk}".strip()
+            linked_related_ids = [
+                extract_youtube_video_id(str(rv.get("video_id") or rv.get("url") or ""))
+                for rv in related_videos
+                if extract_youtube_video_id(str(rv.get("video_id") or rv.get("url") or ""))
+            ]
         if "#shorts" not in final_desc.lower():
             final_desc = f"{final_desc}\n\n#Shorts".strip()
     else:
-        # Ensure exact scene-based chapters are embedded in the Long Video description
+        # Ensure exact scene-based chapters & clickable Related Videos are embedded in the Long Video description
         if exact_chapters_text.strip() and "00:00" not in final_desc:
             final_desc = f"{final_desc}\n\n⏱️ CHAPTERS:\n{exact_chapters_text.strip()}"
-
-    proj_rec = database.get_project(project_id) if project_id else None
-    proj_a1 = (proj_rec or {}).get("agent1_data") if isinstance((proj_rec or {}).get("agent1_data"), dict) else {}
+        if related_videos:
+            rv_blk = build_related_videos_description_block(
+                related_videos,
+                playlist_id=playlist_id or "",
+                language_tone=str(proj_a1.get("language_tone") or default_language),
+            )
+            if rv_blk and "WATCH NEXT" not in final_desc:
+                final_desc = f"{final_desc}\n\n{rv_blk}".strip()
+            linked_related_ids = [
+                extract_youtube_video_id(str(rv.get("video_id") or rv.get("url") or ""))
+                for rv in related_videos
+                if extract_youtube_video_id(str(rv.get("video_id") or rv.get("url") or ""))
+            ]
     proj_fallback_title = str(
         proj_a1.get("selected_title")
         or ((proj_a1.get("title_options") or [""])[0] if isinstance(proj_a1.get("title_options"), list) else "")
@@ -1630,6 +1734,24 @@ def run_agent4_youtube_publish(
         _on_progress(99, "Adding video to playlist...")
         _add_video_to_playlist(creds, video_id, playlist_id)
 
+    pinned_comment_id: Optional[str] = None
+    if auto_post_related_comment and effective_privacy != "private":
+        c_txt = (related_comment_text or "").strip()
+        if not c_txt:
+            rv_c = build_related_videos_description_block(
+                related_videos or [],
+                playlist_id=playlist_id or "",
+                language_tone=str(proj_a1.get("language_tone") or default_language),
+            )
+            q_line = (
+                (proj_a1.get("common_audience_questions") or [""])[0]
+                if isinstance(proj_a1.get("common_audience_questions"), list) and proj_a1.get("common_audience_questions")
+                else f"What surprised you most about {proj_topic or safe_title}? Drop your thoughts below!"
+            )
+            c_txt = f"💬 {q_line}\n\n{rv_c}".strip() if rv_c else f"💬 {q_line}"
+        if c_txt:
+            pinned_comment_id = post_youtube_top_comment(creds, video_id, c_txt)
+
     watch_url = f"https://www.youtube.com/shorts/{video_id}" if is_short else f"https://www.youtube.com/watch?v={video_id}"
     studio_url = f"https://studio.youtube.com/video/{video_id}/edit"
 
@@ -1682,6 +1804,8 @@ def run_agent4_youtube_publish(
         thumbnail_attached=thumb_ok,
         is_short=is_short,
         linked_long_video_url=(linked_long_video_url or "").strip() or None,
+        related_videos_linked=linked_related_ids,
+        pinned_comment_id=pinned_comment_id,
         status="Published",
         note=(
             (

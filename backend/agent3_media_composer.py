@@ -2440,6 +2440,8 @@ def run_agent3_media_pipeline(
     threejs_use_ai_director: Optional[bool] = None,
     threejs_generate_custom_js: Optional[bool] = None,
     threejs_show_callout: bool = False,
+    enable_channel_intro: bool = True,
+    channel_title_override: str = "",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent3Output:
@@ -2548,6 +2550,14 @@ def run_agent3_media_pipeline(
 
     def _synth_one(sc: SceneClipSpec) -> Tuple[int, Path, float, int, str, List[Dict[str, Any]]]:
         wav_p = audio_dir / f"scene_{sc.scene_index:03d}_voice.wav"
+        bp_low = str(getattr(sc, "beat_phase", "") or "").lower()
+        ch_low = str(getattr(sc, "chapter_label", "") or "").lower()
+        is_hype_scene = (
+            int(sc.scene_index) == 1
+            or "hook" in bp_low
+            or "climax" in bp_low
+            or "climax" in ch_low
+        )
         p, dur, eng, spk_segs = synthesize_multi_speaker_scene_voiceover(
             sc.voiceover_text,
             sc.ssml_voice_cues,
@@ -2561,6 +2571,7 @@ def run_agent3_media_pipeline(
             prefer_fast_local_tts=prefer_fast_local_tts,
             tts_engine_preference=tts_engine_preference,
             flow_mcp_url=flow_mcp_url,
+            delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
         )
         n_frames = max(cfg.fps * 3, int(math.ceil((dur + 0.35) * cfg.fps)))
         exact_dur = n_frames / float(cfg.fps)
@@ -2590,19 +2601,74 @@ def run_agent3_media_pipeline(
                 message=f"{done_cnt}/{total_scenes} voiceovers ready ({pct}%)" if done_cnt < total_scenes else f"{total_scenes} voiceovers ready",
             )
 
+    # Reusable 0-credit Channel Theme Intro Bumper inserted strictly AFTER Scene 1 (Opening Hook)
+    # and BEFORE Scene 2 (Main Content) on Long-Form 16:9 videos (skipped on Shorts for instant pacing!).
+    intro_mp4_path: Optional[Path] = None
+    intro_wav_path: Optional[Path] = None
+    intro_frames: int = 0
+    intro_dur_sec: float = 0.0
+    if (not is_short_only) and enable_channel_intro and len(scenes) >= 2:
+        try:
+            from render_engine.channel_intro import ensure_channel_theme_intro
+
+            proj_rec_intro = database.get_project(project_id) if project_id else None
+            ch_title_for_intro = (
+                (channel_title_override or "").strip()
+                or str((proj_rec_intro or {}).get("target_channel_title") or "").strip()
+            )
+            intros_root = cfg.projects_dir.parent / "channel_intros"
+            intro_mp4_path, intro_wav_path, intro_frames, intro_dur_sec = ensure_channel_theme_intro(
+                ch_title_for_intro,
+                agent1.niche,
+                intros_dir=intros_root,
+                width=target_w,
+                height=target_h,
+                fps=cfg.fps,
+                duration_sec=3.0,
+            )
+        except Exception as intro_exc:
+            logger.warning("Channel theme intro bumper skipped: %s", intro_exc)
+            intro_mp4_path = None
+            intro_wav_path = None
+            intro_frames = 0
+            intro_dur_sec = 0.0
+
     # Exact global offsets & YouTube Chapters derived from exact quantized frame counts (0.000ms drift!)
     scene_offsets: Dict[int, float] = {}
     cum_frames = 0
     chapter_seen: List[str] = []
     exact_chapter_lines: List[str] = []
-    for sc in scenes:
+    i_card_cue_sec: Optional[float] = None
+    i_card_cue_label: str = ""
+    mid_loop_fallback_sec: Optional[float] = None
+    mid_loop_fallback_lbl: str = ""
+
+    for pos_i, sc in enumerate(scenes):
+        if pos_i == 1 and intro_frames > 0:
+            cum_frames += intro_frames
         offset_sec = cum_frames / float(cfg.fps)
         scene_offsets[sc.scene_index] = offset_sec
         lbl = (sc.chapter_label or sc.beat_phase.replace("_", " ")).strip()
         if lbl and lbl not in chapter_seen:
             chapter_seen.append(lbl)
             exact_chapter_lines.append(f"{format_timestamp(offset_sec)} - {lbl}")
+        vo_low = str(sc.voiceover_text or "").lower()
+        if (not is_short_only) and pos_i >= 1:
+            if i_card_cue_sec is None and any(
+                k in vo_low for k in ("i-button", "i button", "i-बटन", "top right", "top-right", "related video", "संबंधित वीडियो")
+            ):
+                i_card_cue_sec = round(offset_sec, 1)
+                i_card_cue_label = lbl or f"Scene {sc.scene_index}"
+            elif mid_loop_fallback_sec is None and (
+                "retention" in str(sc.beat_phase or "").lower()
+                or (len(scenes) >= 4 and pos_i == len(scenes) // 2)
+            ):
+                mid_loop_fallback_sec = round(offset_sec, 1)
+                mid_loop_fallback_lbl = lbl or f"Scene {sc.scene_index}"
         cum_frames += scene_frame_counts[sc.scene_index]
+    if (not is_short_only) and i_card_cue_sec is None and mid_loop_fallback_sec is not None:
+        i_card_cue_sec = mid_loop_fallback_sec
+        i_card_cue_label = mid_loop_fallback_lbl
     total_actual_duration = round(cum_frames / float(cfg.fps), 2)
     exact_chapters_text = "\n".join(exact_chapter_lines)
 
@@ -3539,15 +3605,21 @@ def run_agent3_media_pipeline(
         )
 
         # Seamless single continuous PCM master track (exact sample-locked to video frames!)
+        # Insert Channel Theme Intro Bumper cleanly between Scene 1 (Hook) & Scene 2 (Main Content)!
         full_master_16_wav = renders_dir / "master_audio_16x9.wav"
-        concat_wav_segments(aud_16_list, full_master_16_wav)
-
-        # Frame-exact concat manifest decoded directly into ONE clean CFR H.264 stream (ZERO -c:v copy overlap!)
+        stitched_aud_16: List[Path] = []
         concat_16_lines: List[str] = []
-        for sc, vp in zip(scenes, vid_16_list):
+        for pos_s, (sc, vp, ap) in enumerate(zip(scenes, vid_16_list, aud_16_list)):
+            if pos_s == 1 and intro_mp4_path and intro_wav_path and intro_frames > 0:
+                stitched_aud_16.append(intro_wav_path)
+                concat_16_lines.append(f"file '{intro_mp4_path.resolve().as_posix()}'")
+                concat_16_lines.append(f"duration {intro_frames / float(cfg.fps):.6f}")
+            stitched_aud_16.append(ap)
             exact_d = scene_frame_counts[sc.scene_index] / float(cfg.fps)
             concat_16_lines.append(f"file '{vp.resolve().as_posix()}'")
             concat_16_lines.append(f"duration {exact_d:.6f}")
+
+        concat_wav_segments(stitched_aud_16, full_master_16_wav)
         concat_16_txt = renders_dir / "concat_16x9.txt"
         concat_16_txt.write_text("\n".join(concat_16_lines) + "\n", encoding="utf-8")
 
@@ -3603,6 +3675,7 @@ def run_agent3_media_pipeline(
             prefer_fast_local_tts=prefer_fast_local_tts,
             tts_engine_preference=tts_engine_preference,
             flow_mcp_url=flow_mcp_url,
+            delivery_mode="hook_climax_hype",
         )
         # Strictly enforce 10.0s <= Short Duration <= 20.0s!
         fitted_short_vo_wav = audio_dir / "shorts_hook_voice_fit.wav"
@@ -3758,7 +3831,7 @@ def run_agent3_media_pipeline(
                     if str(extra_shorts_framing or "auto").strip().lower() == "auto"
                     else str(extra_shorts_framing)
                 )
-                skip_open = min(18.0, total_actual_duration * 0.12) if total_actual_duration > 48.0 else 0.0
+                skip_open = min(22.0, max(intro_dur_sec + (scene_frame_counts.get(scenes[0].scene_index, 0) / float(cfg.fps)) if scenes else 0.0, total_actual_duration * 0.12)) if total_actual_duration > 48.0 else 0.0
                 extra_shorts_list = extract_viral_shorts_from_long_video(
                     final_16x9_mp4,
                     extra_out_dir,
@@ -3814,6 +3887,9 @@ def run_agent3_media_pipeline(
         generation_mode="sewn_google_flow_enriched" if using_sewn_master else render_quality,
         scene_artifacts=scene_artifacts,
         extra_shorts=extra_shorts_list,
+        intro_bumper_duration_sec=round(float(intro_dur_sec), 2),
+        i_card_cue_sec=i_card_cue_sec,
+        i_card_cue_label=i_card_cue_label,
     )
     out_dict = out.model_dump()
     database.update_project_stage(project_id, status="step3_rendered", agent3_data=out_dict)

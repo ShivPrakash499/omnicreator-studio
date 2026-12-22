@@ -294,8 +294,8 @@ def _build_dynamic_baseline_storyboard(
                 "Micro_Retention_Loop",
                 f"The Hidden Turning Point Nobody Talks About",
                 round(rem * 0.20, 1),
-                f"Introduce an unexpected twist or key inflection point in {topic}, supported by dramatic visual contrast and real-world scale.",
-                "60-90s retention loop: pose an unresolved puzzle with a dramatic lighting & perspective shift",
+                f"Introduce an unexpected twist or key inflection point in {topic}, ask viewers a constructive thought-provoking question for the comments, and point them to the related deep-dive video in the top-right 'i' button.",
+                "Mid-video curiosity loop + constructive comment prompt + top-right 'i' button related-video cue",
                 f"Moody chiaroscuro Steadicam arc shifting from shadow into radiant amber/cyan light to dramatize the hidden turning point behind {topic}, rich shallow depth of field",
             ),
             (
@@ -707,10 +707,19 @@ def run_agent1_seo_and_storyboard(
             f"2. Write 3 genuinely irresistible, SEO-rich high-CTR YouTube titles (< 70 chars each) strictly in {language_tone} and set `selected_title`.\n"
             f"3. Provide at least 22 targeted search tags in `tags` matching {language_tone} ONLY (and write `seo_description` strictly in {language_tone}).\n"
             f"4. Build {'4 rapid `storyboard_beats`' if is_short_only else '6 to 8 `storyboard_beats`'} totaling ~{target_total_sec}s:\n"
-            f"   - Beat 1 MUST be `Visual_Hook_0_45s` ({'first 5-10s instant scroll-stopper' if is_short_only else '0:00-0:45 max, immediate mystery/application'}, zero intro monologue).\n"
-            + ("" if is_short_only else "   - Include `Micro_Retention_Loop` beats every 60-90 seconds.\n")
-            + f"   - Include a `Climax_Aha` beat exposing the #1 misconception/mistake or big payoff.\n"
-            f"   - End with an `Outro_CTA` beat driving comments & subscriptions.\n"
+            f"   - Beat 1 MUST be `Visual_Hook_0_45s` — **DISTINCT COLD-OPEN MARKETING TEASER (NEVER look or sound like Chapter 1 of the main content!)**: "
+            f"{'Hit viewers in 5-8s with an explosive question and instant curiosity gap.' if is_short_only else 'Make Beat 1 a high-energy, urgent 12–22s cold-open preview that highlights the single most shocking contrast, asks a razor-sharp provocative question, sparks intense curiosity, and persuades viewers to stay all the way to the climax! Right after Scene 1 ends, the Channel Theme Intro bumper plays before Beat 2 starts the main deep-dive story — so Beat 1 must NEVER prematurely explain the main content!'}\n"
+            + (
+                ""
+                if is_short_only
+                else (
+                    "   - Include `Micro_Retention_Loop` beats every 60-90 seconds. In the mid-video `Micro_Retention_Loop` (~45-55% mark), "
+                    "explicitly instruct a **constructive, topic-specific viewer comment question** AND a natural **top-right `i` button related-video cue** "
+                    "(e.g., asking viewers their opinion/prediction in the comments and inviting them to tap the `i` button at the top-right to watch a related deep dive on this channel).\n"
+                )
+            )
+            + f"   - Include a `Climax_Aha` beat delivering an electrifying, high-conviction marketing-style peak reveal that flips expectations and rewards viewers for staying.\n"
+            f"   - End with an `Outro_CTA` beat driving constructive discussion in the comments, pointing to the related video in the `i`-button / description, & subscriptions.\n"
             f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable real-world locations, physical subjects in motion, lighting atmosphere, and {'9:16 vertical portrait' if is_short_only else '16:9 widescreen'} framing. NEVER ask for flat charts, PowerPoint slides, summary cards, wireframe grids, or text panels.\n"
             f"5. Write `hook_script_0_45s`, `climax_misconception_aha`, and `outro_cta_script` strictly and authentically in {language_tone}.\n"
             f"6. Craft `bgm_style_reference` specifically matched to the exact culture, era, and emotional soul of '{topic}' for Google Lyria-002 instrumental scoring (e.g. expressive bansuri flute, warm tanpura drone, sitar/sarangi, subtle temple pakhawaj & sweeping Indian orchestral strings for Indian devotional/mythological stories; deep cello & brass for history; analog synth for AI; strictly instrumental, zero vocals/singing).\n"

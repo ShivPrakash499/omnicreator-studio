@@ -38,6 +38,8 @@ class SeriesBible(BaseModel):
     cinema_preset: str = "🎩 Gritty 1920s Noir Crime (Peaky Blinders)"
     language_tone: str = "Hinglish (Spirited Indian Mentor)"
     bgm_preset: str = "🤖 Auto-Match Topic & Niche (Smart AI Composer)"
+    video_format: Literal["long_and_short", "short_only"] = "long_and_short"
+    target_episodes: int = 0  # 0 = Open-ended ongoing series; >0 = Planned Season episode count
     world_rules: str = ""
     characters: List[SeriesCharacterLock] = Field(default_factory=list)
     episode_summaries: List[Dict[str, Any]] = Field(default_factory=list)
@@ -222,6 +224,9 @@ class Agent3Output(BaseModel):
     generation_mode: str = "hybrid_ai_and_procedural"
     scene_artifacts: List[RenderedSceneArtifact] = Field(default_factory=list)
     extra_shorts: List[Dict[str, Any]] = Field(default_factory=list)
+    intro_bumper_duration_sec: float = 0.0
+    i_card_cue_sec: Optional[float] = None
+    i_card_cue_label: str = ""
 
 
 # ==============================================================================
@@ -241,5 +246,7 @@ class Agent4Output(BaseModel):
     thumbnail_attached: bool = False
     is_short: bool = False
     linked_long_video_url: Optional[str] = None
+    related_videos_linked: List[str] = Field(default_factory=list)
+    pinned_comment_id: Optional[str] = None
     status: str = "Published"
     note: str = ""

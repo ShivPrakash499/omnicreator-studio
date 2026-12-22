@@ -59,8 +59,10 @@ def _build_baseline_series_bible(
     *,
     cinema_preset: str,
     bgm_preset: str,
-    num_characters: int,
+    num_characters: Optional[int],
     series_id: str,
+    video_format: str = "long_and_short",
+    target_episodes: int = 0,
 ) -> SeriesBible:
     low = (sub_niche or "").lower()
     clean_title = title.strip() or "The Crimson Syndicate"
@@ -307,6 +309,7 @@ def _build_baseline_series_bible(
                 f"soft dramatic rim key light, natural skin pores, zero text, zero cameras, zero watermarks."
             )
 
+    eff_fmt = "short_only" if str(video_format or "").strip() == "short_only" else "long_and_short"
     return SeriesBible(
         series_id=series_id,
         title=clean_title,
@@ -315,6 +318,8 @@ def _build_baseline_series_bible(
         cinema_preset=cinema_preset,
         language_tone=language_tone,
         bgm_preset=bgm_preset,
+        video_format=eff_fmt,  # type: ignore[arg-type]
+        target_episodes=max(0, int(target_episodes or 0)),
         world_rules=world_rules,
         characters=selected_cast,
         episode_summaries=[],
@@ -331,15 +336,20 @@ def generate_series_bible_and_cast(
     bgm_preset: str = DEFAULT_BGM_PRESET,
     num_characters: Optional[int] = None,
     series_id: str = "",
+    video_format: str = "long_and_short",
+    target_episodes: int = 0,
     config: Optional[OmniStudioConfig] = None,
 ) -> SeriesBible:
     """
     Creates a cohesive Series World Bible + recurring locked characters on the fly.
     Pass `num_characters=None` (or `0`) for Auto mode so AI picks the natural cast size (1–6)
     directly from the series title & premise, or pass an explicit count `1..6`.
-    Falls back cleanly to a genre-accurate deterministic cast if Gemini/Vertex isn't active.
+    Supports `video_format='long_and_short'` (16:9 episodes + Shorts) or `'short_only'` (9:16 Vertical Shorts Series),
+    plus optional `target_episodes` (`0` = ongoing open-ended series, or planned Season length e.g. 5/10/12).
     """
     cfg = config or OmniStudioConfig()
+    eff_fmt = "short_only" if str(video_format or "").strip() == "short_only" else "long_and_short"
+    eff_target_eps = max(0, int(target_episodes or 0))
     is_auto_cast = num_characters is None or int(num_characters) <= 0
     explicit_n = 3 if is_auto_cast else max(1, min(6, int(num_characters)))
     baseline = _build_baseline_series_bible(
@@ -351,6 +361,8 @@ def generate_series_bible_and_cast(
         bgm_preset=bgm_preset,
         num_characters=explicit_n,
         series_id=series_id,
+        video_format=eff_fmt,
+        target_episodes=eff_target_eps,
     )
 
     if not cfg.has_valid_gemini_key:
@@ -433,6 +445,8 @@ def generate_series_bible_and_cast(
                 cinema_preset=cinema_preset,
                 language_tone=language_tone,
                 bgm_preset=bgm_preset,
+                video_format=eff_fmt,  # type: ignore[arg-type]
+                target_episodes=eff_target_eps,
                 world_rules=sanitize_policy_safe_visual_text(parsed.world_rules.strip()),
                 characters=locked_chars,
                 episode_summaries=[],

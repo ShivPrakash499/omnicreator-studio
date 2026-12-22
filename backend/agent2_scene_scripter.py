@@ -172,20 +172,39 @@ def _expand_deterministic_scenes(
                 vo = agent1.outro_cta_script
             else:
                 if is_hinglish:
-                    vo = (
-                        f"{b.beat_title} ke is critical angle ko dekho — {b.narrative_summary} "
-                        f"Dhyan dena: {b.retention_device} yahan pura perspective change kar deta hai!"
-                    )
+                    if b.phase == "Micro_Retention_Loop" and sub_i == 0 and not is_short_only:
+                        vo = (
+                            f"Ek second ruko — {b.beat_title} ka yeh twist dekh kar aapko kya lagta hai? "
+                            f"Comment mein apna point of view zaroor likho! Aur agar isse juda poora breakdown dekhna hai, "
+                            f"toh upar right corner ke i-button par click karke humara related video zaroor check karo."
+                        )
+                    else:
+                        vo = (
+                            f"{b.beat_title} ke is critical angle ko dekho — {b.narrative_summary} "
+                            f"Dhyan dena: {b.retention_device} yahan pura perspective change kar deta hai!"
+                        )
                 elif is_hindi:
-                    vo = (
-                        f"{b.beat_title} के इस महत्वपूर्ण पहलू को समझिए — {b.narrative_summary} "
-                        f"यही बिंदु पूरी कहानी को स्पष्ट कर देता है।"
-                    )
+                    if b.phase == "Micro_Retention_Loop" and sub_i == 0 and not is_short_only:
+                        vo = (
+                            f"एक पल रुकिए — {b.beat_title} के इस मोड़ पर आपका क्या विचार है? "
+                            f"नीचे कमेंट में अपना दृष्टिकोण ज़रूर लिखिए। और इससे जुड़ी गहराई जानने के लिए ऊपर दाईं ओर दिए i-बटन पर क्लिक करके हमारा संबंधित वीडियो अवश्य देखें।"
+                        )
+                    else:
+                        vo = (
+                            f"{b.beat_title} के इस महत्वपूर्ण पहलू को समझिए — {b.narrative_summary} "
+                            f"यही बिंदु पूरी कहानी को स्पष्ट कर देता है।"
+                        )
                 else:
-                    vo = (
-                        f"Look closely at {b.beat_title} ({sub_ratio}): {b.narrative_summary} "
-                        f"Notice how {b.retention_device.lower()} reveals what really drives {agent1.topic}."
-                    )
+                    if b.phase == "Micro_Retention_Loop" and sub_i == 0 and not is_short_only:
+                        vo = (
+                            f"Pause and think about {b.beat_title} for a second — which side of this trade-off would you choose? "
+                            f"Drop your take in the comments below! And if you want the full companion breakdown, tap the i-button in the top right corner to watch our related video."
+                        )
+                    else:
+                        vo = (
+                            f"Look closely at {b.beat_title} ({sub_ratio}): {b.narrative_summary} "
+                            f"Notice how {b.retention_device.lower()} reveals what really drives {agent1.topic}."
+                        )
 
             split_char = "।" if "।" in vo else "."
             vo_parts = [p.strip() for p in vo.split(split_char) if p.strip()]
@@ -408,7 +427,18 @@ def run_agent2_scene_scripting(
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
                 f"into breathtaking, filmable, high-retention {'9:16 VERTICAL YOUTUBE SHORT cinema (fast 4-7 second cuts, centered vertical portrait framing, zero filler)' if is_short_only else 'cinema (8-12 seconds each)'}:\n"
                 f"1. `voiceover_text`: Natural, punchy, human-paced non-repetitive narration ({vo_lang_rule}; {'~12-17 spoken words per 5-6s vertical Short scene so it feels electric and complete inside the Short' if is_short_only else '~18-26 spoken words per 10s scene matching ~150 WPM with natural visual-settle breathing room'}).\n"
-                f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, formulas, or diagram pivots.\n"
+                f"   - **SCENE 1 COLD-OPEN HOOK RULE (CRITICAL — DISTINCT FROM MAIN CONTENT!):** For `scene_index == 1` (`Visual_Hook_0_45s`), NEVER read like the start of Chapter 1! Open with a high-energy, provocative highlight + curiosity question + persuasive trailer hook that makes viewers stay until the climax! Right after Scene 1 finishes, the Channel Theme Intro plays — then Scene 2 begins the actual deep dive.\n"
+                + (
+                    ""
+                    if is_short_only
+                    else (
+                        "   - **MID-VIDEO CONSTRUCTIVE COMMENT & `i`-BUTTON CUE:** On the mid-video `Micro_Retention_Loop` scene (~middle of this video), "
+                        "weave ONE natural, constructive question inviting viewers to share their real perspective in the comments AND explicitly invite them "
+                        "to tap the **`i` button in the top-right corner** to watch our related deep-dive video (do NOT sound spammy — tie it directly to the topic!).\n"
+                        "   - **CLIMAX PERSUASIVE PEAK:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal.\n"
+                    )
+                )
+                + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, formulas, or diagram pivots.\n"
                 f"3. `visual_prompt_veo_omni` (CRITICAL — STRICT ZERO-DEFECT CINEMA FORMULA FOR GEMINI OMNI 1.2 FLASH & VEO 3.1):\n"
                 f"   Every single scene prompt MUST be 55-95 words of PURE ASCII ENGLISH (NEVER mix Hindi/Devanagari or foreign words inside `visual_prompt_veo_omni`!) containing ALL FIVE layers:\n"
                 f"   (a) PURE FRAMING & PERSPECTIVE (strictly alternate consecutive scenes: Wide Aerial Establishing -> Low-Angle Forward Tracking -> Intimate Macro Close-Up -> Smooth Circular Orbital View -> High Bird's-Eye Overhead -> Graceful Slow-Motion Close-Up -> Foreground Parallax Reveal -> Horizon Pull-Back). NEVER write film hardware or rig names ('ARRI', 'Panavision', 'RED', 'Kodak', 'Steadicam', 'gimbal', 'dolly', 'crane', 'drone', 'tripod', 'Camera') — AI video models literally draw physical video cameras in the middle of the scene when you name them!\n"

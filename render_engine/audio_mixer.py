@@ -381,6 +381,20 @@ def _trim_wav_edge_silence(wav_path: Path, *, lead_keep_sec: float = 0.08, tail_
         return get_wav_duration_sec(wav_path)
 
 
+def _shift_edge_hz(pitch_str: str, delta_hz: int) -> str:
+    m = re.match(r"^\s*([+-]?\d+)\s*Hz\s*$", str(pitch_str or "0Hz"), flags=re.IGNORECASE)
+    base = int(m.group(1)) if m else 0
+    val = max(-18, min(14, base + int(delta_hz)))
+    return f"{val:+d}Hz"
+
+
+def _shift_edge_pct(rate_str: str, delta_pct: int) -> str:
+    m = re.match(r"^\s*([+-]?\d+)\s*%\s*$", str(rate_str or "0%"))
+    base = int(m.group(1)) if m else 0
+    val = max(-20, min(20, base + int(delta_pct)))
+    return f"{val:+d}%"
+
+
 def synthesize_scene_voiceover(
     voiceover_text: str,
     ssml_voice_cues: str,
@@ -397,13 +411,18 @@ def synthesize_scene_voiceover(
     edge_rate_override: Optional[str] = None,
     edge_pitch_override: Optional[str] = None,
     eq_filter_override: Optional[str] = None,
+    delivery_mode: str = "standard",
 ) -> Tuple[Path, float, str]:
     """
     Synthesizes one scene's narration WAV and returns `(wav_path, actual_duration_sec, engine_used)`.
     Supports optional per-character voice overrides (`voice_override`, `edge_voice_override`,
-    `edge_pitch_override`, `eq_filter_override`) for Multi-Speaker Dialogue Casting!
+    `edge_pitch_override`, `eq_filter_override`) and dynamic `delivery_mode`:
+    - `'standard'`: Deep, warm, authoritative human baritone for main narrative & explanation scenes.
+    - `'hook_climax_hype'`: Elevated-pitch, energetic, persuasive commercial/marketing trailer delivery
+      for Opening Hook & Climax scenes to compel viewers to stay on the video!
     """
     cfg = config or OmniStudioConfig()
+    eff_delivery = "hook_climax_hype" if str(delivery_mode or "").strip().lower() in ("hook_climax_hype", "hook", "climax", "hype", "marketing") else "standard"
     vprof = dict(get_language_voice_profile(language_tone))
     if voice_override and str(voice_override).strip():
         vprof["gemini_voice"] = str(voice_override).strip()
@@ -413,6 +432,16 @@ def synthesize_scene_voiceover(
         vprof["edge_rate"] = str(edge_rate_override).strip()
     if edge_pitch_override and str(edge_pitch_override).strip():
         vprof["edge_pitch"] = str(edge_pitch_override).strip()
+
+    if eff_delivery == "hook_climax_hype":
+        # High-energy persuasive marketing-trailer vocal lift on Opening Hook & Climax!
+        vprof["edge_pitch"] = _shift_edge_hz(str(vprof.get("edge_pitch") or "-5Hz"), +7)
+        vprof["edge_rate"] = _shift_edge_pct(str(vprof.get("edge_rate") or "-1%"), +6)
+        vprof["style_prompt"] = (
+            "HIGH-ENERGY PERSUASIVE MARKETING TRAILER HOOK: Speak with elevated brighter pitch, magnetic urgency, "
+            "dynamic punchy inflection, and exciting persuasive conviction that grabs viewers immediately and "
+            "compels them to stay until the climax reveal! " + str(vprof.get("style_prompt") or "")
+        )
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
 
     raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
@@ -441,12 +470,17 @@ def synthesize_scene_voiceover(
     default_warm_eq = (
         "highpass=f=85,equalizer=f=240:width_type=q:w=1.1:g=1.6,equalizer=f=3000:width_type=q:w=1.1:g=-1.2"
         if is_female_voice
-        else "highpass=f=52,equalizer=f=118:width_type=q:w=1.0:g=4.2,equalizer=f=215:width_type=q:w=1.1:g=2.0,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6"
+        else (
+            "highpass=f=60,equalizer=f=135:width_type=q:w=1.0:g=2.4,equalizer=f=2850:width_type=q:w=1.1:g=-2.6,"
+            "equalizer=f=4600:width_type=q:w=1.1:g=2.6,equalizer=f=8200:width_type=q:w=1.2:g=1.8"
+            if eff_delivery == "hook_climax_hype"
+            else "highpass=f=52,equalizer=f=118:width_type=q:w=1.0:g=4.2,equalizer=f=215:width_type=q:w=1.1:g=2.0,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6"
+        )
     )
     effective_eq_af = (eq_filter_override or "").strip() or default_warm_eq
-    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|eq={effective_eq_af}"
+    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|dm={eff_delivery}|eq={effective_eq_af}"
     voice_sig = hashlib.sha1(
-        f"v4_warm_baritone|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
+        f"v5_dynamic_hook_climax|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
@@ -460,10 +494,22 @@ def synthesize_scene_voiceover(
             try:
                 ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
                 eq_tmp = output_wav_path.with_suffix(".chareq.wav")
+                # On Vertex/Gemini/Cloud/Kokoro TTS (where Edge SSML pitch wasn't applied), add a crisp,
+                # natural +4.2% (~0.7 semitone) energetic pitch lift during Hook & Climax persuasive delivery!
+                pitch_prefix = (
+                    "asetrate=24000*1.042,aresample=24000,atempo=0.985,"
+                    if (eff_delivery == "hook_climax_hype" and not str(eng_label).startswith("edge_tts"))
+                    else ""
+                )
+                comp_af = (
+                    "acompressor=threshold=-16dB:ratio=2.5:attack=8:release=90"
+                    if eff_delivery == "hook_climax_hype"
+                    else "acompressor=threshold=-18dB:ratio=2.1:attack=12:release=110"
+                )
                 subprocess.run(
                     [
                         ffmpeg_eq, "-y", "-i", str(output_wav_path),
-                        "-af", f"{effective_eq_af},acompressor=threshold=-18dB:ratio=2.1:attack=12:release=110",
+                        "-af", f"{pitch_prefix}{effective_eq_af},{comp_af}",
                         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
                         str(eq_tmp),
                     ],
@@ -621,7 +667,8 @@ def synthesize_scene_voiceover(
 
             kokoro_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
             if kokoro_client.health(timeout=1.5):
-                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro", voice="am_onyx", speed=0.95)
+                k_spd = 1.04 if eff_delivery == "hook_climax_hype" else 0.95
+                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro", voice="am_onyx", speed=k_spd)
                 raw_file = None
                 if isinstance(res, dict):
                     raw_file = res.get("file") or res.get("path") or (res.get("files") or [None])[0]
@@ -920,6 +967,7 @@ def synthesize_multi_speaker_scene_voiceover(
     prefer_fast_local_tts: bool = False,
     tts_engine_preference: str = "auto",
     flow_mcp_url: str = "",
+    delivery_mode: str = "standard",
 ) -> Tuple[Path, float, str, List[Dict[str, Any]]]:
     """
     Synthesizes a scene containing 1+ distinct character dialogue lines (`Narrator`, `Bheem`, `Duryodhana`,
@@ -940,6 +988,7 @@ def synthesize_multi_speaker_scene_voiceover(
             prefer_fast_local_tts=prefer_fast_local_tts,
             tts_engine_preference=tts_engine_preference,
             flow_mcp_url=flow_mcp_url,
+            delivery_mode=delivery_mode,
         )
         return p, d, eng, []
 
@@ -973,6 +1022,7 @@ def synthesize_multi_speaker_scene_voiceover(
             prof["edge_voice"] = get_language_voice_profile(language_tone)["edge_voice"]
 
         line_wav = output_wav_path.with_suffix(f".spk_{idx:02d}.wav")
+        line_dm = delivery_mode if sl in ("narrator", "sutradhar", "सूत्रधार", "host") else "standard"
         lp, ldur, leng = synthesize_scene_voiceover(
             ln["text"],
             ln["text"],
@@ -988,6 +1038,7 @@ def synthesize_multi_speaker_scene_voiceover(
             edge_rate_override=prof.get("edge_rate"),
             edge_pitch_override=prof.get("edge_pitch"),
             eq_filter_override=prof.get("eq_af"),
+            delivery_mode=line_dm,
         )
         with wave.open(str(lp), "rb") as wf_l:
             raw_l = wf_l.readframes(wf_l.getnframes())
