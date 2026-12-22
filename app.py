@@ -203,6 +203,9 @@ from backend.channel_calendar import (
     compute_calendar_consistency_stats,
     generate_channel_branding_copy,
     generate_monthly_youtube_schedule,
+    get_channel_calendar_default_times,
+    get_recommended_publish_schedule,
+    resolve_channel_publish_region,
 )
 from backend.channel_batch_runner import (
     load_channel_batch_state,
@@ -954,6 +957,7 @@ def _reset_workspace() -> None:
         "publish_task_key",
         "publish_balloons_shown",
         "scene_page",
+        "step4_channel_sel",
     ]:
         st.session_state.pop(k, None)
     _init_session_state()
@@ -972,6 +976,7 @@ def _load_project_into_session(project_id: str) -> None:
         "input_dur_field",
         "input_video_format_field",
         "input_short_sec_field",
+        "step4_channel_sel",
     ):
         st.session_state.pop(k, None)
     a1_saved = proj.get("agent1_data") if isinstance(proj.get("agent1_data"), dict) else {}
@@ -988,12 +993,11 @@ def _load_project_into_session(project_id: str) -> None:
     st.session_state["omni_video_format"] = eff_fmt
     st.session_state["omni_target_minutes"] = eff_mins
     st.session_state["omni_short_seconds"] = max(15, min(120, int(round(eff_mins * 60.0)))) if eff_fmt == "short_only" else 45
-    if proj.get("target_channel_id"):
-        st.session_state["omni_channel_id"] = proj.get("target_channel_id") or ""
-        st.session_state["omni_channel_title"] = proj.get("target_channel_title") or ""
-    if proj.get("target_playlist_id"):
-        st.session_state["omni_playlist_id"] = proj.get("target_playlist_id") or "NONE"
-        st.session_state["omni_playlist_title"] = proj.get("target_playlist_title") or "(No Playlist)"
+    # Always reset channel & playlist strictly from this project (never retain previous project's channel!)
+    st.session_state["omni_channel_id"] = str(proj.get("target_channel_id") or "").strip()
+    st.session_state["omni_channel_title"] = str(proj.get("target_channel_title") or "").strip()
+    st.session_state["omni_playlist_id"] = str(proj.get("target_playlist_id") or "").strip() or "NONE"
+    st.session_state["omni_playlist_title"] = str(proj.get("target_playlist_title") or "").strip() or "(No Playlist)"
     st.session_state["agent1_output"] = proj.get("agent1_data")
     st.session_state["agent2_output"] = proj.get("agent2_data")
     st.session_state["agent3_output"] = proj.get("agent3_data")
@@ -3936,12 +3940,23 @@ def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
             key=f"cal_dow_{sel_cid}",
         )
 
+    cal_long_t_ist, cal_sh_times_ist, cal_region = get_channel_calendar_default_times(
+        sel_cid,
+        sel_title,
+        country=str(prof.get("country") or ""),
+        language_tone=str(prof.get("default_language") or ""),
+        niche=str(prof.get("default_niche") or ""),
+    )
     gen_c1, gen_c2 = st.columns([1.6, 1.0])
     with gen_c1:
         overwrite_planned = st.checkbox(
             "🔄 Replace un-published (`planned`) slots cleanly when regenerating",
             value=False,
             key=f"cal_overwrite_{sel_cid}",
+        )
+        st.caption(
+            f"{'🇺🇸 US Peak Times' if cal_region == 'US' else '🇮🇳 India Peak Times'}: "
+            f"Long @ **{cal_long_t_ist} IST** · Shorts @ **{cal_sh_times_ist[0]}** & **{cal_sh_times_ist[1]} IST**"
         )
     with gen_c2:
         if st.button("🗓️ Generate Monthly Strategy Schedule", type="primary", use_container_width=True, key=f"cal_gen_btn_{sel_cid}"):
@@ -3960,6 +3975,8 @@ def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
                 weekly_long_count=int(cal_w_long),
                 weekly_shorts_count=int(cal_w_shorts),
                 long_day_of_week=int(picked_dow),
+                long_time_ist=cal_long_t_ist,
+                shorts_times_ist=cal_sh_times_ist,
                 default_niche=prof.get("default_niche") or st.session_state.get("omni_niche", ""),
                 overwrite_planned=bool(overwrite_planned),
             )
@@ -3987,7 +4004,7 @@ def _render_channel_calendar_tab(sel_cid: str, sel_title: str) -> None:
         with ac2:
             add_type = st.selectbox("Type:", options=["long", "short"], format_func=lambda v: "📺 Long" if v == "long" else "📱 Short", key=f"cal_add_t_{sel_cid}")
         with ac3:
-            add_time = st.text_input("Time (IST):", value="18:30", key=f"cal_add_tm_{sel_cid}")
+            add_time = st.text_input("Time (IST):", value=cal_long_t_ist, key=f"cal_add_tm_{sel_cid}")
         with ac4:
             add_idea = st.text_input("Topic / Hook Idea:", placeholder="e.g., Panchmukhi Hanuman Ep 2", key=f"cal_add_idea_{sel_cid}")
         if st.button("➕ Add Slot to Calendar", use_container_width=True, key=f"cal_add_btn_{sel_cid}"):
@@ -6734,7 +6751,7 @@ elif step == 3:
                 bgm_dir = cfg.projects_dir / f"{pid}_{sanitize_slug(a1.topic)}" / "audio"
                 bgm_dir.mkdir(parents=True, exist_ok=True)
                 up_bgm = st.file_uploader(
-                    "🎵 Upload Custom / ACE-Step Music Track (.mp3, .wav, .m4a):",
+                    "🎵 Upload Google Flow Music (Lyria 4) / Custom BGM Track (.mp3, .wav, .m4a):",
                     type=["mp3", "wav", "m4a"],
                     key="upload_custom_bgm_s3",
                 )
@@ -8515,8 +8532,7 @@ elif step == 4:
         short_pub_task_key = f"publish_short_{pid}"
 
         fresh_proj = db.get_project(pid)
-        if fresh_proj and fresh_proj.get("agent4_data"):
-            st.session_state["agent4_output"] = fresh_proj["agent4_data"]
+        st.session_state["agent4_output"] = (fresh_proj or {}).get("agent4_data")
 
         # Resolve latest published Long Video & Short Video cleanly (using live YouTube Short detection so a Short NEVER appears in Step 1!)
         pub_logs = db.get_publish_records(project_id=pid, limit=12)
@@ -8567,13 +8583,19 @@ elif step == 4:
                     resolved_long_studio = f"https://studio.youtube.com/video/{proj_yt_vid}/edit"
 
         connected_chs_s4 = list_connected_youtube_channels(cfg, db)
-        active_ch_id_s4 = st.session_state.get("omni_channel_id", "")
+        # Always prioritize THIS project's own saved channel (never leak the previous project's channel!)
+        proj_ch_id_s4 = str((fresh_proj or {}).get("target_channel_id") or "").strip()
+        proj_ch_title_s4 = str((fresh_proj or {}).get("target_channel_title") or "").strip()
+        proj_bp_s4 = match_blueprint_for_channel(proj_ch_id_s4, proj_ch_title_s4) or {}
+        proj_bp_key_s4 = str(proj_bp_s4.get("blueprint_key") or "").strip().lower()
+        active_ch_id_s4 = proj_ch_id_s4 or st.session_state.get("omni_channel_id", "")
         with st.container(border=True):
             if connected_chs_s4:
                 ch_opts_s4: Dict[str, Dict[str, Any]] = {}
-                default_s4_idx = 0
+                default_s4_idx: Optional[int] = None
                 for ci, ch in enumerate(connected_chs_s4):
-                    cid = ch.get("channel_id") or ""
+                    cid = str(ch.get("channel_id") or "").strip()
+                    ctitle = str(ch.get("channel_title") or "").strip()
                     base_lbl = _format_channel_label(ch, with_icon=True)
                     lbl = base_lbl
                     n_dup = 2
@@ -8581,18 +8603,50 @@ elif step == 4:
                         lbl = f"{base_lbl} #{n_dup}"
                         n_dup += 1
                     ch_opts_s4[lbl] = ch
-                    if cid == active_ch_id_s4:
+                    if proj_ch_id_s4 and cid == proj_ch_id_s4:
                         default_s4_idx = ci
+                # Fallback 1: match blueprint alias (e.g. studio_core_arc -> THE CORE ARC) or channel title
+                if default_s4_idx is None:
+                    for ci, ch in enumerate(connected_chs_s4):
+                        cid = str(ch.get("channel_id") or "").strip()
+                        ctitle = str(ch.get("channel_title") or "").strip()
+                        ch_bp_k = str((match_blueprint_for_channel(cid, ctitle) or {}).get("blueprint_key") or "").strip().lower()
+                        if proj_bp_key_s4 and ch_bp_k == proj_bp_key_s4:
+                            default_s4_idx = ci
+                            break
+                        if proj_ch_title_s4 and ctitle.lower() == proj_ch_title_s4.lower():
+                            default_s4_idx = ci
+                            break
+                # Fallback 2: infer from project's own niche/language if legacy project had blank target_channel_id
+                if default_s4_idx is None:
+                    inferred_reg = resolve_channel_publish_region(language_tone=a1.language_tone, niche=a1.niche)
+                    for ci, ch in enumerate(connected_chs_s4):
+                        cid = str(ch.get("channel_id") or "").strip()
+                        ctitle = str(ch.get("channel_title") or "").strip()
+                        if inferred_reg == "IN" and is_dharmagatha_channel(ctitle, a1.niche):
+                            default_s4_idx = ci
+                            break
+                        if cid == active_ch_id_s4:
+                            default_s4_idx = ci
+                            break
                 sel_ch_lbl_s4 = st.selectbox(
                     "📺 Target YouTube Channel:",
                     options=list(ch_opts_s4.keys()),
-                    index=default_s4_idx,
-                    key="step4_channel_sel",
+                    index=int(default_s4_idx or 0),
+                    key=f"step4_channel_sel_{pid}",
                 )
                 sel_ch_obj_s4 = ch_opts_s4[sel_ch_lbl_s4]
-                active_ch_id_s4 = sel_ch_obj_s4.get("channel_id") or ""
+                active_ch_id_s4 = str(sel_ch_obj_s4.get("channel_id") or "").strip()
+                active_ch_title_s4 = str(sel_ch_obj_s4.get("channel_title") or "").strip()
                 st.session_state["omni_channel_id"] = active_ch_id_s4
-                st.session_state["omni_channel_title"] = sel_ch_obj_s4.get("channel_title") or ""
+                st.session_state["omni_channel_title"] = active_ch_title_s4
+                # If the user explicitly changed the channel for this project, save it cleanly on this project only
+                if active_ch_id_s4 and active_ch_id_s4 != proj_ch_id_s4 and not proj_ch_id_s4.startswith("UC"):
+                    db.update_project_stage(
+                        pid,
+                        target_channel_id=active_ch_id_s4,
+                        target_channel_title=active_ch_title_s4,
+                    )
                 creds, tok_rec = get_valid_youtube_credentials(cfg, db, channel_id=active_ch_id_s4)
                 if creds and tok_rec:
                     st.success(
@@ -8629,6 +8683,16 @@ elif step == 4:
         is_uploading_short = worker.is_running(short_pub_task_key)
         any_uploading = is_uploading_long or is_uploading_short
         target_ch_display = st.session_state.get("omni_channel_title") or "YouTube"
+        ch_prof_s4_sched = db.get_channel_profile(active_ch_id_s4) if active_ch_id_s4 else None
+        ch_country_s4 = str((ch_prof_s4_sched or {}).get("country") or "").strip()
+        long_sched_rec = get_recommended_publish_schedule(
+            active_ch_id_s4,
+            target_ch_display,
+            country=ch_country_s4,
+            language_tone=a1.language_tone,
+            niche=a1.niche,
+            is_short=False,
+        )
         is_short_only_s4 = (
             getattr(a1, "video_format", "long_and_short") == "short_only"
             or getattr(a3, "video_format", "long_and_short") == "short_only"
@@ -8767,8 +8831,19 @@ elif step == 4:
                     long_privacy = st.selectbox("🔒 Visibility:", options=["private", "unlisted", "public"], index=0, key=f"pub_long_priv_{pid}")
                 with pc2:
                     long_use_sched = st.checkbox("📅 Schedule Publish Time", value=False, key=f"pub_long_sched_{pid}")
-                    long_sched_date = st.date_input("Publish Date (IST):", value=datetime.date.today() + datetime.timedelta(days=1), disabled=not long_use_sched, key=f"pub_long_sdate_{pid}")
-                    long_sched_time = st.time_input("Publish Time (IST):", value=datetime.time(18, 30), disabled=not long_use_sched, key=f"pub_long_stime_{pid}")
+                    long_sched_date = st.date_input(
+                        "Publish Date (IST):",
+                        value=long_sched_rec["date_ist"],
+                        disabled=not long_use_sched,
+                        key=f"pub_long_sdate_{active_ch_id_s4}_{pid}",
+                    )
+                    long_sched_time = st.time_input(
+                        "Publish Time (IST):",
+                        value=long_sched_rec["time_ist"],
+                        disabled=not long_use_sched,
+                        key=f"pub_long_stime_{active_ch_id_s4}_{pid}",
+                    )
+                    st.caption(long_sched_rec["summary_badge"])
                 with pc3:
                     sel_long_pl_lbl = st.selectbox(
                         "📂 Add to Playlist:",
@@ -9098,13 +9173,37 @@ elif step == 4:
                 key=short_desc_widget_key,
             )
 
+            picked_short_idx = next(
+                (i_c for i_c, c in enumerate(short_candidates) if c["label"] == picked_short_lbl),
+                0,
+            )
+            short_sched_rec = get_recommended_publish_schedule(
+                active_ch_id_s4,
+                target_ch_display,
+                country=ch_country_s4,
+                language_tone=a1.language_tone,
+                niche=a1.niche,
+                is_short=True,
+                short_slot_index=picked_short_idx,
+            )
             sc1, sc2, sc3 = st.columns(3)
             with sc1:
                 short_privacy = st.selectbox("🔒 Short Visibility:", options=["private", "unlisted", "public"], index=0, key=f"pub_short_priv_{pid}")
             with sc2:
                 short_use_sched = st.checkbox("📅 Schedule Short", value=False, key=f"pub_short_sched_{pid}")
-                short_sched_date = st.date_input("Short Date (IST):", value=datetime.date.today() + datetime.timedelta(days=1), disabled=not short_use_sched, key=f"pub_short_sdate_{pid}")
-                short_sched_time = st.time_input("Short Time (IST):", value=datetime.time(19, 0), disabled=not short_use_sched, key=f"pub_short_stime_{pid}")
+                short_sched_date = st.date_input(
+                    "Short Date (IST):",
+                    value=short_sched_rec["date_ist"],
+                    disabled=not short_use_sched,
+                    key=f"pub_short_sdate_{active_ch_id_s4}_{pid}_{picked_short_idx}",
+                )
+                short_sched_time = st.time_input(
+                    "Short Time (IST):",
+                    value=short_sched_rec["time_ist"],
+                    disabled=not short_use_sched,
+                    key=f"pub_short_stime_{active_ch_id_s4}_{pid}_{picked_short_idx}",
+                )
+                st.caption(short_sched_rec["summary_badge"])
             with sc3:
                 sel_short_pl_lbl = st.selectbox(
                     "📂 Short Playlist:",
@@ -9795,10 +9894,23 @@ elif step == 4:
                         )
                         fb_reel_sched_iso: Optional[str] = None
                         if fb_reel_mode == "scheduled":
+                            reel_slot_i = next(
+                                (i_r for i_r, c in enumerate(short_candidates) if c["label"] == reel_pick_lbl),
+                                0,
+                            )
+                            meta_reel_sched_rec = get_recommended_publish_schedule(
+                                active_ch_id_s4,
+                                target_ch_display,
+                                country=ch_country_s4,
+                                language_tone=a1.language_tone,
+                                niche=a1.niche,
+                                is_short=True,
+                                short_slot_index=reel_slot_i,
+                            )
                             fb_reel_sched_iso = st.text_input(
-                                "Schedule ISO (UTC, e.g. 2026-12-22T14:30:00Z):",
-                                value="",
-                                key=f"meta_fbreel_sched_{pid}",
+                                f"Schedule ISO UTC (Default: {meta_reel_sched_rec['local_time_label']} / {meta_reel_sched_rec['time_ist_str']} IST):",
+                                value=meta_reel_sched_rec["utc_iso"],
+                                key=f"meta_fbreel_sched_{active_ch_id_s4}_{pid}_{reel_slot_i}",
                             ).strip() or None
 
                     chosen_reel_targets = ([] if not pub_to_fb_reel else ["fb_reel"]) + ([] if not pub_to_ig_reel else ["ig_reel"])
@@ -9875,9 +9987,9 @@ elif step == 4:
                         fb_long_sched_iso: Optional[str] = None
                         if fb_long_mode == "scheduled":
                             fb_long_sched_iso = st.text_input(
-                                "Schedule ISO (UTC, e.g. 2026-12-22T14:30:00Z):",
-                                value="",
-                                key=f"meta_fblong_sched_{pid}",
+                                f"Schedule ISO UTC (Default: {long_sched_rec['local_time_label']} / {long_sched_rec['time_ist_str']} IST):",
+                                value=long_sched_rec["utc_iso"],
+                                key=f"meta_fblong_sched_{active_ch_id_s4}_{pid}",
                             ).strip() or None
                         if st.button(
                             f"🚀 Publish 16:9 Long Video to {active_meta_dest.get('fb_page_name') or 'Facebook Page'}",

@@ -13,8 +13,10 @@ import datetime
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
 
+from backend.channel_blueprints import match_blueprint_for_channel
 from backend.config import (
     FAST_AGENT_MODEL,
     REASONING_FALLBACK_MODEL,
@@ -28,6 +30,193 @@ from backend.config import (
 from storage.db import OmniDatabase
 
 logger = logging.getLogger("omni_studio.channel_calendar")
+
+IST_TZ = ZoneInfo("Asia/Kolkata")
+US_EASTERN_TZ = ZoneInfo("America/New_York")
+
+
+def resolve_channel_publish_region(
+    channel_id: str = "",
+    channel_title: str = "",
+    *,
+    country: str = "",
+    language_tone: str = "",
+    niche: str = "",
+) -> str:
+    """
+    Determines the target audience region (`'US'` or `'IN'`) for peak YouTube/Meta publish timing.
+    Priority: explicit channel profile country -> channel blueprint -> language/title/niche heuristics.
+    """
+    c_norm = (country or "").strip().upper()
+    if c_norm in ("US", "USA", "UNITED STATES", "CA", "UK", "GB"):
+        return "US"
+    if c_norm in ("IN", "IND", "INDIA"):
+        return "IN"
+
+    bp = match_blueprint_for_channel(channel_id, channel_title) or {}
+    bp_key = str(bp.get("blueprint_key") or "").strip().lower()
+    bp_country = str(bp.get("country") or "").strip().upper()
+    if bp_country in ("US", "USA"):
+        return "US"
+    if bp_country in ("IN", "IND"):
+        return "IN"
+    if bp_key in ("core_arc", "macrocurve", "vectorlab", "meridian"):
+        return "US"
+    if bp_key == "dharmagatha":
+        return "IN"
+
+    blob = f"{channel_title} {language_tone} {niche}".lower()
+    if any(
+        tok in blob
+        for tok in (
+            "dharmagatha",
+            "धर्मगाथा",
+            "hindi",
+            "hinglish",
+            "tamil",
+            "telugu",
+            "bengali",
+            "marathi",
+            "india",
+            "devotional",
+            "mytholog",
+        )
+    ):
+        return "IN"
+    return "US"
+
+
+def get_recommended_publish_schedule(
+    channel_id: str = "",
+    channel_title: str = "",
+    *,
+    country: str = "",
+    language_tone: str = "",
+    niche: str = "",
+    is_short: bool = False,
+    short_slot_index: int = 0,
+    now_utc: Optional[datetime.datetime] = None,
+    min_lead_minutes: int = 45,
+) -> Dict[str, Any]:
+    """
+    Computes the highest-engagement default publish Date & Time (converted accurately to IST
+    with automatic US EDT/EST Daylight Saving handling!) tailored to the channel's target region:
+
+    - **US Channels (`America/New_York`):**
+      - Long Video (16:9): **11:30 AM ET** (East Coast lunch + West Coast 8:30 AM + UK/EU 4:30 PM overlap)
+      - Short #1 (Hook):   **1:30 PM ET** (+2h after Long Video to funnel lunch/afternoon scroll)
+      - Short #2 (Detail 1): **Next day 12:00 PM ET** (US lunch peak)
+      - Short #3 (Detail 2): **Day +2 at 5:00 PM ET** (US after-work evening commute peak)
+    - **India Channels (`Asia/Kolkata`):**
+      - Long Video (16:9): **7:00 PM IST** (India prime evening devotional & family watch peak)
+      - Short #1 (Hook):   **8:30 PM IST** (Prime dinner/post-dinner Shorts & Reels surge, +90m after Long)
+      - Short #2 (Detail 1): **Next day 7:30 AM IST** (Morning devotional / Suprabhat commute peak)
+      - Short #3 (Detail 2): **Next day 8:30 PM IST** (Second prime evening Shorts peak)
+    """
+    region = resolve_channel_publish_region(
+        channel_id=channel_id,
+        channel_title=channel_title,
+        country=country,
+        language_tone=language_tone,
+        niche=niche,
+    )
+    ref_utc = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=datetime.timezone.utc)
+
+    slot_idx = max(0, int(short_slot_index or 0))
+
+    if region == "US":
+        target_tz = US_EASTERN_TZ
+        flag = "🇺🇸"
+        region_name = "US Eastern"
+        if not is_short:
+            target_h, target_m, day_offset = 11, 30, 0
+            reason = "US East Coast lunch + West Coast 8:30 AM + EU evening 3-continent peak"
+        elif slot_idx == 0:
+            target_h, target_m, day_offset = 13, 30, 0
+            reason = "US lunch/afternoon Reels & Shorts surge (+2h after Long Video funnel)"
+        elif slot_idx == 1:
+            target_h, target_m, day_offset = 12, 0, 1
+            reason = "Day +1 US lunch break peak (Detail Short #1)"
+        else:
+            target_h, target_m, day_offset = 17, 0, min(slot_idx, 3)
+            reason = f"Day +{min(slot_idx, 3)} US after-work evening scroll peak (Detail Short #{slot_idx})"
+    else:
+        target_tz = IST_TZ
+        flag = "🇮🇳"
+        region_name = "India IST"
+        if not is_short:
+            target_h, target_m, day_offset = 19, 0, 0
+            reason = "India prime evening family & devotional watch-time peak"
+        elif slot_idx == 0:
+            target_h, target_m, day_offset = 20, 30, 0
+            reason = "India prime dinner/post-dinner Shorts & Reels peak (+90m after Long Video)"
+        elif slot_idx == 1:
+            target_h, target_m, day_offset = 7, 30, 1
+            reason = "Day +1 India morning devotional / commute Shorts peak (Detail Short #1)"
+        else:
+            target_h, target_m, day_offset = 20, 30, min(slot_idx, 3)
+            reason = f"Day +{min(slot_idx, 3)} India prime evening Shorts peak (Detail Short #{slot_idx})"
+
+    now_target = ref_utc.astimezone(target_tz)
+    base_date = now_target.date() + datetime.timedelta(days=day_offset)
+    cand_target = datetime.datetime(
+        base_date.year,
+        base_date.month,
+        base_date.day,
+        target_h,
+        target_m,
+        tzinfo=target_tz,
+    )
+    min_allowed_utc = ref_utc + datetime.timedelta(minutes=max(10, int(min_lead_minutes)))
+    while cand_target.astimezone(datetime.timezone.utc) < min_allowed_utc:
+        cand_target = cand_target + datetime.timedelta(days=1)
+
+    cand_ist = cand_target.astimezone(IST_TZ)
+    cand_utc = cand_target.astimezone(datetime.timezone.utc)
+    tz_abbr = cand_target.tzname() or ("ET" if region == "US" else "IST")
+    local_time_label = cand_target.strftime("%I:%M %p").lstrip("0") + f" {tz_abbr}"
+    ist_time_label = cand_ist.strftime("%H:%M IST")
+    if region == "US":
+        summary_badge = f"{flag} US Peak Strategy: **{local_time_label}** = **{ist_time_label}** ({reason})"
+    else:
+        summary_badge = f"{flag} India Peak Strategy: **{local_time_label}** ({reason})"
+
+    return {
+        "region": region,
+        "region_name": region_name,
+        "flag": flag,
+        "date_ist": cand_ist.date(),
+        "time_ist": datetime.time(cand_ist.hour, cand_ist.minute),
+        "time_ist_str": cand_ist.strftime("%H:%M"),
+        "local_time_label": local_time_label,
+        "utc_iso": cand_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "reason": reason,
+        "summary_badge": summary_badge,
+    }
+
+
+def get_channel_calendar_default_times(
+    channel_id: str = "",
+    channel_title: str = "",
+    *,
+    country: str = "",
+    language_tone: str = "",
+    niche: str = "",
+    now_utc: Optional[datetime.datetime] = None,
+) -> Tuple[str, Tuple[str, str], str]:
+    """Returns `(long_time_ist, (short1_time_ist, short2_time_ist), region)` for Monthly Strategy Calendar."""
+    long_rec = get_recommended_publish_schedule(
+        channel_id, channel_title, country=country, language_tone=language_tone, niche=niche, is_short=False, now_utc=now_utc
+    )
+    s1_rec = get_recommended_publish_schedule(
+        channel_id, channel_title, country=country, language_tone=language_tone, niche=niche, is_short=True, short_slot_index=1, now_utc=now_utc
+    )
+    s2_rec = get_recommended_publish_schedule(
+        channel_id, channel_title, country=country, language_tone=language_tone, niche=niche, is_short=True, short_slot_index=0, now_utc=now_utc
+    )
+    return long_rec["time_ist_str"], (s1_rec["time_ist_str"], s2_rec["time_ist_str"]), long_rec["region"]
 
 
 def generate_monthly_youtube_schedule(

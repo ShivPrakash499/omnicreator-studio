@@ -262,6 +262,77 @@ class TestSidebarAndShortsUpgrades(unittest.TestCase):
         self.assertNotIn("scene ", wins[0][2].lower())
         self.assertNotIn("scene ", wins[1][2].lower())
 
+    def test_region_aware_publish_schedule_us_vs_india_dst_and_staggered_shorts(self) -> None:
+        import datetime
+        from backend.channel_calendar import (
+            get_channel_calendar_default_times,
+            get_recommended_publish_schedule,
+            resolve_channel_publish_region,
+        )
+
+        # 1. Region detection
+        self.assertEqual(resolve_channel_publish_region("UCatnQJXRLzEub2ee_WeJuHw", "THE CORE ARC"), "US")
+        self.assertEqual(resolve_channel_publish_region("UCnayJjtG-gXpnFKbXw7N03w", "Meridian Brief"), "US")
+        self.assertEqual(resolve_channel_publish_region("UCSgIxfNl4oZa_2lwLAN9FZw", "DharmaGatha (धर्मगाथा)"), "IN")
+
+        # 2. Winter US (EST = UTC-5 -> +10:30 offset to IST)
+        winter_now = datetime.datetime(2026, 12, 22, 6, 0, tzinfo=datetime.timezone.utc)
+        us_long_w = get_recommended_publish_schedule(
+            "UCatnQJXRLzEub2ee_WeJuHw", "THE CORE ARC", is_short=False, now_utc=winter_now
+        )
+        self.assertEqual(us_long_w["region"], "US")
+        self.assertEqual(us_long_w["time_ist_str"], "22:00")  # 11:30 AM EST = 22:00 IST
+        self.assertEqual(us_long_w["date_ist"], datetime.date(2026, 12, 22))
+
+        us_hook_w = get_recommended_publish_schedule(
+            "UCatnQJXRLzEub2ee_WeJuHw", "THE CORE ARC", is_short=True, short_slot_index=0, now_utc=winter_now
+        )
+        self.assertEqual(us_hook_w["time_ist_str"], "00:00")  # 1:30 PM EST = 00:00 IST next day
+
+        us_det1_w = get_recommended_publish_schedule(
+            "UCatnQJXRLzEub2ee_WeJuHw", "THE CORE ARC", is_short=True, short_slot_index=1, now_utc=winter_now
+        )
+        self.assertEqual(us_det1_w["time_ist_str"], "22:30")  # 12:00 PM EST = 22:30 IST
+
+        # 3. Summer US (EDT = UTC-4 -> +9:30 offset to IST, automatic DST shift!)
+        summer_now = datetime.datetime(2026, 7, 15, 6, 0, tzinfo=datetime.timezone.utc)
+        us_long_s = get_recommended_publish_schedule(
+            "UCnayJjtG-gXpnFKbXw7N03w", "Meridian Brief", is_short=False, now_utc=summer_now
+        )
+        self.assertEqual(us_long_s["time_ist_str"], "21:00")  # 11:30 AM EDT = 21:00 IST
+
+        # 4. India DharmaGatha (IST) + smart future rollover when 19:00 IST has already passed
+        in_long = get_recommended_publish_schedule(
+            "UCSgIxfNl4oZa_2lwLAN9FZw", "DharmaGatha (धर्मगाथा)", is_short=False, now_utc=winter_now
+        )
+        self.assertEqual(in_long["region"], "IN")
+        self.assertEqual(in_long["time_ist_str"], "19:00")
+        self.assertEqual(in_long["date_ist"], datetime.date(2026, 12, 22))
+
+        late_evening_utc = datetime.datetime(2026, 12, 22, 14, 30, tzinfo=datetime.timezone.utc)  # 20:00 IST
+        in_long_late = get_recommended_publish_schedule(
+            "UCSgIxfNl4oZa_2lwLAN9FZw", "DharmaGatha (धर्मगाथा)", is_short=False, now_utc=late_evening_utc
+        )
+        self.assertEqual(in_long_late["date_ist"], datetime.date(2026, 12, 23))  # Auto-rolled to tomorrow!
+
+        in_det1 = get_recommended_publish_schedule(
+            "UCSgIxfNl4oZa_2lwLAN9FZw", "DharmaGatha (धर्मगाथा)", is_short=True, short_slot_index=1, now_utc=winter_now
+        )
+        self.assertEqual(in_det1["time_ist_str"], "07:30")
+
+        cal_long, cal_shorts, cal_reg = get_channel_calendar_default_times(
+            "UCScMS_zhwD_MHYvmxJRcFMg", "MacroCurve Finance", now_utc=winter_now
+        )
+        self.assertEqual(cal_reg, "US")
+        self.assertEqual(cal_long, "22:00")
+        self.assertEqual(cal_shorts, ("22:30", "00:00"))
+
+    def test_step4_channel_selector_is_scoped_per_project_id(self) -> None:
+        app_src = Path(__file__).resolve().parent.parent / "app.py"
+        text = app_src.read_text(encoding="utf-8")
+        self.assertIn('key=f"step4_channel_sel_{pid}"', text)
+        self.assertNotIn('key="step4_channel_sel"', text)
+
 
 if __name__ == "__main__":
     unittest.main()
