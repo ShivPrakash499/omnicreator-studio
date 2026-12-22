@@ -2430,26 +2430,26 @@ def _render_series_engine_hub() -> None:
 
     with st.container(border=True):
         st.markdown("#### 🎞️ Series Bible & World Architect")
-        series_opts: Dict[str, str] = {"➕ Create a New Episodic Series...": "__NEW__"}
+        series_labels: Dict[str, str] = {"__NEW__": "➕ Create a New Episodic Series..."}
         for s_rec in all_series:
             eps_cnt = len(db.list_series_episodes(s_rec["id"]))
-            lbl = f"📺 {s_rec['title']} ({s_rec['sub_niche'].split('(')[0].strip()} · {eps_cnt} Ep)"
-            series_opts[lbl] = s_rec["id"]
+            series_labels[s_rec["id"]] = f"📺 {s_rec['title']} ({s_rec['sub_niche'].split('(')[0].strip()} · {eps_cnt} Ep)"
 
-        opt_labels = list(series_opts.keys())
-        sel_idx = 0
-        for idx_o, lbl_o in enumerate(opt_labels):
-            if series_opts[lbl_o] == cur_sid:
-                sel_idx = idx_o
-                break
+        opt_ids = list(series_labels.keys())
+        # Honor programmatic selection handoff BEFORE the selectbox widget is instantiated!
+        pending_pick = str(st.session_state.pop("_pending_series_select_id", "") or "").strip()
+        if pending_pick and pending_pick in series_labels:
+            st.session_state["series_selector_pick"] = pending_pick
+            st.session_state["omni_series_id"] = "" if pending_pick == "__NEW__" else pending_pick
+        elif st.session_state.get("series_selector_pick") not in series_labels:
+            st.session_state["series_selector_pick"] = cur_sid if cur_sid in series_labels else "__NEW__"
 
-        picked_ser_lbl = st.selectbox(
+        picked_sid = st.selectbox(
             "Select Existing Series or Create New:",
-            options=opt_labels,
-            index=sel_idx,
+            options=opt_ids,
+            format_func=lambda sid: series_labels.get(sid, sid),
             key="series_selector_pick",
         )
-        picked_sid = series_opts[picked_ser_lbl]
         if picked_sid != "__NEW__" and picked_sid != cur_sid:
             st.session_state["omni_series_id"] = picked_sid
             st.rerun()
@@ -2529,55 +2529,66 @@ def _render_series_engine_hub() -> None:
                 placeholder="Core stakes, era, setting, and what drives every episode...",
                 key="series_new_premise",
             )
-            sc_1, sc_2, sc_3 = st.columns([1.2, 1.2, 0.8])
+            sc_1, sc_2, sc_3 = st.columns([1.2, 1.2, 1.0])
             with sc_1:
                 series_niche_opts = list(SUPPORTED_NICHES)
-                default_sn_idx = (
-                    series_niche_opts.index("1920s Crime Saga (Peaky Blinders)")
+                default_sn = (
+                    "1920s Crime Saga (Peaky Blinders)"
                     if "1920s Crime Saga (Peaky Blinders)" in series_niche_opts
-                    else 0
+                    else series_niche_opts[0]
                 )
+                if st.session_state.get("series_new_niche") not in series_niche_opts:
+                    st.session_state["series_new_niche"] = default_sn
                 s_niche_in = st.selectbox(
                     "Sub-Niche / Genre:",
                     options=series_niche_opts,
-                    index=default_sn_idx,
                     key="series_new_niche",
                 )
             with sc_2:
+                if st.session_state.get("series_new_lang") not in SUPPORTED_LANGUAGES:
+                    st.session_state["series_new_lang"] = SUPPORTED_LANGUAGES[0]
                 s_lang_in = st.selectbox(
                     "Voice Language & Tone:",
                     options=SUPPORTED_LANGUAGES,
-                    index=0,
                     key="series_new_lang",
                 )
             with sc_3:
-                s_cast_cnt = st.number_input(
-                    "Cast Size:",
-                    min_value=2,
-                    max_value=4,
-                    value=3,
-                    step=1,
-                    key="series_new_cast_cnt",
+                cast_opts = ["Auto (AI decides)", 1, 2, 3, 4, 5, 6]
+                if st.session_state.get("series_new_cast_opt") not in cast_opts:
+                    st.session_state["series_new_cast_opt"] = "Auto (AI decides)"
+                s_cast_opt = st.selectbox(
+                    "Locked Characters:",
+                    options=cast_opts,
+                    key="series_new_cast_opt",
+                    help=(
+                        "How many recurring main characters to lock with consistent face & wardrobe portraits across all episodes "
+                        "(e.g. Bal Krishna, Balarama, Kamsa). Leave on 'Auto (AI decides)' to extract the right cast from your premise — "
+                        "you can always add or remove characters after creation!"
+                    ),
                 )
+                s_cast_cnt = None if s_cast_opt == "Auto (AI decides)" else int(s_cast_opt)
             sc_4, sc_5 = st.columns(2)
             with sc_4:
                 cin_opts = list(CINEMA_STYLE_PRESETS.keys())
-                default_cin_idx = (
-                    cin_opts.index("🎩 Gritty 1920s Noir Crime (Peaky Blinders)")
+                default_cin = (
+                    "🎩 Gritty 1920s Noir Crime (Peaky Blinders)"
                     if "🎩 Gritty 1920s Noir Crime (Peaky Blinders)" in cin_opts
-                    else 0
+                    else cin_opts[0]
                 )
+                if st.session_state.get("series_new_cinema") not in cin_opts:
+                    st.session_state["series_new_cinema"] = default_cin
                 s_cin_in = st.selectbox(
                     "Cinema Look Preset:",
                     options=cin_opts,
-                    index=default_cin_idx,
                     key="series_new_cinema",
                 )
             with sc_5:
+                bgm_opts_ser = list(BGM_SCORE_PRESETS.keys())
+                if st.session_state.get("series_new_bgm") not in bgm_opts_ser:
+                    st.session_state["series_new_bgm"] = bgm_opts_ser[0]
                 s_bgm_in = st.selectbox(
                     "Series Score Style:",
-                    options=list(BGM_SCORE_PRESETS.keys()),
-                    index=0,
+                    options=bgm_opts_ser,
                     key="series_new_bgm",
                 )
 
@@ -2599,17 +2610,19 @@ def _render_series_engine_hub() -> None:
                             language_tone=s_lang_in,
                             cinema_preset=s_cin_in,
                             bgm_preset=s_bgm_in,
-                            num_characters=int(s_cast_cnt),
+                            num_characters=s_cast_cnt,
                             series_id=new_sid,
                             config=cfg,
                         )
                         db.update_series_bible(new_sid, bible_obj.model_dump())
+                        st.session_state["_pending_series_select_id"] = new_sid
                         st.session_state["omni_series_id"] = new_sid
                         st.session_state["omni_niche"] = s_niche_in
                         st.session_state["omni_language"] = s_lang_in
                         st.session_state["omni_cinema_preset"] = s_cin_in
                         st.session_state["omni_bgm_preset"] = s_bgm_in
                         ser_st.update(label=f"✅ '{bible_obj.title}' & {len(bible_obj.characters)} Locked Characters Ready!", state="complete", expanded=False)
+                    st.toast(f"🎬 '{bible_obj.title}' created with {len(bible_obj.characters)} locked characters!", icon="✅")
                     st.rerun()
             return
 
@@ -2645,7 +2658,15 @@ def _render_series_engine_hub() -> None:
                     with st.container(border=True):
                         p_exists = bool((ch_obj.portrait_path or "").strip()) and Path(ch_obj.portrait_path).exists()
                         badge_txt = "🔒 Portrait Locked" if p_exists else "📝 Text Lock Ready"
-                        st.markdown(f"**{ch_obj.name}** · `{ch_obj.role}` · {badge_txt}")
+                        ch_hdr_l, ch_hdr_r = st.columns([3.2, 0.9])
+                        with ch_hdr_l:
+                            st.markdown(f"**{ch_obj.name}** · `{ch_obj.role}` · {badge_txt}")
+                        with ch_hdr_r:
+                            if len(bible.characters) > 1 and st.button("✕", key=f"series_rm_char_{picked_sid}_{ch_i}", help="Remove this character from the series"):
+                                bible.world_rules = ed_world_rules.strip()
+                                bible.characters.pop(ch_i)
+                                db.update_series_bible(picked_sid, bible.model_dump())
+                                st.rerun()
                         if p_exists:
                             st.image(str(ch_obj.portrait_path), width=220)
 
@@ -2726,11 +2747,34 @@ def _render_series_engine_hub() -> None:
 
                         edited_chars.append(new_ch_obj)
 
-        if st.button("🔒 Save & Lock Cast & World Rules", use_container_width=True, key=f"series_save_cast_{picked_sid}"):
-            bible.world_rules = ed_world_rules.strip()
-            bible.characters = edited_chars
-            db.update_series_bible(picked_sid, bible.model_dump())
-            st.success("✅ Series Cast & World Rules saved and locked!")
+        cast_act_1, cast_act_2, cast_act_3 = st.columns([2.0, 1.1, 1.0])
+        with cast_act_1:
+            if st.button("🔒 Save & Lock Cast & World Rules", type="primary", use_container_width=True, key=f"series_save_cast_{picked_sid}"):
+                bible.world_rules = ed_world_rules.strip()
+                bible.characters = edited_chars
+                db.update_series_bible(picked_sid, bible.model_dump())
+                st.success("✅ Series Cast & World Rules saved and locked!")
+        with cast_act_2:
+            if st.button("➕ Add Character", use_container_width=True, key=f"series_add_char_{picked_sid}"):
+                bible.world_rules = ed_world_rules.strip()
+                edited_chars.append(
+                    SeriesCharacterLock(
+                        name=f"Character {len(edited_chars) + 1}",
+                        role="Supporting Character",
+                        visual_description="Describe age, facial features, hair, and signature consistent wardrobe.",
+                        portrait_prompt="",
+                    )
+                )
+                bible.characters = edited_chars
+                db.update_series_bible(picked_sid, bible.model_dump())
+                st.rerun()
+        with cast_act_3:
+            if st.button("🗑️ Delete Series", use_container_width=True, key=f"series_delete_btn_{picked_sid}"):
+                db.delete_series(picked_sid)
+                st.session_state["_pending_series_select_id"] = "__NEW__"
+                st.session_state["omni_series_id"] = ""
+                st.toast(f"Deleted series '{bible.title}'.", icon="🗑️")
+                st.rerun()
 
     # Episode Builder & Continuity Tracker
     past_eps = db.list_series_episodes(picked_sid)

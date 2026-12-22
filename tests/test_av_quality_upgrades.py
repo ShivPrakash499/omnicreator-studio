@@ -300,6 +300,34 @@ class TestAVQualityUpgrades(unittest.TestCase):
                 self.assertIn(str(ref_png.resolve()), pl.get("reference_images", []))
                 self.assertIn("exact visual world", pl.get("prompt", "").lower())
 
+    def test_series_hub_auto_cast_and_pending_selection_handoff(self) -> None:
+        from backend.series_engine import generate_series_bible_and_cast
+
+        offline_cfg = OmniStudioConfig(gemini_api_key="")
+        b_auto = generate_series_bible_and_cast(
+            "Vrindavan Tales: Adventures of Bal Krishna",
+            "Playful 3D CGI series about Bal Krishna and friends.",
+            "Religious & Devotional",
+            "Hindi (Expressive Storytelling)",
+            num_characters=None,
+            config=offline_cfg,
+        )
+        self.assertGreaterEqual(len(b_auto.characters), 1)
+        b_solo = generate_series_bible_and_cast(
+            "Solo Explorer",
+            "A lone explorer navigating ancient ruins.",
+            "History & Mysteries",
+            "English (US)",
+            num_characters=1,
+            config=offline_cfg,
+        )
+        self.assertEqual(len(b_solo.characters), 1)
+
+        app_src = (REPO_ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn('st.session_state["_pending_series_select_id"] = new_sid', app_src)
+        self.assertIn('pending_pick = str(st.session_state.pop("_pending_series_select_id", "") or "").strip()', app_src)
+        self.assertIn("format_func=lambda sid: series_labels.get(sid, sid)", app_src)
+
 
 if __name__ == "__main__":
     unittest.main()

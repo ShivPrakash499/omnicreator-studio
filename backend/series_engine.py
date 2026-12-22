@@ -288,7 +288,8 @@ def _build_baseline_series_bible(
             ),
         ]
 
-    selected_cast = cast_pool[: max(2, min(4, int(num_characters)))]
+    eff_baseline_n = 3 if (num_characters is None or int(num_characters) <= 0) else max(1, min(6, int(num_characters)))
+    selected_cast = cast_pool[:eff_baseline_n]
     is_comic_series = is_stylized_animation_preset(cinema_preset)
     c_prof_series = get_comic_style_profile(cinema_preset, sub_niche) if is_comic_series else {}
     for ch in selected_cast:
@@ -328,15 +329,19 @@ def generate_series_bible_and_cast(
     *,
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
     bgm_preset: str = DEFAULT_BGM_PRESET,
-    num_characters: int = 3,
+    num_characters: Optional[int] = None,
     series_id: str = "",
     config: Optional[OmniStudioConfig] = None,
 ) -> SeriesBible:
     """
-    Creates a cohesive Series World Bible + 2–4 recurring locked characters on the fly.
+    Creates a cohesive Series World Bible + recurring locked characters on the fly.
+    Pass `num_characters=None` (or `0`) for Auto mode so AI picks the natural cast size (1–6)
+    directly from the series title & premise, or pass an explicit count `1..6`.
     Falls back cleanly to a genre-accurate deterministic cast if Gemini/Vertex isn't active.
     """
     cfg = config or OmniStudioConfig()
+    is_auto_cast = num_characters is None or int(num_characters) <= 0
+    explicit_n = 3 if is_auto_cast else max(1, min(6, int(num_characters)))
     baseline = _build_baseline_series_bible(
         title,
         premise,
@@ -344,7 +349,7 @@ def generate_series_bible_and_cast(
         language_tone,
         cinema_preset=cinema_preset,
         bgm_preset=bgm_preset,
-        num_characters=num_characters,
+        num_characters=explicit_n,
         series_id=series_id,
     )
 
@@ -360,10 +365,19 @@ def generate_series_bible_and_cast(
 
         class _BibleOut(BaseModel):
             world_rules: str
-            characters: List[_CharOut] = Field(..., min_length=2, max_length=4)
+            characters: List[_CharOut] = Field(..., min_length=1, max_length=6)
 
         client = get_genai_client(cfg.gemini_api_key)
-        n_chars = max(2, min(4, int(num_characters)))
+        cast_instruction = (
+            "2. Automatically decide the ideal number of main recurring characters (between 2 and 5) that naturally belong in this story premise "
+            "(first character MUST be the Lead Protagonist; include key allies/antagonists named or implied in the premise).\n"
+            if is_auto_cast
+            else (
+                f"2. Create exactly {explicit_n} distinct recurring character(s) (first character MUST be the Lead Protagonist"
+                + ("; include an Antagonist and Key Ally" if explicit_n >= 3 else ("; include an Antagonist or Key Ally" if explicit_n == 2 else ""))
+                + ").\n"
+            )
+        )
         prompt = (
             f"You are the Showrunner & Character Architect for a high-retention episodic YouTube series.\n"
             f"Series Title: {title}\n"
@@ -373,8 +387,7 @@ def generate_series_bible_and_cast(
             f"INSTRUCTIONS:\n"
             f"1. Write concise `world_rules` (45-70 words of pure English) locking the era, environments, props, lighting, "
             f"   and explicitly forbidding cameras/rigs and anachronisms.\n"
-            f"2. Create exactly {n_chars} distinct recurring characters (first character MUST be the Lead Protagonist; "
-            f"   include an Antagonist and Key Ally).\n"
+            f"{cast_instruction}"
             f"   - Give each character a memorable 1-word or 2-word `name`, clear `role`, and immutable 35-55 word "
             f"     `visual_description` detailing EXACT age, face structure, hair, facial hair, scars/markings (PG-13 only, zero gore), "
             f"     and signature period-accurate wardrobe so every scene across Episodes 1-10 looks identical.\n"
@@ -402,6 +415,7 @@ def generate_series_bible_and_cast(
         raw = (getattr(inter, "output_text", None) or "").strip()
         if raw:
             parsed = _BibleOut.model_validate_json(raw)
+            cap_n = 6 if is_auto_cast else explicit_n
             locked_chars = [
                 SeriesCharacterLock(
                     name=c.name.strip()[:40],
@@ -409,7 +423,7 @@ def generate_series_bible_and_cast(
                     visual_description=sanitize_policy_safe_visual_text(c.visual_description.strip()),
                     portrait_prompt=sanitize_policy_safe_visual_text(c.portrait_prompt.strip()),
                 )
-                for c in parsed.characters[:n_chars]
+                for c in parsed.characters[:cap_n]
             ]
             return SeriesBible(
                 series_id=series_id,
