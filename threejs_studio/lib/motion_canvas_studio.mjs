@@ -307,51 +307,60 @@ export function drawLightBulb(ctx, cx, cy, lit = 0.0, scale = 1.0, t = 0) {
   ctx.restore();
 }
 
+export function drawNaturalText(ctx, text, x, y, fillColor = '#ffffff', maxWidth = undefined) {
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = 'rgba(4, 8, 16, 0.88)';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 3;
+  if (maxWidth !== undefined) ctx.strokeText(text, x, y, maxWidth);
+  else ctx.strokeText(text, x, y);
+  ctx.fillStyle = fillColor;
+  if (maxWidth !== undefined) ctx.fillText(text, x, y, maxWidth);
+  else ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
 export function drawServerNode(ctx, cx, cy, w, h, title, sub, accent = '#38bdf8', active = 1.0, t = 0) {
   ctx.save();
   ctx.translate(cx, cy);
   const scale = easeOutBack(clamp(active));
   ctx.scale(scale, scale);
 
-  const glow = 0.2 + 0.12 * Math.sin(t * 4.5);
-  ctx.fillStyle = 'rgba(11, 21, 44, 0.94)';
+  // Transparent wireframe tech node — ZERO opaque dark box behind text!
   ctx.strokeStyle = accent;
-  ctx.lineWidth = 3.5;
+  ctx.lineWidth = 2.8;
   ctx.shadowColor = accent;
-  ctx.shadowBlur = 22 * active;
+  ctx.shadowBlur = 18 * active;
   drawRoundedRect(ctx, -w / 2, -h / 2, w, h, 20);
-  ctx.fill(); ctx.stroke();
+  ctx.stroke();
   ctx.shadowBlur = 0;
-
-  // Top glowing header strip
-  ctx.fillStyle = accent + '26';
-  drawRoundedRect(ctx, -w / 2 + 4, -h / 2 + 4, w - 8, 42, [16, 16, 4, 4]);
-  ctx.fill();
 
   // Animated status LED dots
   for (let i = 0; i < 3; i++) {
     const on = Math.sin(t * 6 + i * 1.8) > -0.2;
-    drawGlowCircle(ctx, -w / 2 + 28 + i * 20, -h / 2 + 25, 4.5, on ? accent : '#334155', on ? 1 : 0.4, 12);
+    drawGlowCircle(ctx, -w / 2 + 28 + i * 20, -h / 2 + 25, 4.5, on ? accent : '#475569', on ? 1 : 0.45, 12);
   }
 
-  ctx.fillStyle = '#f8fafc';
   ctx.font = '900 28px "SF Pro Display", Inter, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(String(title || '').slice(0, 20), 0, 8);
+  drawNaturalText(ctx, String(title || '').slice(0, 20), 0, 8, '#ffffff');
 
   if (sub) {
-    ctx.fillStyle = '#94a3b8';
     ctx.font = '700 18px "JetBrains Mono", monospace';
-    ctx.fillText(String(sub).slice(0, 26), 0, 44);
+    drawNaturalText(ctx, String(sub).slice(0, 26), 0, 44, '#e2e8f0');
   }
 
   // Animated activity shimmer bar at bottom
   const bw = (w - 44) * (0.45 + 0.45 * (0.5 + 0.5 * Math.sin(t * 3.2 + cx * 0.01)));
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.18)';
-  drawRoundedRect(ctx, -w / 2 + 22, h / 2 - 22, w - 44, 8, 4);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  drawRoundedRect(ctx, -w / 2 + 22, h / 2 - 22, w - 44, 6, 3);
   ctx.fill();
   ctx.fillStyle = accent;
-  drawRoundedRect(ctx, -w / 2 + 22, h / 2 - 22, bw, 8, 4);
+  drawRoundedRect(ctx, -w / 2 + 22, h / 2 - 22, bw, 6, 3);
   ctx.fill();
   ctx.restore();
 }
@@ -365,46 +374,45 @@ export function drawStampBadge(ctx, cx, cy, text, color = '#ef4444', progress = 
   ctx.scale(s, s);
   ctx.globalAlpha = clamp(progress * 2.2);
 
-  ctx.font = '900 40px "SF Pro Display", Inter, sans-serif';
+  ctx.font = '900 44px "SF Pro Display", Inter, sans-serif';
   const tw = ctx.measureText(text).width;
-  const bw = Math.max(360, tw + 96);
+  const bw = Math.max(360, tw + 80);
 
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+  // Transparent stamp frame — zero opaque dark rectangle!
   ctx.strokeStyle = color;
-  ctx.lineWidth = 6;
+  ctx.lineWidth = 5;
   ctx.shadowColor = color;
-  ctx.shadowBlur = 32;
-  drawRoundedRect(ctx, -bw / 2, -52, bw, 104, 18);
-  ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 24;
+  drawRoundedRect(ctx, -bw / 2, -48, bw, 96, 16);
+  ctx.stroke();
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = '#ffffff';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(text, 0, 2);
+  drawNaturalText(ctx, text, 0, 2, '#ffffff');
   ctx.restore();
 }
 
 export const CHANNEL_THEMES = {
   bytebytego_tech: {
     id: 'bytebytego_tech',
-    isLight: true,
-    bgTop: '#f8fafc',
-    bgMid: '#f1f5f9',
-    bgBot: '#e2e8f0',
-    gridDot: 'rgba(100, 116, 139, 0.22)',
-    cardBg: '#ffffff',
-    cardBorder: '#cbd5e1',
-    cardShadow: 'rgba(15, 23, 42, 0.10)',
-    textPrimary: '#0f172a',
-    textSecondary: '#475569',
-    accent: '#2563eb',
-    secondary: '#059669',
-    amber: '#d97706',
-    purple: '#7c3aed',
-    danger: '#dc2626',
-    pillBg: '#eff6ff',
-    codeBg: '#0f172a',
-    codeText: '#e2e8f0',
+    isLight: false,
+    bgTop: '#0b182e',
+    bgMid: '#0e2240',
+    bgBot: '#091529',
+    gridDot: 'rgba(56, 189, 248, 0.16)',
+    cardBg: 'rgba(0, 0, 0, 0)',
+    cardBorder: 'rgba(56, 189, 248, 0.55)',
+    cardShadow: 'rgba(0, 0, 0, 0.55)',
+    textPrimary: '#ffffff',
+    textSecondary: '#cbd5e1',
+    accent: '#38bdf8',
+    secondary: '#34d399',
+    amber: '#fbbf24',
+    purple: '#a78bfa',
+    danger: '#fb7185',
+    pillBg: 'rgba(0, 0, 0, 0)',
+    codeBg: 'rgba(0, 0, 0, 0)',
+    codeText: '#f1f5f9',
   },
   plain_bagel_finance: {
     id: 'plain_bagel_finance',
@@ -413,18 +421,18 @@ export const CHANNEL_THEMES = {
     bgMid: '#091423',
     bgBot: '#050c17',
     gridDot: 'rgba(148, 163, 184, 0.14)',
-    cardBg: 'rgba(15, 29, 49, 0.94)',
-    cardBorder: 'rgba(52, 211, 153, 0.35)',
-    cardShadow: 'rgba(0, 0, 0, 0.38)',
-    textPrimary: '#f8fafc',
-    textSecondary: '#94a3b8',
+    cardBg: 'rgba(0, 0, 0, 0)',
+    cardBorder: 'rgba(52, 211, 153, 0.45)',
+    cardShadow: 'rgba(0, 0, 0, 0.48)',
+    textPrimary: '#ffffff',
+    textSecondary: '#e2e8f0',
     accent: '#10b981',
     secondary: '#f59e0b',
     amber: '#fbbf24',
     purple: '#38bdf8',
     danger: '#f43f5e',
-    pillBg: 'rgba(16, 185, 129, 0.16)',
-    codeBg: '#07101d',
+    pillBg: 'rgba(0, 0, 0, 0)',
+    codeBg: 'rgba(0, 0, 0, 0)',
     codeText: '#d1fae5',
   },
   blue3brown_science: {
@@ -434,7 +442,7 @@ export const CHANNEL_THEMES = {
     bgMid: '#070f20',
     bgBot: '#040812',
     gridDot: 'rgba(56, 189, 248, 0.15)',
-    cardBg: 'rgba(11, 22, 46, 0.92)',
+    cardBg: 'rgba(0, 0, 0, 0)',
     cardBorder: 'rgba(56, 189, 248, 0.42)',
     cardShadow: 'rgba(0, 0, 0, 0.45)',
     textPrimary: '#f8fafc',
@@ -444,8 +452,8 @@ export const CHANNEL_THEMES = {
     amber: '#fbbf24',
     purple: '#c084fc',
     danger: '#fb7185',
-    pillBg: 'rgba(56, 189, 248, 0.16)',
-    codeBg: '#050a16',
+    pillBg: 'rgba(0, 0, 0, 0)',
+    codeBg: 'rgba(0, 0, 0, 0)',
     codeText: '#e0f2fe',
   },
   wendover_geo: {
@@ -455,7 +463,7 @@ export const CHANNEL_THEMES = {
     bgMid: '#0e1624',
     bgBot: '#080e18',
     gridDot: 'rgba(245, 158, 11, 0.13)',
-    cardBg: 'rgba(17, 26, 42, 0.94)',
+    cardBg: 'rgba(0, 0, 0, 0)',
     cardBorder: 'rgba(245, 158, 11, 0.38)',
     cardShadow: 'rgba(0, 0, 0, 0.42)',
     textPrimary: '#f8fafc',
@@ -465,8 +473,8 @@ export const CHANNEL_THEMES = {
     amber: '#fbbf24',
     purple: '#60a5fa',
     danger: '#ef4444',
-    pillBg: 'rgba(245, 158, 11, 0.15)',
-    codeBg: '#09101c',
+    pillBg: 'rgba(0, 0, 0, 0)',
+    codeBg: 'rgba(0, 0, 0, 0)',
     codeText: '#fef3c7',
   },
 };
@@ -544,8 +552,9 @@ export function drawNanoBananaBackdrop(ctx, W, H, t, u = 0, backdropImg = null, 
 
 export function drawChannelBackdrop(ctx, W, H, t, themeId = 'bytebytego_tech', backdropImg = null, u = 0, threeOverlayFn = null) {
   const th = getTheme(themeId);
-  if (backdropImg && !th.isLight) {
-    const drew = drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, { scrim: 0.44, vignette: 0.40 });
+  // Render Flow 2K / Nano Banana topic backdrop for ALL channels (including CoreArc Systems!)
+  if (backdropImg) {
+    const drew = drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, { scrim: 0.36, vignette: 0.34 });
     if (drew) {
       if (typeof threeOverlayFn === 'function') {
         threeOverlayFn(ctx, W, H, t, u);
@@ -594,33 +603,26 @@ export function drawTitleBanner(ctx, W, title, subtitle = '', progress = 1.0, th
   if (!cleanTitle) return;
   ctx.save();
   ctx.globalAlpha = p;
-  const slideY = lerp(-24, 0, p);
+  const slideY = lerp(-20, 0, p);
   ctx.translate(0, slideY);
 
-  const barH = cleanSub ? 104 : 78;
-  ctx.fillStyle = th.isLight ? 'rgba(255, 255, 255, 0.94)' : 'rgba(10, 20, 38, 0.88)';
-  ctx.strokeStyle = th.isLight ? '#cbd5e1' : th.accent + '55';
-  ctx.lineWidth = 2.5;
-  ctx.shadowColor = th.cardShadow;
-  ctx.shadowBlur = 18;
-  drawRoundedRect(ctx, 64, 34, W - 128, barH, 18);
-  ctx.fill(); ctx.stroke();
+  // Background-free natural title with crisp accent bar (ZERO dark box!)
+  const barH = cleanSub ? 88 : 54;
+  ctx.fillStyle = th.accent;
+  ctx.shadowColor = th.accent;
+  ctx.shadowBlur = 12;
+  drawRoundedRect(ctx, 72, 40, 7, barH, 4);
+  ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = th.accent;
-  drawRoundedRect(ctx, 64, 34, 10, barH, [18, 0, 0, 18]);
-  ctx.fill();
-
-  const tx = 100;
-  ctx.fillStyle = th.textPrimary;
-  ctx.font = '900 36px "SF Pro Display", Inter, -apple-system, sans-serif';
+  const tx = 96;
+  ctx.font = '900 40px "SF Pro Display", Inter, -apple-system, sans-serif';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(cleanTitle.slice(0, 50), tx, cleanSub ? 68 : 34 + barH / 2 + 1, W - tx - 104);
+  drawNaturalText(ctx, cleanTitle.slice(0, 50), tx, cleanSub ? 66 : 67, '#ffffff', W - tx - 96);
 
   if (cleanSub) {
-    ctx.fillStyle = th.textSecondary;
-    ctx.font = '700 21px "JetBrains Mono", monospace';
-    ctx.fillText(cleanSub.slice(0, 74), tx, 108, W - tx - 104);
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    drawNaturalText(ctx, cleanSub.slice(0, 74), tx, 108, th.accent, W - tx - 96);
   }
   ctx.restore();
 }
@@ -640,46 +642,46 @@ export function drawDiagramBox(ctx, x, y, w, h, title, lines = [], accentColor =
   ctx.scale(s, s);
   ctx.translate(-cx, -cy);
 
-  ctx.shadowColor = th.cardShadow;
-  ctx.shadowBlur = th.isLight ? 24 : 28;
-  ctx.shadowOffsetY = 8;
-  ctx.fillStyle = th.cardBg;
+  // Background-free transparent outline node (ZERO dark fill box behind text!)
   ctx.strokeStyle = col;
-  ctx.lineWidth = th.isLight ? 3.5 : 3.0;
-  drawRoundedRect(ctx, x, y, w, h, 20);
-  ctx.fill(); ctx.stroke();
-  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.lineWidth = 2.6;
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 14;
+  drawRoundedRect(ctx, x, y, w, h, 18);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
 
-  // Crisp colored header strip
   const hdrH = Math.min(54, Math.max(42, h * 0.28));
-  ctx.fillStyle = th.isLight ? (col + '18') : (col + '28');
-  drawRoundedRect(ctx, x + 2, y + 2, w - 4, hdrH, [18, 18, 4, 4]);
-  ctx.fill();
+  // Subtle crisp accent divider line beneath heading (transparent fill)
+  ctx.strokeStyle = col + '77';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x + 18, y + hdrH);
+  ctx.lineTo(x + w - 18, y + hdrH);
+  ctx.stroke();
 
-  // Status dot + bold title
+  // Status dot + bold natural title
   ctx.fillStyle = col;
   ctx.beginPath(); ctx.arc(x + 24, y + hdrH / 2 + 1, 6.5, 0, Math.PI * 2); ctx.fill();
 
-  ctx.fillStyle = th.isLight ? col : '#f8fafc';
-  ctx.font = '900 24px "SF Pro Display", Inter, sans-serif';
+  ctx.font = '900 25px "SF Pro Display", Inter, sans-serif';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(String(title || '').slice(0, 28), x + 42, y + hdrH / 2 + 1, w - 58);
+  drawNaturalText(ctx, String(title || '').slice(0, 28), x + 42, y + hdrH / 2 + 1, '#ffffff', w - 58);
 
-  // Body lines (auto-wrapped cleanly inside box!)
+  // Body lines (natural shadowed typography — zero dark card background!)
   const arr = Array.isArray(lines) ? lines : (lines ? [String(lines)] : []);
   if (arr.length > 0) {
-    ctx.fillStyle = th.textPrimary;
-    ctx.font = '600 20px "SF Pro Display", Inter, sans-serif';
+    ctx.font = '700 21px "SF Pro Display", Inter, sans-serif';
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    let curY = y + hdrH + 18;
+    let curY = y + hdrH + 16;
     const maxY = y + h - 22;
     for (const rawLine of arr) {
       if (curY > maxY) break;
       const wrapped = wrapTextLines(ctx, String(rawLine), w - 40, 2);
       for (const wl of wrapped) {
         if (curY > maxY) break;
-        ctx.fillText(wl, x + 22, curY, w - 44);
-        curY += 28;
+        drawNaturalText(ctx, wl, x + 22, curY, '#f8fafc', w - 44);
+        curY += 29;
       }
       curY += 4;
     }
@@ -737,19 +739,11 @@ export function drawLabeledArrow(ctx, x1, y1, x2, y2, label = '', color = null, 
     ctx.stroke();
   } else if (label && p > 0.35) {
     const isMostlyHoriz = Math.abs(y2 - y1) < 42 && Math.abs(curveY) < 14;
-    const lblY = isMostlyHoriz ? midPt.y - 30 : midPt.y;
+    const lblY = isMostlyHoriz ? midPt.y - 28 : midPt.y;
     const txt = String(label).trim().slice(0, 30);
-    ctx.font = '800 16px "JetBrains Mono", monospace';
-    const tw = ctx.measureText(txt).width;
-    const pw = Math.min(280, tw + 24);
-    ctx.fillStyle = th.isLight ? '#ffffff' : '#0f172a';
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 2.2;
-    drawRoundedRect(ctx, midPt.x - pw / 2, lblY - 16, pw, 32, 16);
-    ctx.fill(); ctx.stroke();
-    ctx.fillStyle = th.isLight ? col : '#f8fafc';
+    ctx.font = '800 18px "JetBrains Mono", monospace';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(txt, midPt.x, lblY + 1, pw - 16);
+    drawNaturalText(ctx, txt, midPt.x, lblY, '#ffffff', 280);
   }
   ctx.restore();
 }
@@ -767,31 +761,32 @@ export function drawFormulaCard(ctx, cx, cy, formulaText, caption = '', accentCo
   ctx.globalAlpha = clamp(p * 1.5);
 
   const txt = String(formulaText || '').slice(0, 48);
-  let fSize = 34;
+  let fSize = 38;
   ctx.font = `900 ${fSize}px "JetBrains Mono", monospace`;
-  while (fSize > 20 && ctx.measureText(txt).width > 1280) {
+  while (fSize > 22 && ctx.measureText(txt).width > 1280) {
     fSize -= 2;
     ctx.font = `900 ${fSize}px "JetBrains Mono", monospace`;
   }
   const tw = ctx.measureText(txt).width;
-  const bw = Math.max(520, Math.min(1440, tw + 96));
-  const bh = caption ? 104 : 78;
+  const ruleW = Math.max(240, Math.min(1360, tw + 48));
 
-  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 24;
-  ctx.fillStyle = th.isLight ? '#ffffff' : 'rgba(10, 21, 42, 0.96)';
-  ctx.strokeStyle = col; ctx.lineWidth = 3.5;
-  drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, 20);
-  ctx.fill(); ctx.stroke();
+  // Background-free glowing formula text with sleek underline rule (ZERO dark box!)
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  drawNaturalText(ctx, txt, 0, caption ? -12 : 0, '#fde047', 1380);
+
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 3;
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 12;
+  ctx.beginPath();
+  ctx.moveTo(-ruleW / 2, caption ? 12 : 26);
+  ctx.lineTo(ruleW / 2, caption ? 12 : 26);
+  ctx.stroke();
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = th.isLight ? '#0f172a' : '#fde047';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(txt, 0, caption ? -12 : 2, bw - 48);
-
   if (caption) {
-    ctx.fillStyle = th.textSecondary;
-    ctx.font = '700 18px "SF Pro Display", Inter, sans-serif';
-    ctx.fillText(String(caption).slice(0, 66), 0, 28, bw - 48);
+    ctx.font = '800 20px "SF Pro Display", Inter, sans-serif';
+    drawNaturalText(ctx, String(caption).slice(0, 66), 0, 34, '#f8fafc', 1360);
   }
   ctx.restore();
 }
@@ -804,44 +799,28 @@ export function drawCodeCard(ctx, x, y, w, h, title, codeLines = [], activeLineI
 
   ctx.save();
   ctx.globalAlpha = s;
-  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 24;
-  ctx.fillStyle = th.codeBg;
-  ctx.strokeStyle = th.accent + 'aa'; ctx.lineWidth = 2.5;
-  drawRoundedRect(ctx, x, y, w, h, 18);
-  ctx.fill(); ctx.stroke();
+  // Clean transparent accent left border — ZERO dark box fill!
+  ctx.fillStyle = th.accent;
+  ctx.shadowColor = th.accent; ctx.shadowBlur = 12;
+  drawRoundedRect(ctx, x, y + 6, 5, h - 12, 3);
+  ctx.fill();
   ctx.shadowBlur = 0;
 
-  // Window header + macOS dots
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
-  drawRoundedRect(ctx, x + 2, y + 2, w - 4, 42, [16, 16, 0, 0]);
-  ctx.fill();
-  ['#ef4444', '#f59e0b', '#10b981'].forEach((c, i) => {
-    ctx.fillStyle = c;
-    ctx.beginPath(); ctx.arc(x + 24 + i * 20, y + 23, 6, 0, Math.PI * 2); ctx.fill();
-  });
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '700 17px "JetBrains Mono", monospace';
+  ctx.font = '800 20px "JetBrains Mono", monospace';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(String(title || 'API PAYLOAD').slice(0, 34), x + 92, y + 23, w - 110);
+  drawNaturalText(ctx, String(title || 'API PAYLOAD').slice(0, 34), x + 22, y + 20, th.accent, w - 40);
 
   const lines = Array.isArray(codeLines) ? codeLines : [];
-  let ly = y + 60;
-  const lineH = Math.min(34, Math.max(24, (h - 74) / Math.max(1, lines.length)));
+  let ly = y + 54;
+  const lineH = Math.min(36, Math.max(25, (h - 64) / Math.max(1, lines.length)));
   lines.forEach((ln, idx) => {
     if (ly + 16 > y + h) return;
-    if (idx === activeLineIdx) {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.20)';
-      drawRoundedRect(ctx, x + 12, ly - 4, w - 24, lineH, 8);
-      ctx.fill();
-    }
-    ctx.fillStyle = '#64748b';
-    ctx.font = '700 17px "JetBrains Mono", monospace';
+    ctx.font = '700 18px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(String(idx + 1), x + 40, ly + lineH * 0.42);
+    drawNaturalText(ctx, String(idx + 1), x + 42, ly + lineH * 0.42, '#94a3b8');
 
-    ctx.fillStyle = idx === activeLineIdx ? '#38bdf8' : th.codeText;
     ctx.textAlign = 'left';
-    ctx.fillText(String(ln).slice(0, 56), x + 54, ly + lineH * 0.42, w - 70);
+    drawNaturalText(ctx, String(ln).slice(0, 56), x + 56, ly + lineH * 0.42, idx === activeLineIdx ? '#fde047' : '#ffffff', w - 70);
     ly += lineH;
   });
   ctx.restore();
@@ -855,24 +834,22 @@ export function drawBulletPanel(ctx, x, y, w, h, heading, bullets = [], accentCo
 
   ctx.save();
   ctx.globalAlpha = easeOutCubic(clamp(p * 2.0));
-  ctx.fillStyle = th.cardBg;
-  ctx.strokeStyle = th.isLight ? '#cbd5e1' : col + '55';
-  ctx.lineWidth = 2.5;
-  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 18;
-  drawRoundedRect(ctx, x, y, w, h, 20);
-  ctx.fill(); ctx.stroke();
+  // Background-free natural list with clean left accent bar (ZERO dark card box!)
+  ctx.fillStyle = col;
+  ctx.shadowColor = col; ctx.shadowBlur = 12;
+  drawRoundedRect(ctx, x, y + 12, 5, Math.max(80, h - 24), 3);
+  ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = col;
-  ctx.font = '900 24px "SF Pro Display", Inter, sans-serif';
+  ctx.font = '900 28px "SF Pro Display", Inter, sans-serif';
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillText(String(heading || 'KEY POINTS').slice(0, 34), x + 26, y + 22, w - 52);
+  drawNaturalText(ctx, String(heading || 'KEY POINTS').slice(0, 34), x + 22, y + 14, col, w - 40);
 
   const items = Array.isArray(bullets) ? bullets : [];
-  let by = y + 64;
+  let by = y + 60;
   const compact = items.length >= 3 || h < 270;
-  const fPx = compact ? 19 : 21;
-  const lineH = compact ? 25 : 28;
+  const fPx = compact ? 22 : 25;
+  const lineH = compact ? 28 : 32;
   const stepSpan = 1.0 / Math.max(1, items.length);
   items.forEach((bTxt, idx) => {
     const bp = easeOutCubic(prog(p, idx * stepSpan * 0.72, idx * stepSpan * 0.72 + 0.25));
@@ -881,19 +858,18 @@ export function drawBulletPanel(ctx, x, y, w, h, heading, bullets = [], accentCo
     ctx.globalAlpha = bp;
     ctx.translate(lerp(-18, 0, bp), 0);
     ctx.fillStyle = col;
-    ctx.beginPath(); ctx.arc(x + 36, by + 12, 11.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 14px "JetBrains Mono", monospace';
+    ctx.beginPath(); ctx.arc(x + 34, by + 13, 12, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#09111f';
+    ctx.font = '900 15px "JetBrains Mono", monospace';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(idx + 1), x + 36, by + 13);
+    ctx.fillText(String(idx + 1), x + 34, by + 14);
 
-    ctx.fillStyle = th.textPrimary;
-    ctx.font = `600 ${fPx}px "SF Pro Display", Inter, sans-serif`;
+    ctx.font = `700 ${fPx}px "SF Pro Display", Inter, sans-serif`;
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     const wls = wrapTextLines(ctx, String(bTxt), Math.max(120, w - 92), 4);
     for (const wl of wls) {
       if (by + lineH * 0.7 > y + h - 14) break;
-      ctx.fillText(wl, x + 62, by, w - 82);
+      drawNaturalText(ctx, wl, x + 58, by, '#ffffff', w - 76);
       by += lineH;
     }
     by += compact ? 10 : 14;
@@ -978,21 +954,22 @@ export function drawMetricPill(ctx, cx, cy, value, label, accentColor = null, pr
   const lblW = ctx.measureText(lblStr).width;
   const pillW = Math.max(330, Math.min(430, Math.max(valW, lblW) + 52));
 
-  ctx.fillStyle = th.cardBg;
-  ctx.strokeStyle = col; ctx.lineWidth = 3;
-  ctx.shadowColor = th.cardShadow; ctx.shadowBlur = 18;
-  drawRoundedRect(ctx, -pillW / 2, -52, pillW, 104, 18);
-  ctx.fill(); ctx.stroke();
-  ctx.shadowBlur = 0;
-
-  ctx.fillStyle = col;
-  ctx.font = `900 ${valPx}px "JetBrains Mono", monospace`;
+  // Background-free bold metric typography (ZERO dark pill box!)
+  ctx.font = `900 ${valPx + 6}px "JetBrains Mono", monospace`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(valStr, 0, -12, pillW - 28);
+  drawNaturalText(ctx, valStr, 0, -14, col, 420);
 
-  ctx.fillStyle = th.textSecondary;
-  ctx.font = '700 16px "SF Pro Display", Inter, sans-serif';
-  ctx.fillText(lblStr, 0, 28, pillW - 28);
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-Math.min(160, pillW * 0.36), 12);
+  ctx.lineTo(Math.min(160, pillW * 0.36), 12);
+  ctx.stroke();
+
+  if (lblStr) {
+    ctx.font = '800 18px "SF Pro Display", Inter, sans-serif';
+    drawNaturalText(ctx, lblStr, 0, 32, '#f8fafc', 420);
+  }
   ctx.restore();
 }
 
@@ -1302,28 +1279,17 @@ export function drawWorldMapStage(ctx, x, y, w, h, routes = [], pins = [], progr
         }
       }
       placedLabels.push([bestLx, bestLy, bw, bh]);
-      ctx.fillStyle = 'rgba(7, 14, 28, 0.90)';
-      ctx.strokeStyle = pinCol;
-      ctx.lineWidth = 1.6;
-      drawRoundedRect(ctx, bestLx, bestLy, bw, bh, 8);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(labelTxt, bestLx + bw / 2, bestLy + bh / 2 + 1);
+      drawNaturalText(ctx, labelTxt, bestLx + bw / 2, bestLy + bh / 2 + 1, '#ffffff');
     }
   });
 
-  // Subtle compass / region stamp in bottom-left corner of map
+  // Subtle background-free region caption in bottom-left corner of map
   if (opts && opts.mapCaption) {
     const cap = String(opts.mapCaption).toUpperCase();
-    ctx.font = '800 15px "JetBrains Mono", monospace';
-    const cw = ctx.measureText(cap).width + 24;
-    ctx.fillStyle = 'rgba(7, 14, 28, 0.80)';
-    drawRoundedRect(ctx, x + 16, y + h - 42, cw, 28, 7);
-    ctx.fill();
-    ctx.fillStyle = th.accent;
+    ctx.font = '800 17px "JetBrains Mono", monospace';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(cap, x + 28, y + h - 27);
+    drawNaturalText(ctx, cap, x + 22, y + h - 24, th.accent);
   }
   ctx.restore();
 }
@@ -1350,6 +1316,7 @@ export function createMotionHelpers(sfxCollector, durationSec, defaultThemeId = 
     backdropImage: backdropImg,
     getTheme: (themeId) => getTheme(themeId || defTh),
     wrapTextLines,
+    drawNaturalText,
     drawStudioBackdrop,
     drawNanoBananaBackdrop: (ctx, W, H, t, u = 0, opts = {}) =>
       drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, opts),
@@ -1630,13 +1597,9 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       drawChannelBackdrop(ctx, W, H, t, thId, backdropImg, u, threeOverlayFn);
       if (showBanner) drawTitleBanner(ctx, W, lbl.headline, lbl.subline, prog(u, 0.0, 0.06), thId);
 
-      // Left main animated financial chart panel
+      // Left main animated financial chart (100% transparent — ZERO dark box over backdrop!)
       const gx = 84, gy = topY, gw = 1040, gh = showBanner ? 640 : 755;
       ctx.save();
-      ctx.fillStyle = backdropImg ? 'rgba(9, 20, 35, 0.82)' : th.cardBg;
-      ctx.strokeStyle = th.cardBorder; ctx.lineWidth = 2.5;
-      drawRoundedRect(ctx, gx, gy, gw, gh, 22);
-      ctx.fill(); ctx.stroke();
 
       const drawP = easeOutCubic(prog(u, 0.06, 0.82));
       const padL = 74, padB = 72, padT = 56, padR = 46;
@@ -1728,7 +1691,7 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.55, 'power_bloom', 0.90);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, '#fbbf24');
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
       const batX = 330, bulbX = 1590, midY = 550, topY = 395, botY = 705;
       const wireP = easeOutCubic(prog(u, 0.0, 0.24));
       const swClose = easeOutCubic(prog(u, 0.28, 0.34));
@@ -1797,18 +1760,13 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       drawBattery(ctx, batX, midY, easeOutBack(prog(u, 0.0, 0.16)) * 0.96, 1.15);
       drawLightBulb(ctx, bulbX, midY, lit, easeOutBack(prog(u, 0.06, 0.22)) * 1.0, t);
 
-      // Top Equation / Concept Pill
+      // Top Equation / Concept (background-free natural shadowed text)
       const eqS = easeOutBack(prog(u, 0.12, 0.26));
       ctx.save();
-      ctx.translate(W / 2, 120); ctx.scale(eqS, eqS);
-      ctx.fillStyle = 'rgba(10, 22, 46, 0.92)';
-      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 3;
-      drawRoundedRect(ctx, -340, -44, 680, 88, 20);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#fde047';
-      ctx.font = '900 34px "JetBrains Mono", monospace';
+      ctx.translate(W / 2, 118); ctx.scale(eqS, eqS);
+      ctx.font = '900 38px "JetBrains Mono", monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(lbl.equation || 'S = (1/μ₀) · E × B', 0, 2);
+      drawNaturalText(ctx, lbl.equation || 'S = (1/μ₀) · E × B', 0, 2, '#fde047');
       ctx.restore();
     };
   } else if (variant === 'myth_vs_truth') {
@@ -1819,31 +1777,28 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.68, 'power_bloom', 0.90);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, u < 0.56 ? '#f43f5e' : '#00d4aa');
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
       const shake = (u > 0.41 && u < 0.49) ? Math.sin(t * 115) * (1 - prog(u, 0.41, 0.49)) * 11 : 0;
       ctx.save();
       ctx.translate(shake, shake * 0.5);
 
-      // Left Card: The Myth (slides in early, gets slammed at u=0.42)
+      // Left Card: The Myth (transparent wireframe outline — zero dark box!)
       const leftP = easeOutBack(prog(u, 0.04, 0.20));
       const leftX = lerp(W / 2, 520, easeInOutCubic(prog(u, 0.56, 0.72)));
       ctx.save();
       ctx.translate(leftX, 530);
       ctx.scale(leftP, leftP);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
       ctx.strokeStyle = u > 0.42 ? '#ef4444' : '#38bdf8';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.2;
       drawRoundedRect(ctx, -340, -185, 680, 370, 26);
-      ctx.fill(); ctx.stroke();
+      ctx.stroke();
 
-      ctx.fillStyle = u > 0.42 ? '#fca5a5' : '#7dd3fc';
       ctx.font = '800 22px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('COMMON ASSUMPTION', 0, -110);
+      drawNaturalText(ctx, 'COMMON ASSUMPTION', 0, -110, u > 0.42 ? '#fca5a5' : '#7dd3fc');
 
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '900 34px "SF Pro Display", Inter, sans-serif';
-      ctx.fillText(lbl.mythText.slice(0, 26), 0, -30);
+      ctx.font = '900 36px "SF Pro Display", Inter, sans-serif';
+      drawNaturalText(ctx, lbl.mythText.slice(0, 26), 0, -30, '#ffffff');
 
       // Animated dashed pipeline inside myth box
       for (let i = 0; i < 6; i++) {
@@ -1871,22 +1826,19 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
         ctx.save();
         ctx.translate(rx, 530);
         ctx.scale(rightP, rightP);
-        ctx.fillStyle = 'rgba(6, 32, 44, 0.94)';
         ctx.strokeStyle = '#00d4aa';
-        ctx.lineWidth = 4.5;
-        ctx.shadowColor = '#00d4aa'; ctx.shadowBlur = 28;
+        ctx.lineWidth = 3.8;
+        ctx.shadowColor = '#00d4aa'; ctx.shadowBlur = 20;
         drawRoundedRect(ctx, -340, -185, 680, 370, 26);
-        ctx.fill(); ctx.stroke();
+        ctx.stroke();
         ctx.shadowBlur = 0;
 
-        ctx.fillStyle = '#5eead4';
         ctx.font = '800 22px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        ctx.fillText('✓  WHAT ACTUALLY HAPPENS', 0, -110);
+        drawNaturalText(ctx, '✓  WHAT ACTUALLY HAPPENS', 0, -110, '#5eead4');
 
-        ctx.fillStyle = '#fef08a';
-        ctx.font = '900 34px "SF Pro Display", Inter, sans-serif';
-        ctx.fillText(lbl.truthText.slice(0, 26), 0, -25);
+        ctx.font = '900 36px "SF Pro Display", Inter, sans-serif';
+        drawNaturalText(ctx, lbl.truthText.slice(0, 26), 0, -25, '#fef08a');
 
         // Glowing golden animated flux rings
         for (let k = 0; k < 3; k++) {
@@ -1908,7 +1860,7 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.72, 'chime', 0.85);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, '#f97316');
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
       const zoomIn = easeOutCubic(prog(u, 0.0, 0.18));
       ctx.save();
       ctx.translate(W / 2, 410);
@@ -1972,36 +1924,30 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       }
       ctx.restore();
 
-      // Animated 3-bar race card below cutaway
+      // Animated 3-bar race (transparent — ZERO dark rectangle behind bars & text!)
       const pCard = easeOutCubic(prog(u, 0.24, 0.42));
       if (pCard > 0.01) {
         ctx.save();
         ctx.globalAlpha = pCard;
-        ctx.fillStyle = 'rgba(11, 21, 42, 0.92)';
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'; ctx.lineWidth = 2.5;
-        drawRoundedRect(ctx, 150, 625, 1620, 265, 22);
-        ctx.fill(); ctx.stroke();
 
         const raceP = easeOutCubic(prog(u, 0.32, 0.88));
         lbl.metrics.slice(0, 3).forEach((m, idx) => {
           const ry = 678 + idx * 74;
           const col = m.color || ['#fbbf24', '#34d399', '#f43f5e'][idx];
-          ctx.fillStyle = '#e2e8f0';
-          ctx.font = '800 22px "JetBrains Mono", monospace';
+          ctx.font = '800 24px "JetBrains Mono", monospace';
           ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-          ctx.fillText(String(m.label || '').slice(0, 22), 195, ry);
+          drawNaturalText(ctx, String(m.label || '').slice(0, 22), 195, ry, '#ffffff');
 
-          ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
-          drawRoundedRect(ctx, 525, ry - 18, 840, 36, 18);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+          drawRoundedRect(ctx, 525, ry - 16, 840, 32, 16);
           ctx.fill();
 
           const bw = Math.max(24, 840 * clamp(Number(m.pct || 0.5) * raceP));
           ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 16;
-          drawRoundedRect(ctx, 525, ry - 18, bw, 36, 18);
+          drawRoundedRect(ctx, 525, ry - 16, bw, 32, 16);
           ctx.fill(); ctx.shadowBlur = 0;
 
-          ctx.fillStyle = col;
-          ctx.fillText(String(m.value || '').slice(0, 22), 1390, ry);
+          drawNaturalText(ctx, String(m.value || '').slice(0, 22), 1390, ry, col);
         });
         ctx.restore();
       }
@@ -2014,22 +1960,21 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.84, 'power_bloom', 0.90);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, '#10b981');
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'plain_bagel_finance', backdropImg, u, threeOverlayFn);
       const gx = 240, gy = 210, gw = 1440, gh = 610;
       const drawP = easeInOutCubic(prog(u, 0.08, 0.84));
 
-      // Chart card background + subtle horizontal gridlines
+      // Transparent open axes + subtle horizontal gridlines (ZERO dark card box!)
       ctx.save();
-      ctx.fillStyle = 'rgba(9, 19, 38, 0.88)';
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)'; ctx.lineWidth = 2.5;
-      drawRoundedRect(ctx, gx - 50, gy - 50, gw + 100, gh + 115, 24);
-      ctx.fill(); ctx.stroke();
-
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)'; ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)'; ctx.lineWidth = 1.6;
       for (let r = 0; r <= 4; r++) {
         const y = gy + (r / 4) * gh;
         ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx + gw, y); ctx.stroke();
       }
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy); ctx.lineTo(gx, gy + gh); ctx.lineTo(gx + gw, gy + gh);
+      ctx.stroke();
 
       // Linear baseline (blue dashed) vs Exponential Compounding curve (emerald/gold glowing!)
       const steps = 60;
@@ -2077,34 +2022,24 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
         drawGlowCircle(ctx, tip[0], tip[1], 11, '#fde047', 1.0, 34);
       }
 
-      // Live animated counter badge top-left inside chart
+      // Live animated counter (background-free natural typography!)
       const curVal = Math.round(10000 * Math.pow(1.11, drawP * 30));
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
-      ctx.strokeStyle = '#34d399'; ctx.lineWidth = 3;
-      drawRoundedRect(ctx, gx + 28, gy + 16, 430, 118, 18);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '800 20px "JetBrains Mono", monospace'; ctx.textAlign = 'left';
-      ctx.fillText(lbl.steps[0] || 'COMPOUND GROWTH', gx + 54, gy + 52);
-      ctx.fillStyle = '#fde047';
-      ctx.font = '900 44px "JetBrains Mono", monospace';
-      ctx.fillText(`$${curVal.toLocaleString('en-US')}`, gx + 54, gy + 102);
+      ctx.font = '800 22px "JetBrains Mono", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      drawNaturalText(ctx, lbl.steps[0] || 'COMPOUND GROWTH', gx + 36, gy + 40, '#e2e8f0');
+      ctx.font = '900 50px "JetBrains Mono", monospace';
+      drawNaturalText(ctx, `$${curVal.toLocaleString('en-US')}`, gx + 36, gy + 94, '#fde047');
 
-      // Milestone pop-out badges
+      // Milestone pop-out labels (background-free natural typography!)
       [0.45, 0.72, 0.92].forEach((mPos, mi) => {
         if (drawP >= mPos) {
           const mp = easeOutBack(prog(drawP, mPos, mPos + 0.08));
           const mx = gx + mPos * gw;
           const my = gy + gh - (Math.pow(mPos, 2.35) * 0.92 + mPos * 0.06) * gh;
           ctx.save();
-          ctx.translate(mx, my - 52); ctx.scale(mp, mp);
-          ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2.5;
-          drawRoundedRect(ctx, -95, -24, 190, 48, 12);
-          ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#fef08a';
-          ctx.font = '800 18px "JetBrains Mono", monospace';
+          ctx.translate(mx, my - 46); ctx.scale(mp, mp);
+          ctx.font = '900 22px "JetBrains Mono", monospace';
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText(lbl.steps[mi] || `YEAR ${(mi + 1) * 10}`, 0, 1);
+          drawNaturalText(ctx, lbl.steps[mi] || `YEAR ${(mi + 1) * 10}`, 0, 0, '#fef08a');
           ctx.restore();
         }
       });
@@ -2118,19 +2053,13 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.76, 'stamp_slam', 0.90);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, '#38bdf8');
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
       const raceP = easeOutCubic(prog(u, 0.12, 0.80));
 
       ctx.save();
-      ctx.fillStyle = 'rgba(10, 20, 42, 0.90)';
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)'; ctx.lineWidth = 3;
-      drawRoundedRect(ctx, 160, 175, 1600, 710, 26);
-      ctx.fill(); ctx.stroke();
-
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '900 38px "SF Pro Display", Inter, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(lbl.headline.slice(0, 40), 220, 250);
+      ctx.font = '900 42px "SF Pro Display", Inter, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      drawNaturalText(ctx, lbl.headline.slice(0, 42), 200, 220, '#ffffff', 1520);
 
       const bars = lbl.metrics.length >= 3
         ? lbl.metrics
@@ -2140,35 +2069,33 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
             { label: lbl.steps[2], value: '28%', pct: 0.28, color: '#f43f5e' },
           ];
       bars.slice(0, 4).forEach((b, idx) => {
-        const y = 355 + idx * 126;
+        const y = 345 + idx * 134;
         const delayP = easeOutCubic(prog(raceP, idx * 0.08, 1.0));
         const col = b.color || ['#fbbf24', '#38bdf8', '#34d399', '#f43f5e'][idx % 4];
-        const barW = Math.max(36, 980 * clamp(Number(b.pct || 0.6)) * delayP);
+        const barW = Math.max(36, 1020 * clamp(Number(b.pct || 0.6)) * delayP);
 
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '800 24px "JetBrains Mono", monospace';
+        ctx.font = '800 26px "JetBrains Mono", monospace';
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(b.label || `ITEM ${idx + 1}`).slice(0, 22), 220, y - 34);
+        drawNaturalText(ctx, String(b.label || `ITEM ${idx + 1}`).slice(0, 26), 200, y - 36, '#ffffff');
 
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
-        drawRoundedRect(ctx, 220, y - 10, 1180, 52, 16);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+        drawRoundedRect(ctx, 200, y - 10, 1220, 52, 16);
         ctx.fill();
 
-        const bg = ctx.createLinearGradient(220, 0, 220 + barW, 0);
-        bg.addColorStop(0, col + 'bb'); bg.addColorStop(1, col);
+        const bg = ctx.createLinearGradient(200, 0, 200 + barW, 0);
+        bg.addColorStop(0, col + 'cc'); bg.addColorStop(1, col);
         ctx.fillStyle = bg; ctx.shadowColor = col; ctx.shadowBlur = 18;
-        drawRoundedRect(ctx, 220, y - 10, barW, 52, 16);
+        drawRoundedRect(ctx, 200, y - 10, barW, 52, 16);
         ctx.fill(); ctx.shadowBlur = 0;
 
         // Animated shimmer sheen inside bar
-        const sheenX = 220 + ((t * 280 + idx * 140) % Math.max(80, barW));
+        const sheenX = 200 + ((t * 280 + idx * 140) % Math.max(80, barW));
         ctx.fillStyle = 'rgba(255,255,255,0.22)';
         drawRoundedRect(ctx, sheenX, y - 10, Math.min(34, barW * 0.2), 52, 8);
         ctx.fill();
 
-        ctx.fillStyle = col;
-        ctx.font = '900 28px "JetBrains Mono", monospace';
-        ctx.fillText(String(b.value || `${Math.round(Number(b.pct || 0.6) * 100 * delayP)}%`), 245 + barW, y + 17);
+        ctx.font = '900 30px "JetBrains Mono", monospace';
+        drawNaturalText(ctx, String(b.value || `${Math.round(Number(b.pct || 0.6) * 100 * delayP)}%`), 228 + barW, y + 17, col);
       });
       ctx.restore();
     };
@@ -2179,7 +2106,7 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.75, 'power_bloom', 0.85);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, '#34d399');
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
       const acWave = Math.sin(t * 4.4);
       const polarity = acWave >= 0 ? 1 : -1;
       const flipStr = Math.abs(acWave);
@@ -2235,22 +2162,18 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
 
       drawLightBulb(ctx, bulbX, midY, 0.85 + 0.15 * flipStr, 1.0, t);
 
-      // Live Sign-Flip Proof Banner
+      // Live Sign-Flip Proof (background-free natural typography!)
       const sgn = polarity > 0 ? '+' : '−';
       ctx.save();
       ctx.translate(W / 2, 132);
-      ctx.fillStyle = 'rgba(10, 22, 46, 0.94)';
-      ctx.strokeStyle = polarity > 0 ? '#22d3ee' : '#e879f9'; ctx.lineWidth = 3.5;
-      drawRoundedRect(ctx, -390, -52, 780, 104, 20);
-      ctx.fill(); ctx.stroke();
-      ctx.font = '900 38px "JetBrains Mono", monospace';
+      ctx.font = '900 42px "JetBrains Mono", monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#22d3ee'; ctx.fillText(`(${sgn}E)`, -275, 2);
-      ctx.fillStyle = '#e2e8f0'; ctx.fillText('×', -180, 2);
-      ctx.fillStyle = '#e879f9'; ctx.fillText(`(${sgn}B)`, -85, 2);
-      ctx.fillStyle = '#e2e8f0'; ctx.fillText('=', 15, 2);
-      ctx.fillStyle = '#fde047'; ctx.fillText('+S', 90, 2);
-      ctx.fillStyle = '#fef08a'; ctx.fillText('ALWAYS!', 245, 2);
+      drawNaturalText(ctx, `(${sgn}E)`, -285, 2, '#22d3ee');
+      drawNaturalText(ctx, '×', -185, 2, '#ffffff');
+      drawNaturalText(ctx, `(${sgn}B)`, -85, 2, '#e879f9');
+      drawNaturalText(ctx, '=', 15, 2, '#ffffff');
+      drawNaturalText(ctx, '+S', 95, 2, '#fde047');
+      drawNaturalText(ctx, 'ALWAYS!', 255, 2, '#fef08a');
       ctx.restore();
     };
   } else if (
@@ -2266,7 +2189,7 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
     addU(0.76, 'power_bloom', 0.85);
 
     renderVirtual = (ctx, W, H, t, u) => {
-      drawStudioBackdrop(ctx, W, H, t, lbl.accent);
+      drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
       const rev = easeOutCubic(prog(u, 0.04, 0.35));
 
       if (variant === 'optics_mirror_lens') {
@@ -2298,8 +2221,8 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
         });
         // Blazing Focal Point F
         drawGlowCircle(ctx, focusX, axisY, 13, '#fbbf24', easeOutCubic(prog(u, 0.45, 0.65)), 48);
-        ctx.fillStyle = '#fde047'; ctx.font = '900 28px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
-        ctx.fillText('FOCUS (F)', focusX, axisY + 54);
+        ctx.font = '900 28px "JetBrains Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        drawNaturalText(ctx, 'FOCUS (F)', focusX, axisY + 54, '#fde047');
       } else if (variant === 'atom_quantum') {
         const cx = W / 2, cy = 540;
         // 3D-tilted glowing electron orbital rings + probability wave rings
@@ -2358,17 +2281,13 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
         });
       }
 
-      // Header Formula / Concept Card
+      // Header Formula / Concept (background-free natural typography!)
       const hS = easeOutBack(prog(u, 0.04, 0.18));
       ctx.save();
-      ctx.translate(W / 2, 126); ctx.scale(hS, hS);
-      ctx.fillStyle = 'rgba(10, 22, 46, 0.92)'; ctx.strokeStyle = lbl.accent; ctx.lineWidth = 3;
-      drawRoundedRect(ctx, -360, -44, 720, 88, 20);
-      ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '900 32px "JetBrains Mono", monospace';
+      ctx.translate(W / 2, 122); ctx.scale(hS, hS);
+      ctx.font = '900 36px "JetBrains Mono", monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(lbl.equation || lbl.headline.slice(0, 30), 0, 2);
+      drawNaturalText(ctx, lbl.equation || lbl.headline.slice(0, 30), 0, 2, '#ffffff');
       ctx.restore();
     };
   } else {
@@ -2417,40 +2336,32 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       } else {
         // Portrait 9:16 Vertical Shorts Layout: responsive to ANY portrait resolution (360x640, 540x960, 1080x1920)
         const ps = W / 1080;
-        drawStudioBackdrop(ctx, W, H, t, lbl.accent);
+        drawChannelBackdrop(ctx, W, H, t, lbl.themeId || 'blue3brown_science', backdropImg, u, threeOverlayFn);
         const stageScale = (W * 0.94) / 1920;
         const stageH = 1080 * stageScale;
         const stageY = (H - stageH) * 0.46;
 
-        // Top vertical context header (auto-fit width, never overflows box!)
+        // Top vertical context header (background-free natural typography — ZERO dark box!)
         const hdrX = W * 0.06;
         const hdrW = W * 0.88;
         const hdrH = Math.round(126 * ps);
         const hdrY = Math.max(Math.round(96 * ps), stageY - hdrH - Math.round(44 * ps));
         ctx.save();
-        ctx.fillStyle = 'rgba(10, 20, 42, 0.88)';
-        ctx.strokeStyle = lbl.accent + '99';
-        ctx.lineWidth = Math.max(2, 3.2 * ps);
-        drawRoundedRect(ctx, hdrX, hdrY, hdrW, hdrH, Math.round(24 * ps));
-        ctx.fill(); ctx.stroke();
-
         const hdrText = lbl.headline.slice(0, 30);
-        let fontPx = Math.round(40 * ps);
+        let fontPx = Math.round(44 * ps);
         ctx.font = `900 ${fontPx}px "SF Pro Display", Inter, sans-serif`;
-        const maxTxtW = hdrW - Math.round(56 * ps);
+        const maxTxtW = hdrW - Math.round(32 * ps);
         while (fontPx > Math.max(12, Math.round(18 * ps)) && ctx.measureText(hdrText).width > maxTxtW) {
           fontPx -= 1;
           ctx.font = `900 ${fontPx}px "SF Pro Display", Inter, sans-serif`;
         }
-        ctx.fillStyle = '#f8fafc';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(hdrText, W / 2, hdrY + hdrH * (lbl.subline ? 0.38 : 0.50), maxTxtW);
+        drawNaturalText(ctx, hdrText, W / 2, hdrY + hdrH * (lbl.subline ? 0.38 : 0.50), '#ffffff', maxTxtW);
 
         if (lbl.subline) {
-          const subPx = Math.max(10, Math.round(22 * ps));
-          ctx.font = `700 ${subPx}px "JetBrains Mono", monospace`;
-          ctx.fillStyle = lbl.accent;
-          ctx.fillText(lbl.subline.slice(0, 36), W / 2, hdrY + hdrH * 0.74, maxTxtW);
+          const subPx = Math.max(10, Math.round(24 * ps));
+          ctx.font = `800 ${subPx}px "JetBrains Mono", monospace`;
+          drawNaturalText(ctx, lbl.subline.slice(0, 36), W / 2, hdrY + hdrH * 0.74, lbl.accent, maxTxtW);
         }
         ctx.restore();
 
@@ -2466,29 +2377,16 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
         renderVirtual(ctx, 1920, 1080, t, u);
         ctx.restore();
 
-        ctx.save();
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
-        ctx.lineWidth = Math.max(2, 3.2 * ps);
-        drawRoundedRect(ctx, stX, stageY, stW, stageH, stRad);
-        ctx.stroke();
-        ctx.restore();
-
-        // Subtle balanced equation / progress badge below stage (above subtitle safe-zone)
+        // Subtle background-free equation below stage (above subtitle safe-zone)
         if (lbl.equation) {
-          const eqW = W * 0.72;
-          const eqH = Math.round(74 * ps);
-          const eqY = stageY + stageH + Math.round(36 * ps);
+          const eqW = W * 0.84;
+          const eqH = Math.round(68 * ps);
+          const eqY = stageY + stageH + Math.round(34 * ps);
           if (eqY + eqH < H * 0.78) {
             ctx.save();
-            ctx.fillStyle = 'rgba(9, 17, 34, 0.86)';
-            ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
-            ctx.lineWidth = Math.max(1.5, 2.5 * ps);
-            drawRoundedRect(ctx, (W - eqW) / 2, eqY, eqW, eqH, Math.round(18 * ps));
-            ctx.fill(); ctx.stroke();
-            ctx.fillStyle = '#fde047';
-            ctx.font = `800 ${Math.max(12, Math.round(30 * ps))}px "JetBrains Mono", monospace`;
+            ctx.font = `900 ${Math.max(14, Math.round(32 * ps))}px "JetBrains Mono", monospace`;
             ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-            ctx.fillText(lbl.equation, W / 2, eqY + eqH / 2, eqW - Math.round(36 * ps));
+            drawNaturalText(ctx, lbl.equation, W / 2, eqY + eqH / 2, '#fde047', eqW);
             ctx.restore();
           }
         }

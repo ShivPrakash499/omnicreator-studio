@@ -74,8 +74,35 @@ def extract_multi_speaker_word_timestamps(
     return timed
 
 
+_INLINE_SPEAKER_PREFIX_RE = re.compile(
+    r"^\s*(?:narrator|sutradhar|सूत्रधार|storyteller|host|voiceover|vo|"
+    r"[A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .'-]{0,22})\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_speaker_prefix(text: str) -> str:
+    """Removes any leading speaker label (e.g. 'Sutradhar:', 'Hanuman:', 'अर्जुन:') from dialogue lines."""
+    lines_out: List[str] = []
+    for raw_ln in str(text or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        # Only strip when prefix before ':' is a short name (<=3 words, no digits/URLs)
+        m = _INLINE_SPEAKER_PREFIX_RE.match(ln)
+        if m:
+            prefix_part = m.group(0).split(":", 1)[0].strip()
+            if len(prefix_part.split()) <= 3 and not re.search(r"https?|\d{2,}", prefix_part, re.IGNORECASE):
+                ln = ln[m.end() :].strip()
+        if ln:
+            lines_out.append(ln)
+    return " ".join(lines_out)
+
+
 def _clean_spoken_text(text: str) -> str:
-    cleaned = re.sub(r"<break[^>]*/>", " ", text)
+    cleaned = _strip_speaker_prefix(text)
+    cleaned = re.sub(r"<break[^>]*/>", " ", cleaned)
+    cleaned = re.sub(r"<(?:short\s+|long\s+)?pause>", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[[^\]]+\]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
@@ -217,10 +244,10 @@ def write_active_highlight_ass_file(
     else:
         font_name = "Segoe UI"
 
-    # High-frequency neon yellow active highlight in ASS BGR (`&H0018E8FF&` = vivid gold-yellow)
+    # High-contrast natural typography with ZERO dark box background (`BackColour=&H00000000`, `BorderStyle=1`)
+    # and ZERO speaker names/badges printed before dialogue!
     active_color = "&H0018E8FF&"
     normal_color = "&H00FFFFFF&"
-    badge_size = 30 if aspect_ratio == "16:9" else 34
 
     header = f"""[Script Info]
 Title: OMNI STUDIO Active Word-Highlight Subtitles
@@ -231,8 +258,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},{font_size},&H00FFFFFF,&H0018E8FF,&H00090D16,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,{margin_v},1
-Style: SpeakerBadge,{font_name},{badge_size},&H0060D8FF,&H00FFFFFF,&H00090D16,&HB0090D16,-1,0,0,0,100,100,0,0,3,7,0,7,46,46,36,1
+Style: Default,{font_name},{font_size},&H00FFFFFF,&H0018E8FF,&H0005080F,&H00000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,2,60,60,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -254,33 +280,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if cur_chunk:
         chunks.append(cur_chunk)
 
-    # Emit clean color-coded top-left speaker badge events (`● भीम`, `● दुर्योधन`, `● सूत्रधार`) for multi-speaker turns
-    badge_spans: List[Tuple[float, float, str, str]] = []
-    for chunk in chunks:
-        spk = (chunk[0].speaker or "").strip()
-        if not spk:
-            continue
-        col = (chunk[0].speaker_color_ass or "&H0060D8FF").strip()
-        c_st = chunk[0].start_sec
-        c_et = chunk[-1].end_sec
-        if badge_spans and badge_spans[-1][2] == spk and (c_st - badge_spans[-1][1]) <= 0.35:
-            prev = badge_spans[-1]
-            badge_spans[-1] = (prev[0], max(prev[1], c_et), spk, col)
-        else:
-            badge_spans.append((c_st, c_et, spk, col))
-    for b_st, b_et, spk, col in badge_spans:
-        col_norm = col if col.endswith("&") else f"{col}&"
-        lines.append(
-            f"Dialogue: 1,{_format_ass_time(b_st)},{_format_ass_time(b_et)},SpeakerBadge,,0,0,0,,"
-            f"{{\\c{col_norm}}}● {_escape_ass_text(spk)}"
-        )
-
+    # Render ONLY clean natural spoken dialogue (NEVER prepend speaker names like Sutradhar/Hanuman/Arjun
+    # and NEVER draw dark top-left speaker badge boxes!)
     for c_idx, chunk in enumerate(chunks):
         next_chunk_start = chunks[c_idx + 1][0].start_sec if (c_idx + 1) < len(chunks) else None
-        chunk_spk = (chunk[0].speaker or "").strip()
-        chunk_col = (chunk[0].speaker_color_ass or "&H0060D8FF").strip()
-        chunk_col_norm = chunk_col if chunk_col.endswith("&") else f"{chunk_col}&"
-        spk_prefix = f"{{\\c{chunk_col_norm}}}{_escape_ass_text(chunk_spk)}:{{\\c{normal_color}}} " if chunk_spk else ""
         for active_i, active_w in enumerate(chunk):
             next_start = (
                 chunk[active_i + 1].start_sec
@@ -296,10 +299,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             for j, tok in enumerate(chunk):
                 safe = _escape_ass_text(tok.word)
                 if j == active_i:
-                    rendered_tokens.append(f"{{\\c{active_color}\\fscx112\\fscy112}}{safe}{{\\c{normal_color}\\fscx100\\fscy100}}")
+                    rendered_tokens.append(f"{{\\c{active_color}\\fscx110\\fscy110}}{safe}{{\\c{normal_color}\\fscx100\\fscy100}}")
                 else:
                     rendered_tokens.append(safe)
-            dialogue_txt = spk_prefix + " ".join(rendered_tokens)
+            dialogue_txt = " ".join(rendered_tokens)
             lines.append(f"Dialogue: 0,{st},{et},Default,,0,0,0,,{dialogue_txt}")
 
     output_ass_path.parent.mkdir(parents=True, exist_ok=True)

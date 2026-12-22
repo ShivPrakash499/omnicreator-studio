@@ -447,7 +447,8 @@ def cmd_render_motion(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniD
     elif args.backdrops == "off":
         use_nb = False
     else:
-        use_nb = ch_theme != "bytebytego_tech"
+        # Enable topic-related Flow 2K / Nano Banana backdrops for ALL US channels (including CoreArc Systems!)
+        use_nb = True
 
     pdir = _project_dir(cfg, args.project_id, a1.topic)
     custom_dir = pdir / "custom_assets"

@@ -1136,8 +1136,9 @@ def _try_flow_mcp_thumbnail(
     flow_mcp_url: str = "",
     nano_banana_tier: str = "highest",
     aspect_ratio: str = "16:9",
+    reference_paths: Optional[List[Path]] = None,
 ) -> Tuple[Optional[bytes], str]:
-    """Attempts 0-credit local Google Flow Nano Banana thumbnail generation (`Pro -> 2.1`)."""
+    """Attempts 0-credit local Google Flow Nano Banana thumbnail generation (`Pro -> 2.1`), forwarding optional visual reference images."""
     try:
         from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
 
@@ -1145,6 +1146,11 @@ def _try_flow_mcp_thumbnail(
         if not client.health(timeout=1.5):
             return None, ""
         ar = (aspect_ratio or "16:9").strip() or "16:9"
+        valid_ref_strs = [
+            str(Path(p).resolve())
+            for p in (reference_paths or [])
+            if p and Path(p).exists() and Path(p).stat().st_size > 4096
+        ][:3]
         for model_lbl in get_flow_nano_banana_models(nano_banana_tier):
             try:
                 scene_payload: Dict[str, Any] = {
@@ -1159,6 +1165,8 @@ def _try_flow_mcp_thumbnail(
                 }
                 if model_lbl:
                     scene_payload["model"] = model_lbl
+                if valid_ref_strs:
+                    scene_payload["reference_images"] = valid_ref_strs
                 res = client.generate(
                     project="omni_thumb_nb",
                     scenes=[scene_payload],
@@ -1196,14 +1204,15 @@ def _call_ai_image_generation(
     """Calls highest available Nano Banana tier (`Pro -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
     ar = (aspect_ratio or "16:9").strip() or "16:9"
     valid_refs = [Path(p) for p in (reference_paths or []) if p and Path(p).exists()]
-    # Only route through local Google Flow (slow sequential queue) when caller explicitly prefers Flow
-    # OR when no Vertex/Gemini cloud key is configured (avoids 3-5 min stalls on cloud/batch renders!).
-    if not valid_refs and prefer_flow_local:
+    # Route through local Google Flow (0 Flow credits) when caller prefers Flow OR when no cloud key exists,
+    # forwarding any real video visual reference frames so thumbnail & video stay 100% cohesive!
+    if prefer_flow_local:
         f_bytes, f_eng = _try_flow_mcp_thumbnail(
             prompt=prompt,
             flow_mcp_url=flow_mcp_url,
             nano_banana_tier=nano_banana_tier,
             aspect_ratio=ar,
+            reference_paths=valid_refs,
         )
         if f_bytes:
             return f_bytes, f_eng
@@ -1215,6 +1224,7 @@ def _call_ai_image_generation(
                 flow_mcp_url=flow_mcp_url,
                 nano_banana_tier=nano_banana_tier,
                 aspect_ratio=ar,
+                reference_paths=valid_refs,
             )
         return None, ""
 
@@ -1301,6 +1311,7 @@ def generate_high_ctr_thumbnail(
     config: Optional[OmniStudioConfig] = None,
     use_ai_image_api: bool = True,
     custom_backdrop_path: Optional[Path] = None,
+    video_reference_image_path: Optional[Path] = None,
     nano_banana_tier: str = "highest",
     flow_mcp_url: str = "",
     prefer_flow_local: bool = False,
@@ -1310,6 +1321,9 @@ def generate_high_ctr_thumbnail(
     """
     Generates a crisp High-CTR YouTube thumbnail in native `16:9` (1920x1080) OR native `9:16`
     vertical Shorts cover (1080x1920 — full vertical poster layout with zero cropped headlines!).
+    When `video_reference_image_path` is provided (e.g. Scene 1's actual Flow/Nano Banana plate
+    or hero video keyframe), it is passed as a visual continuity reference so the thumbnail
+    directly matches the real video's visual world, palette, and hero imagery.
     """
     cfg = config or OmniStudioConfig()
     prof = get_niche_profile(niche)
@@ -1320,6 +1334,23 @@ def generate_high_ctr_thumbnail(
     is_vert = ar == "9:16"
     out_w, out_h = (1080, 1920) if is_vert else (1920, 1080)
     output_png_path.parent.mkdir(parents=True, exist_ok=True)
+
+    video_ref_p: Optional[Path] = None
+    if video_reference_image_path is not None:
+        cand_vr = Path(video_reference_image_path)
+        if cand_vr.exists() and cand_vr.stat().st_size > 4096:
+            video_ref_p = cand_vr
+    if custom_backdrop_path is None and video_ref_p is not None:
+        custom_backdrop_path = video_ref_p
+
+    video_ref_list: List[Path] = [video_ref_p] if video_ref_p is not None else []
+    continuity_prefix = (
+        "VISUAL CONTINUITY WITH THE ACTUAL VIDEO: Use the attached reference image from the real video as your direct "
+        "visual anchor — preserve its exact color palette, architectural world, lighting, art style, and hero subject "
+        "so viewers immediately recognize the real video upon clicking (never invent an unrelated generic scene). "
+        if video_ref_list
+        else ""
+    )
 
     if use_ai_image_api and (cfg.has_valid_gemini_key or prefer_flow_local):
         side_word = "left side" if creator_side == "left" else "right side"
@@ -1407,8 +1438,8 @@ def generate_high_ctr_thumbnail(
                         f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere in the frame."
                     )
             raw_bytes, eng = _call_ai_image_generation(
-                prompt=prompt,
-                reference_paths=[],
+                prompt=f"{continuity_prefix}{prompt}",
+                reference_paths=video_ref_list,
                 config=cfg,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
@@ -1475,8 +1506,8 @@ def generate_high_ctr_thumbnail(
                     f"STRICTLY PURE TEXTLESS BACKGROUND ARTWORK — zero humans, zero words, zero letters, zero labels anywhere."
                 )
             raw_bytes, eng = _call_ai_image_generation(
-                prompt=prompt,
-                reference_paths=[],
+                prompt=f"{continuity_prefix}{prompt}",
+                reference_paths=video_ref_list,
                 config=cfg,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
@@ -1542,8 +1573,8 @@ def generate_high_ctr_thumbnail(
                     f"Style: {prof['visual_style']}. STRICTLY COMPLETELY TEXTLESS PHOTOGRAPH — zero words, zero letters, zero labels anywhere."
                 )
             raw_bytes, eng = _call_ai_image_generation(
-                prompt=prompt,
-                reference_paths=clean_portraits,
+                prompt=f"{continuity_prefix}{prompt}",
+                reference_paths=(clean_portraits + video_ref_list),
                 config=cfg,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,

@@ -706,28 +706,28 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "eerie supernatural suspense atmosphere, strictly instrumental, no vocals"
     ),
     "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)": (
-        "Ultra-clean modern software architecture explainer score at 112 BPM, subtle glassy synth arpeggio, "
-        "crisp muted electronic hi-hat and minimal kick pulse, airy dark-mode lo-fi studio chords, "
-        "energetic yet unobtrusive tech documentary atmosphere, strictly instrumental, no vocals"
+        "Bright, upbeat, pleasant major-key modern tech explainer groove at 116 BPM, sunlit Rhodes electric piano "
+        "chords, sparkling clean synth plucks, light cheerful acoustic hi-hat and warm groovy bassline, "
+        "optimistic energetic and pleasant atmosphere with crisp sunlit harmony, strictly instrumental, no vocals"
     ),
     "🔬 Curious Science & Piano Wonder (3Blue1Brown / Veritasium Style)": (
-        "Warm inquisitive mathematical and physics explainer soundtrack at 98 BPM inspired by 3Blue1Brown and Veritasium, "
-        "delicate felt acoustic piano arpeggios, soft resonant cello harmonics, subtle crystalline wonder swells, "
-        "thoughtful and inspiring aha-moment ambience, strictly instrumental, no vocals"
+        "Bright, joyful major-key science discovery soundtrack at 112 BPM, sparkling acoustic grand piano arpeggios, "
+        "cheerful warm marimba, sunlit plucked strings, and radiant uplifting harmonic swells, "
+        "pleasant curious aha-moment ambience with sunny optimistic warmth, strictly instrumental, no vocals"
     ),
     "🗺️ Geopolitics & Business Essay (Wendover / PolyMatter Editorial Pulse)": (
-        "Sleek investigative video-essay score at 102 BPM inspired by Wendover Productions and PolyMatter, "
-        "taut muted marimba and pizzicato string eighth-note drive, subtle analytical cello swells, crisp clockwork "
-        "editorial precision, authoritative modern geopolitics and logistics atmosphere, strictly instrumental, no vocals"
+        "Bright, crisp, pleasant major-key modern travel and business documentary score at 114 BPM, "
+        "lively upbeat marimba, warm sunny acoustic guitar strums, buoyant pizzicato strings, and light cheerful "
+        "percussive rhythm, engaging optimistic editorial flow with crisp sunlit curiosity and momentum, strictly instrumental, no vocals"
     ),
     "🚀 Sci-Fi & Future Tech (Blade Runner Synth, Arpeggio & Deep Bass)": (
-        "Futuristic Blade Runner style cyber-documentary soundtrack at 104 BPM, warm analog Vangelis-inspired synth "
-        "pads, sleek driving bassline, crisp crystalline arpeggios, sleek modern sci-fi atmosphere, strictly instrumental, no vocals"
+        "Bright, inspiring futuristic innovation soundtrack at 114 BPM, radiant major-key warm analog synth pads, "
+        "uplifting crystalline arpeggios, crisp upbeat modern pulse, optimistic forward-looking atmosphere, strictly instrumental, no vocals"
     ),
     "💼 Executive Finance & Documentary (Sleek Piano, Strings & Modern Pulse)": (
-        "High-stakes modern financial documentary score at 100 BPM, crisp minimal grand piano motif, taut rhythmic "
-        "pizzicato strings, punchy muted electronic beat, authoritative and energetic corporate storytelling mood, "
-        "strictly instrumental, no vocals"
+        "Warm, bright, pleasant major-key modern finance and wealth explainer soundtrack at 110 BPM, "
+        "sunny acoustic guitar fingerpicking, crisp cheerful grand piano chords, light brushed drums, and "
+        "uplifting confident strings, friendly optimistic and pleasant mood with warm sunlit clarity, strictly instrumental, no vocals"
     ),
     "🎩 1920s Gritty Crime & Noir Blues (Dark Guitar, Low Cello & Stomp)": (
         "Brooding 1920s industrial gang crime drama score at 82 BPM, gravelly dark baritone guitar riff, deep resonant "
@@ -1952,11 +1952,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
             "edge_voice": "hi-IN-MadhurNeural",
             "edge_fallback": "en-IN-PrabhatNeural",
+            "edge_rate": "-2%",
+            "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Spirited, charismatic Indian creator speaking natural conversational "
-                "Hinglish (Roman-script Hindi sentence flow with crisp English keywords). Warm authoritative "
-                "baritone, brisk engaging YouTube pacing, lively emphasis on curiosity hooks and dramatic "
-                "pauses before key insights. Zero robotic monotone."
+                "Deep, heavy, resonant masculine Indian baritone narrator speaking natural conversational Hinglish. "
+                "Rich warm chest gravity, relaxed human breathing, authentic studio microphone closeness, "
+                "confident storytelling pauses — strictly natural human voice, NEVER synthetic or robotic."
             ),
         }
     if "hindi" in low:
@@ -1966,10 +1967,13 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "gemini_voice": "Charon",
             "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
             "edge_voice": "hi-IN-MadhurNeural",
-            "edge_fallback": "hi-IN-SwaraNeural",
+            "edge_fallback": "en-IN-PrabhatNeural",
+            "edge_rate": "-2%",
+            "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Spirited, expressive Indian storyteller speaking clean, engaging modern Hindi with natural "
-                "YouTube cadence, crisp diction, dynamic emotional shifts, and dramatic pauses before twists."
+                "Deep, heavy, commanding masculine Indian baritone storyteller speaking rich cinematic Hindi with "
+                "warm chest resonance, natural human breath, unhurried emotional gravitas, and dramatic pauses — "
+                "strictly authentic human narrator, NEVER thin, rushed, or robotic."
             ),
         }
     extra_map = [
@@ -1996,21 +2000,21 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
                 "edge_fallback": v_fb,
                 "style_prompt": st_prompt,
             }
-    # Reference-channel US English creator narrator profiles (live-verified Edge-TTS voices & pacing!)
+    # Reference-channel US English creator narrator profiles — rich, deep, warm human baritone (zero robotic tone!)
     if "fireship" in low or "bytebytego" in low or "system design" in low:
         return {
             "language_code": "en-US",
             "youtube_code": "en",
-            "gemini_voice": "Fenrir",
+            "gemini_voice": "Algenib",
             "chirp3_voice": "en-US-Chirp3-HD-Fenrir",
-            "edge_voice": "en-US-AndrewMultilingualNeural",
-            "edge_fallback": "en-US-EricNeural",
-            "edge_rate": "+2%",
-            "edge_pitch": "+0Hz",
+            "edge_voice": "en-US-ChristopherNeural",
+            "edge_fallback": "en-US-AndrewMultilingualNeural",
+            "edge_rate": "-1%",
+            "edge_pitch": "-5Hz",
             "style_prompt": (
-                "Calm, authoritative senior American software engineering explainer inspired by ByteByteGo and Fireship. "
-                "Measured ~150 WPM human cadence with deliberate visual-settle pauses on architecture diagrams, "
-                "crystal-clear enunciation on technical acronyms (API, SQL, LLM, Kafka, Redis), and zero filler."
+                "Deep, warm, heavy masculine American baritone senior systems architect explaining engineering cleanly. "
+                "Relaxed studio-mic chest resonance, natural conversational human breathing and pauses, "
+                "crisp enunciation on technical terms — authentic human warmth, NEVER robotic or stiff."
             ),
         }
     if "plain bagel" in low or "money & macro" in low or "finance & macro" in low:
@@ -2021,11 +2025,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "chirp3_voice": "en-US-Chirp3-HD-Charon",
             "edge_voice": "en-US-BrianMultilingualNeural",
             "edge_fallback": "en-US-ChristopherNeural",
-            "edge_rate": "+2%",
-            "edge_pitch": "-1Hz",
+            "edge_rate": "-1%",
+            "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Calm, trustworthy, analytical North American personal-finance educator inspired by The Plain Bagel "
-                "and Money & Macro. Sincere, measured cadence, crisp emphasis on dollar figures and percentages, zero hype."
+                "Deep, steady, trustworthy masculine North American baritone finance narrator. "
+                "Warm chest voice, relaxed conversational pacing, natural human emphasis on dollar numbers, "
+                "studio podcast intimacy — strictly natural human speech, zero robotic cadence."
             ),
         }
     if "3blue1brown" in low or "veritasium" in low or "science & physics" in low:
@@ -2034,13 +2039,14 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "youtube_code": "en",
             "gemini_voice": "Orus",
             "chirp3_voice": "en-US-Chirp3-HD-Orus",
-            "edge_voice": "en-US-GuyNeural",
-            "edge_fallback": "en-US-AndrewNeural",
-            "edge_rate": "+4%",
-            "edge_pitch": "+0Hz",
+            "edge_voice": "en-US-ChristopherNeural",
+            "edge_fallback": "en-US-BrianMultilingualNeural",
+            "edge_rate": "-1%",
+            "edge_pitch": "-5Hz",
             "style_prompt": (
-                "Warm, deeply curious STEM educator inspired by 3Blue1Brown, Branch Education, and Veritasium. "
-                "Inviting wonder, thoughtful micro-pauses before intuitive breakthroughs, crystal-clear physical analogies."
+                "Deep, warm, resonant masculine STEM educator baritone with genuine curiosity and authority. "
+                "Rich natural chest resonance, unhurried thoughtful micro-pauses before breakthroughs, "
+                "human warmth and clarity — never high-pitched or robotic."
             ),
         }
     if "wendover" in low or "polymatter" in low or "geopolitics & essays" in low:
@@ -2050,12 +2056,13 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "gemini_voice": "Charon",
             "chirp3_voice": "en-US-Chirp3-HD-Charon",
             "edge_voice": "en-US-ChristopherNeural",
-            "edge_fallback": "en-US-SteffanNeural",
-            "edge_rate": "+3%",
-            "edge_pitch": "-2Hz",
+            "edge_fallback": "en-US-BrianMultilingualNeural",
+            "edge_rate": "-1%",
+            "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Authoritative, crisp American documentary video essayist inspired by Wendover Productions, PolyMatter, "
-                "and RealLifeLore. Steady editorial cadence, sharp geographic and economic inflection, engaging investigative flow."
+                "Deep, authoritative, heavy masculine American documentary baritone narrator. "
+                "Rich warm low-end presence, steady human breath and unhurried cinematic essay cadence — "
+                "zero synthetic or robotic delivery."
             ),
         }
     return {
@@ -2063,13 +2070,13 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
         "youtube_code": "en",
         "gemini_voice": "Charon",
         "chirp3_voice": "en-US-Chirp3-HD-Charon",
-        "edge_voice": "en-US-GuyNeural",
-        "edge_fallback": "en-US-AndrewMultilingualNeural",
-        "edge_rate": "+4%",
-        "edge_pitch": "-1Hz",
+        "edge_voice": "en-US-ChristopherNeural",
+        "edge_fallback": "en-US-BrianMultilingualNeural",
+        "edge_rate": "-1%",
+        "edge_pitch": "-5Hz",
         "style_prompt": (
-            "Dynamic, crisp, high-retention global US YouTube documentary host (Veritasium / Kurzgesagt pacing) "
-            "with warm authoritative articulation, punchy curiosity hooks, and expressive pauses."
+            "Deep, heavy, warm masculine American documentary baritone with natural human breath, "
+            "relaxed chest gravity, and expressive pauses — never robotic."
         ),
     }
 

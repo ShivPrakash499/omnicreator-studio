@@ -2762,8 +2762,23 @@ def run_agent3_media_pipeline(
     custom_t16 = Path(custom_thumbnail_16x9_path) if custom_thumbnail_16x9_path else None
     custom_t9 = Path(custom_thumbnail_9x16_path) if custom_thumbnail_9x16_path else None
 
-    zero_cost_backdrop: Optional[Path] = None
-    if is_zero_cost_mode and not (custom_t16 and custom_t16.exists()):
+    # Discover the REAL video's hero visual plate/frame BEFORE generating thumbnails so
+    # thumbnails across ALL channels stay 100% visually unified with the actual rendered video!
+    video_visual_ref: Optional[Path] = None
+    custom_assets_scan = proj_dir / "custom_assets"
+    if custom_assets_scan.exists():
+        # Priority 1: Clean textless Flow/Nano Banana scene backdrop generated for Scene 1 (or earliest scene)
+        for cand_bd in [
+            custom_assets_scan / "scene_001_backdrop.png",
+            *sorted(custom_assets_scan.glob("scene_*_backdrop.png")),
+            custom_assets_scan / "scene_001_flow_img.png",
+            *sorted(custom_assets_scan.glob("scene_*_flow_img.png")),
+        ]:
+            if cand_bd.exists() and cand_bd.stat().st_size > 16384:
+                video_visual_ref = cand_bd
+                break
+
+    if video_visual_ref is None:
         first_real_asset: Optional[Path] = None
         valid_assets = [
             sc_bd
@@ -2776,6 +2791,7 @@ def run_agent3_media_pipeline(
             key=lambda s: (
                 0 if getattr(s, "features_main_character", False) else 1,
                 0 if Path(str(s.custom_asset_path)).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else 1,
+                int(getattr(s, "scene_index", 99)),
             ),
         )
         if prioritized_assets:
@@ -2784,21 +2800,36 @@ def run_agent3_media_pipeline(
             first_real_asset = sewn_p
         if first_real_asset is not None:
             if first_real_asset.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                zero_cost_backdrop = first_real_asset
+                video_visual_ref = first_real_asset
             else:
-                extracted_bd = renders_dir / "_thumb_backdrop.png"
-                try:
-                    ffmpeg_bd = imageio_ffmpeg.get_ffmpeg_exe()
-                    subprocess.run(
-                        [ffmpeg_bd, "-y", "-ss", "1.0", "-i", str(first_real_asset), "-frames:v", "1", str(extracted_bd)],
-                        check=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                    )
-                    if extracted_bd.exists() and extracted_bd.stat().st_size > 4096:
-                        zero_cost_backdrop = extracted_bd
-                except Exception:
-                    zero_cost_backdrop = None
+                # Check if Three.js rendered a crisp preview PNG first
+                preview_cand = custom_assets_scan / "scene_001_threejs_preview.png"
+                if preview_cand.exists() and preview_cand.stat().st_size > 16384:
+                    video_visual_ref = preview_cand
+                else:
+                    extracted_bd = renders_dir / "_thumb_backdrop.png"
+                    try:
+                        ffmpeg_bd = imageio_ffmpeg.get_ffmpeg_exe()
+                        subprocess.run(
+                            [ffmpeg_bd, "-y", "-ss", "1.0", "-i", str(first_real_asset), "-frames:v", "1", str(extracted_bd)],
+                            check=True,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        )
+                        if extracted_bd.exists() and extracted_bd.stat().st_size > 4096:
+                            video_visual_ref = extracted_bd
+                    except Exception:
+                        video_visual_ref = None
+
+    zero_cost_backdrop: Optional[Path] = video_visual_ref if (is_zero_cost_mode and not (custom_t16 and custom_t16.exists())) else None
+    scene1_vis_hint = (scenes[0].visual_prompt_veo_omni or "").strip()[:180] if scenes else ""
+    aligned_thumb_concept = (agent1.thumbnail_graphic_concept or "").strip()
+    if scene1_vis_hint and scene1_vis_hint.lower()[:40] not in aligned_thumb_concept.lower():
+        aligned_thumb_concept = (
+            f"{aligned_thumb_concept} (Directly aligned with opening video visual: {scene1_vis_hint})"
+            if aligned_thumb_concept
+            else scene1_vis_hint
+        )
 
     t9_dest = renders_dir / "thumbnail_9x16_short.png"
     t9_engine = ""
@@ -2832,13 +2863,14 @@ def run_agent3_media_pipeline(
                 niche=agent1.niche,
                 headline=agent1.thumbnail_hook_headline,
                 badge_label=agent1.thumbnail_badge_label,
-                graphic_concept=agent1.thumbnail_graphic_concept,
+                graphic_concept=aligned_thumb_concept,
                 include_creator_avatar=include_avatar_in_thumbnail,
                 avatar_mode=avatar_thumbnail_mode,
                 creator_side=creator_side,
                 config=cfg,
                 use_ai_image_api=use_ai_thumbnail,
                 custom_backdrop_path=zero_cost_backdrop,
+                video_reference_image_path=video_visual_ref,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
                 prefer_flow_local=is_zero_cost_mode,
@@ -2875,13 +2907,14 @@ def run_agent3_media_pipeline(
                 niche=agent1.niche,
                 headline=agent1.thumbnail_hook_headline,
                 badge_label=agent1.thumbnail_badge_label,
-                graphic_concept=agent1.thumbnail_graphic_concept,
+                graphic_concept=aligned_thumb_concept,
                 include_creator_avatar=include_avatar_in_thumbnail,
                 avatar_mode=avatar_thumbnail_mode,
                 creator_side=creator_side,
                 config=cfg,
                 use_ai_image_api=use_ai_thumbnail,
                 custom_backdrop_path=zero_cost_backdrop,
+                video_reference_image_path=video_visual_ref,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
                 prefer_flow_local=is_zero_cost_mode,
@@ -2910,13 +2943,14 @@ def run_agent3_media_pipeline(
                 niche=agent1.niche,
                 headline=agent1.thumbnail_hook_headline,
                 badge_label=agent1.thumbnail_badge_label,
-                graphic_concept=agent1.thumbnail_graphic_concept,
+                graphic_concept=aligned_thumb_concept,
                 include_creator_avatar=include_avatar_in_thumbnail,
                 avatar_mode=avatar_thumbnail_mode,
                 creator_side=creator_side,
                 config=cfg,
                 use_ai_image_api=use_ai_thumbnail,
                 custom_backdrop_path=t9_backdrop,
+                video_reference_image_path=(video_visual_ref or t9_backdrop),
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
                 prefer_flow_local=is_zero_cost_mode,

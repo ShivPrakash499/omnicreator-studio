@@ -463,9 +463,8 @@ def run_channel_todo_batch(
                     title,
                     channel_title,
                 )
-                ch_th = infer_channel_visual_theme(a1)
                 tj_nb = (
-                    bool(cfg.has_valid_gemini_key and ch_th != "bytebytego_tech")
+                    bool(cfg.has_valid_gemini_key)
                     if use_nanobanana_backdrops is None
                     else bool(use_nanobanana_backdrops)
                 )

@@ -767,8 +767,10 @@ def build_flow_mcp_thumbnail_payloads(
     image_model: str = "Nano Banana 3",
     download_quality: str = "original",
     available_character_names: Optional[Sequence[str]] = None,
+    video_reference_image_path: Optional[Path] = None,
+    scene_visual_hint: str = "",
 ) -> List[Dict[str, Any]]:
-    """Builds 2 thumbnail image payloads: [16:9 Long Video, 9:16 YouTube Shorts]."""
+    """Builds 2 thumbnail image payloads: [16:9 Long Video, 9:16 YouTube Shorts], anchored to the real video visuals."""
     prof = get_niche_profile(agent1.niche)
     chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
     avail_lookup = {
@@ -779,11 +781,19 @@ def build_flow_mcp_thumbnail_payloads(
         for c in chars[:3]
         if c["name"].strip().lower() in avail_lookup
     ]
+    if video_reference_image_path is not None:
+        vref_p = Path(video_reference_image_path)
+        if vref_p.exists() and vref_p.stat().st_size > 4096:
+            refs.append(str(vref_p.resolve()))
     safe_concept = sanitize_policy_safe_visual_text(
         _scrub_camera_gear_and_anachronisms(
             agent1.thumbnail_graphic_concept or f"Dramatic epic cinematic key art representing {agent1.topic}"
         )
     )
+    if scene_visual_hint and scene_visual_hint.strip():
+        clean_hint = sanitize_policy_safe_visual_text(_scrub_camera_gear_and_anachronisms(scene_visual_hint.strip()[:180]))
+        if clean_hint and clean_hint.lower()[:35] not in safe_concept.lower():
+            safe_concept = f"{safe_concept}. Match the exact visual world, lighting, and hero subject of the actual video: {clean_hint}"
     headline = (agent1.thumbnail_hook_headline or "").strip()
     badge = (agent1.thumbnail_badge_label or prof.get("badge_prefix", "")).strip()
 
@@ -1738,6 +1748,11 @@ def run_flow_zero_credit_images_pipeline(
                     summary["scenes_failed"].append({"scene_index": s_idx, "error": j.get("error") or j.get("note") or ""})
 
     if generate_thumbnails:
+        flow_video_ref: Optional[Path] = next(
+            (p for p in [custom_dir / "scene_001_flow_img.png", *sorted(custom_dir.glob("scene_*_flow_img.png"))] if p.exists() and p.stat().st_size > 16384),
+            None,
+        )
+        sc1_hint = (agent2.scenes[0].visual_prompt_veo_omni or "").strip()[:180] if agent2.scenes else ""
         thumb_models = [image_model] + [
             m for m in ("Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1") if m != image_model
         ]
@@ -1749,6 +1764,8 @@ def run_flow_zero_credit_images_pipeline(
                 image_model=t_model,
                 download_quality=download_quality,
                 available_character_names=existing_char_names,
+                video_reference_image_path=flow_video_ref,
+                scene_visual_hint=sc1_hint,
             )
             if not thumb_payloads:
                 continue
@@ -2054,13 +2071,20 @@ def run_flow_hybrid_cinema_pipeline(
             if fj.get("status") != "done" and s_idx is not None:
                 summary["scenes_failed"].append({"scene_index": s_idx, "error": fj.get("error") or fj.get("note") or ""})
 
-    # 5. Generate 0-Credit 2K 16:9 + 9:16 Thumbnails
+    # 5. Generate 0-Credit 2K 16:9 + 9:16 Thumbnails (anchored to the actual video's generated 2K still!)
     if generate_thumbnails:
+        hyb_video_ref: Optional[Path] = next(
+            (p for p in [custom_dir / "scene_001_flow_img.png", *sorted(custom_dir.glob("scene_*_flow_img.png"))] if p.exists() and p.stat().st_size > 16384),
+            None,
+        )
+        sc1_hint_hyb = (agent2.scenes[0].visual_prompt_veo_omni or "").strip()[:180] if agent2.scenes else ""
         thumb_payloads = build_flow_mcp_thumbnail_payloads(
             agent1=agent1,
             image_model=image_model,
             download_quality=download_quality,
             available_character_names=existing_char_names,
+            video_reference_image_path=hyb_video_ref,
+            scene_visual_hint=sc1_hint_hyb,
         )
         if thumb_payloads:
             _report(90, "Generating 0-credit 2K 16:9 + 9:16 Thumbnails in Google Flow...")

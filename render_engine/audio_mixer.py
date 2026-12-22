@@ -77,7 +77,24 @@ def _convert_any_audio_to_wav24k(src_path: Path, dst_wav: Path) -> Path:
 
 
 def _strip_ssml_for_plain_tts(text: str) -> str:
-    txt = re.sub(r"[,।]\s*<break\s+time=['\"][^'\"]+['\"]\s*/>", ", ", text)
+    # Strip any stray inline speaker prefixes (e.g. "Sutradhar: ..." / "हनुमान: ...") so TTS never reads names aloud!
+    clean_lines: List[str] = []
+    for raw_ln in str(text or "").splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        m_sp = re.match(
+            r"^\s*([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .'-]{0,22})\s*:\s*(.+)$",
+            ln,
+        )
+        if m_sp:
+            cand_spk = m_sp.group(1).strip()
+            if len(cand_spk.split()) <= 3 and not re.search(r"https?|\d{2,}", cand_spk, re.IGNORECASE):
+                ln = m_sp.group(2).strip()
+        if ln:
+            clean_lines.append(ln)
+    txt = " ".join(clean_lines)
+    txt = re.sub(r"[,।]\s*<break\s+time=['\"][^'\"]+['\"]\s*/>", ", ", txt)
     txt = re.sub(r"<break\s+time=['\"][^'\"]+['\"]\s*/>", ", ", txt)
     txt = re.sub(r"<(?:short\s+|long\s+)?pause>", ", ", txt, flags=re.IGNORECASE)
     txt = re.sub(r"<[^>]+>", " ", txt)
@@ -407,7 +424,7 @@ def synthesize_scene_voiceover(
     # Calm ~150 WPM expressive narration is ~0.36-0.46 s/word plus deliberate pauses; double-spoken glitches are >2x.
     max_sane_dur = max(7.5, word_count * 0.62 + planned_pause_sec + 2.8)
 
-    # Content-verified cache (v3_expressive invalidates legacy flat/unpaused WAVs automatically!)
+    # Content-verified cache (v4_warm_baritone upgrades all voices to warm deep human baritone EQ!)
     sig_file = output_wav_path.with_suffix(".sig")
     eff_tts_pref = (tts_engine_preference or "auto").strip().lower()
     use_local_only = bool(
@@ -415,9 +432,21 @@ def synthesize_scene_voiceover(
         or eff_tts_pref in ("edge_tts", "kokoro_local")
     )
     pref_tag = f"|{eff_tts_pref}" if eff_tts_pref != "auto" else ""
-    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|eq={eq_filter_override or ''}"
+    # Universal warm studio baritone broadcast EQ applied to ALL male narrators & male characters
+    # (boosts deep masculine chest resonance 115-215Hz and cuts robotic metallic harshness @ 2.8kHz!)
+    is_female_voice = any(
+        fv in str(vprof.get("gemini_voice", "")).lower() or fv in str(vprof.get("edge_voice", "")).lower()
+        for fv in ("aoede", "kore", "leda", "puck", "swara", "ava", "jenny", "aria", "tanishaa", "shruti", "pallavi", "aarohi")
+    )
+    default_warm_eq = (
+        "highpass=f=85,equalizer=f=240:width_type=q:w=1.1:g=1.6,equalizer=f=3000:width_type=q:w=1.1:g=-1.2"
+        if is_female_voice
+        else "highpass=f=52,equalizer=f=118:width_type=q:w=1.0:g=4.2,equalizer=f=215:width_type=q:w=1.1:g=2.0,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6"
+    )
+    effective_eq_af = (eq_filter_override or "").strip() or default_warm_eq
+    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|eq={effective_eq_af}"
     voice_sig = hashlib.sha1(
-        f"v3_expressive|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
+        f"v4_warm_baritone|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
@@ -427,14 +456,14 @@ def synthesize_scene_voiceover(
     output_wav_path.unlink(missing_ok=True)
 
     def _finalize_cached(dur_val: float, eng_label: str) -> Tuple[Path, float, str]:
-        if eq_filter_override and output_wav_path.exists() and output_wav_path.stat().st_size > 1024:
+        if effective_eq_af and output_wav_path.exists() and output_wav_path.stat().st_size > 1024:
             try:
                 ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
                 eq_tmp = output_wav_path.with_suffix(".chareq.wav")
                 subprocess.run(
                     [
                         ffmpeg_eq, "-y", "-i", str(output_wav_path),
-                        "-af", f"{eq_filter_override},acompressor=threshold=-18dB:ratio=2.2:attack=10:release=90",
+                        "-af", f"{effective_eq_af},acompressor=threshold=-18dB:ratio=2.1:attack=12:release=110",
                         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
                         str(eq_tmp),
                     ],
@@ -592,7 +621,7 @@ def synthesize_scene_voiceover(
 
             kokoro_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
             if kokoro_client.health(timeout=1.5):
-                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro")
+                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro", voice="am_onyx", speed=0.95)
                 raw_file = None
                 if isinstance(res, dict):
                     raw_file = res.get("file") or res.get("path") or (res.get("files") or [None])[0]
@@ -604,10 +633,10 @@ def synthesize_scene_voiceover(
         except Exception as exc:
             logger.debug("Kokoro local CPU TTS skipped (%s); falling back to Edge-TTS.", exc)
 
-    # 3. High-clarity Pause-Aware local Edge-TTS (preserves real visual-settle pauses between phrases!)
+    # 3. High-clarity Pause-Aware local Edge-TTS (deep natural baritone pacing & pitch)
     try:
-        e_rate = str(vprof.get("edge_rate") or "+4%")
-        e_pitch = str(vprof.get("edge_pitch") or "-1Hz")
+        e_rate = str(vprof.get("edge_rate") or "-1%")
+        e_pitch = str(vprof.get("edge_pitch") or "-5Hz")
         edge_res = _synthesize_pause_aware_edge_tts(
             pause_segments or [(plain_text, 0.0)],
             output_wav_path,
@@ -647,65 +676,65 @@ def synthesize_scene_voiceover(
 GEMINI_CHARACTER_VOICE_ROSTER: Dict[str, Dict[str, str]] = {
     "narrator": {
         "gemini_voice": "Charon",
-        "label": "Narrator (Deep Calm Storyteller · Charon)",
-        "edge_rate": "+0%",
-        "edge_pitch": "-2Hz",
+        "label": "Narrator (Deep Warm Baritone · Charon)",
+        "edge_rate": "-2%",
+        "edge_pitch": "-6Hz",
         "edge_gender": "male",
-        "eq_af": "highpass=f=70,equalizer=f=170:width_type=q:w=1.1:g=2.2,equalizer=f=3000:width_type=q:w=1.0:g=1.8",
+        "eq_af": "highpass=f=50,equalizer=f=118:width_type=q:w=1.0:g=4.5,equalizer=f=215:width_type=q:w=1.1:g=2.2,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6",
         "color_ass": "&H0060D8FF",  # warm gold
     },
     "hero": {
         "gemini_voice": "Algenib",
-        "label": "Hero / Warrior (Deep Gravelly Bass · Algenib)",
+        "label": "Hero / Warrior (Heavy Manly Bass · Algenib)",
         "edge_rate": "-4%",
-        "edge_pitch": "-11Hz",
+        "edge_pitch": "-10Hz",
         "edge_gender": "male",
-        "eq_af": "highpass=f=60,equalizer=f=125:width_type=q:w=1.0:g=4.2,equalizer=f=2400:width_type=q:w=1.0:g=2.8",
+        "eq_af": "highpass=f=48,equalizer=f=110:width_type=q:w=1.0:g=5.2,equalizer=f=200:width_type=q:w=1.1:g=2.4,equalizer=f=2800:width_type=q:w=1.1:g=-2.6,equalizer=f=6500:width_type=q:w=1.3:g=-1.5",
         "color_ass": "&H0038A8FF",  # vibrant saffron-orange
     },
     "villain": {
         "gemini_voice": "Fenrir",
-        "label": "Rival / Antagonist (Fierce Intense · Fenrir)",
-        "edge_rate": "+5%",
-        "edge_pitch": "+4Hz",
+        "label": "Rival / Antagonist (Heavy Commanding Baritone · Fenrir)",
+        "edge_rate": "-2%",
+        "edge_pitch": "-8Hz",
         "edge_gender": "male",
-        "eq_af": "highpass=f=85,equalizer=f=220:width_type=q:w=1.1:g=1.5,equalizer=f=3400:width_type=q:w=0.9:g=3.6",
+        "eq_af": "highpass=f=50,equalizer=f=112:width_type=q:w=1.0:g=4.8,equalizer=f=210:width_type=q:w=1.1:g=2.0,equalizer=f=2900:width_type=q:w=1.0:g=-2.4,equalizer=f=6500:width_type=q:w=1.3:g=-1.5",
         "color_ass": "&H005858FF",  # fiery crimson
     },
     "mentor": {
         "gemini_voice": "Orus",
-        "label": "Divine / Mentor / Sage (Serene Authority · Orus)",
+        "label": "Divine / Mentor / Sage (Deep Resonant Baritone · Orus)",
         "edge_rate": "-4%",
-        "edge_pitch": "-5Hz",
+        "edge_pitch": "-7Hz",
         "edge_gender": "male",
-        "eq_af": "highpass=f=70,equalizer=f=190:width_type=q:w=1.0:g=2.5,equalizer=f=2800:width_type=q:w=1.0:g=2.2",
+        "eq_af": "highpass=f=52,equalizer=f=120:width_type=q:w=1.0:g=4.4,equalizer=f=220:width_type=q:w=1.1:g=2.0,equalizer=f=2800:width_type=q:w=1.1:g=-2.5,equalizer=f=6800:width_type=q:w=1.3:g=-1.5",
         "color_ass": "&H00FFE066",  # celestial cyan-gold
     },
     "female": {
         "gemini_voice": "Aoede",
         "label": "Female Lead / Ally (Expressive Clear · Aoede)",
-        "edge_rate": "+2%",
-        "edge_pitch": "+3Hz",
+        "edge_rate": "+0%",
+        "edge_pitch": "+1Hz",
         "edge_gender": "female",
-        "eq_af": "highpass=f=95,equalizer=f=260:width_type=q:w=1.0:g=1.8,equalizer=f=3600:width_type=q:w=1.0:g=2.5",
+        "eq_af": "highpass=f=90,equalizer=f=250:width_type=q:w=1.0:g=1.8,equalizer=f=3200:width_type=q:w=1.1:g=-1.2",
         "color_ass": "&H00D088FF",  # luminous rose
     },
     "youth": {
         "gemini_voice": "Puck",
         "label": "Youth / Playful Kid / Sidekick (Bright Energetic · Puck)",
-        "edge_rate": "+6%",
-        "edge_pitch": "+9Hz",
+        "edge_rate": "+3%",
+        "edge_pitch": "+5Hz",
         "edge_gender": "female",
-        "eq_af": "highpass=f=100,equalizer=f=320:width_type=q:w=1.0:g=2.0,equalizer=f=3800:width_type=q:w=1.0:g=2.8",
+        "eq_af": "highpass=f=95,equalizer=f=300:width_type=q:w=1.0:g=1.8,equalizer=f=3400:width_type=q:w=1.1:g=-1.0",
         "color_ass": "&H0080FFA8",  # bright mint-aqua
     },
     "elder": {
         "gemini_voice": "Sadaltager",
-        "label": "Elder / King / Veteran (Seasoned Gravitas · Sadaltager)",
+        "label": "Elder / King / Veteran (Heavy Seasoned Bass · Sadaltager)",
         "edge_rate": "-6%",
-        "edge_pitch": "-8Hz",
+        "edge_pitch": "-11Hz",
         "edge_gender": "male",
-        "eq_af": "highpass=f=65,equalizer=f=145:width_type=q:w=1.0:g=3.2,equalizer=f=2600:width_type=q:w=1.0:g=2.0",
+        "eq_af": "highpass=f=48,equalizer=f=108:width_type=q:w=1.0:g=5.0,equalizer=f=195:width_type=q:w=1.1:g=2.4,equalizer=f=2750:width_type=q:w=1.1:g=-2.8,equalizer=f=6400:width_type=q:w=1.3:g=-1.6",
         "color_ass": "&H0055CCFF",  # warm amber
     },
 }
@@ -1016,15 +1045,16 @@ def _compose_topic_lyria_prompt(
     try:
         client = get_genai_client(config.gemini_api_key, location="global")
         ask = (
-            f"Write ONE concise 35-to-50 word instrumental music generation prompt for Google Lyria-002 "
-            f"to score a high-retention cinematic video about:\n"
+            f"Write ONE concise 35-to-50 word instrumental music generation prompt for Google Lyria "
+            f"to score a high-retention video about:\n"
             f"Topic: {topic}\nNiche: {niche}\nExisting vibe hint: {bgm_style_reference}\n\n"
             f"RULES:\n"
-            f"- Choose authentic, culturally resonant real instruments matching the topic's world & mood "
-            f"(for example: Indian bansuri flute, tanpura drone, sitar/sarangi, subtle pakhawaj/dholak & emotional "
-            f"orchestral strings for Indian devotional/mythology/history; deep cello & brass for global epics; "
-            f"modern analog synth & driving bass for AI/tech; tense piano & strings for finance/mysteries).\n"
-            f"- Specify tempo, emotional arc, acoustic warmth, and strictly instrumental (no vocals, no lyrics, no speech).\n"
+            f"- For Indian devotional/mythology/war: use authentic Indian bansuri flute, tanpura, sitar, pakhawaj, heroic strings & shankh.\n"
+            f"- For US Tech, Finance, Science, Geopolitics, Business, or Education: MUST be in a BRIGHT, UPLIFTING, PLEASANT MAJOR KEY "
+            f"(sunny Rhodes piano, warm acoustic guitar, cheerful marimba, sparkling pizzicato strings, crisp upbeat modern pulse). "
+            f"STRICTLY NO sad, moody, dark, minor-key, brooding, or depressing chords!\n"
+            f"- Only use dark/minor suspense for explicit Horror or Crime genres.\n"
+            f"- Specify upbeat tempo, crisp warmth, and strictly instrumental (no vocals, no lyrics, no speech).\n"
             f"- Output ONLY the raw prompt sentence in English (no quotes, no markdown)."
         )
         inter = call_interaction_with_fallback(
@@ -1277,43 +1307,45 @@ def _synthesize_hollywood_script_synced_score(
         melody = np.array([293.66, 329.63, 369.99, 440.00, 493.88, 587.33, 659.25], dtype=np.float32)
         is_minor = False
     elif is_tech_lofi:
-        # ByteByteGo / Fireship / Reducible: crisp 112 BPM glassy arpeggio + clean muted beat
-        bpm = 112.0
-        roots = np.array([58.27, 65.41, 73.42, 65.41], dtype=np.float32)
-        melody = np.array([293.66, 349.23, 392.00, 440.00, 523.25, 587.33, 698.46], dtype=np.float32)
-        is_minor = True
-        drum_weight, tick_weight, brass_weight, ost_weight = 0.16, 0.20, 0.16, 0.30
+        # CoreArc Systems: bright, crisp, pleasant major-key modern tech groove (C major / G major uplifting!)
+        bpm = 116.0
+        roots = np.array([130.81, 98.00, 110.00, 87.31], dtype=np.float32)
+        melody = np.array([523.25, 587.33, 659.25, 783.99, 880.00, 1046.50], dtype=np.float32)
+        is_minor = False
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.14, 0.16, 0.12, 0.36
     elif is_science_wonder:
-        # 3Blue1Brown / Veritasium / Branch Education: warm 98 BPM felt-piano wonder & subtle cello air
-        bpm = 98.0
-        roots = np.array([65.41, 73.42, 55.00, 61.74], dtype=np.float32)
-        melody = np.array([261.63, 293.66, 329.63, 392.00, 440.00, 523.25, 587.33, 659.25], dtype=np.float32)
+        # VectorLab 3D: radiant, bright major-key sparkling piano & marimba discovery!
+        bpm = 112.0
+        roots = np.array([130.81, 146.83, 110.00, 98.00], dtype=np.float32)
+        melody = np.array([392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 783.99, 880.00], dtype=np.float32)
         is_minor = False
-        drum_weight, tick_weight, brass_weight, ost_weight = 0.08, 0.07, 0.20, 0.32
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.10, 0.10, 0.14, 0.36
     elif is_finance_doc:
-        # Plain Bagel / Money & Macro / Whiteboard Finance: calm 100 BPM editorial piano & light pulse
-        bpm = 100.0
-        roots = np.array([55.00, 65.41, 73.42, 61.74], dtype=np.float32)
-        melody = np.array([220.00, 261.63, 293.66, 329.63, 392.00, 440.00, 523.25], dtype=np.float32)
+        # MacroCurve Finance: warm, sunny, pleasant major-key acoustic guitar & Rhodes piano!
+        bpm = 110.0
+        roots = np.array([98.00, 110.00, 130.81, 146.83], dtype=np.float32)
+        melody = np.array([392.00, 440.00, 493.88, 587.33, 659.25, 783.99], dtype=np.float32)
         is_minor = False
-        drum_weight, tick_weight, brass_weight, ost_weight = 0.11, 0.13, 0.18, 0.28
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.11, 0.12, 0.14, 0.35
     elif is_geo_essay:
-        # Wendover Productions / PolyMatter / RealLifeLore: taut 102 BPM marimba/pizzicato investigative pulse
-        bpm = 102.0
-        roots = np.array([65.41, 58.27, 51.91, 61.74], dtype=np.float32)
-        melody = np.array([261.63, 293.66, 311.13, 392.00, 415.30, 523.25, 587.33], dtype=np.float32)
-        is_minor = True
-        drum_weight, tick_weight, brass_weight, ost_weight = 0.18, 0.21, 0.20, 0.29
+        # Meridian Brief: breezy, crisp, upbeat major-key travel marimba & acoustic editorial pulse!
+        bpm = 114.0
+        roots = np.array([110.00, 87.31, 130.81, 98.00], dtype=np.float32)
+        melody = np.array([329.63, 392.00, 440.00, 523.25, 587.33, 659.25, 783.99], dtype=np.float32)
+        is_minor = False
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.14, 0.16, 0.14, 0.35
     elif is_edu_tech:
         bpm = 116.0
-        roots = np.array([55.00, 65.41, 73.42, 49.00], dtype=np.float32)
-        melody = np.array([220.00, 261.63, 329.63, 392.00, 440.00, 523.25, 659.25], dtype=np.float32)
-        is_minor = True
+        roots = np.array([130.81, 98.00, 110.00, 87.31], dtype=np.float32)
+        melody = np.array([392.00, 440.00, 523.25, 587.33, 659.25, 783.99], dtype=np.float32)
+        is_minor = False
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.14, 0.16, 0.13, 0.34
     else:
         bpm = 112.0
-        roots = np.array([73.42, 58.27, 65.41, 55.00], dtype=np.float32)
-        melody = np.array([293.66, 329.63, 349.23, 440.00, 466.16, 587.33, 659.25, 698.46], dtype=np.float32)
-        is_minor = True
+        roots = np.array([130.81, 98.00, 110.00, 87.31], dtype=np.float32)
+        melody = np.array([392.00, 440.00, 523.25, 587.33, 659.25, 783.99], dtype=np.float32)
+        is_minor = False
+        drum_weight, tick_weight, brass_weight, ost_weight = 0.14, 0.15, 0.14, 0.34
 
     beat_sec = 60.0 / bpm
     bar_sec = beat_sec * 4.0
@@ -1520,9 +1552,9 @@ def generate_niche_bgm_stem(
 
     tl_tag = f"|tl:{len(scene_timeline or [])}"
     sig_seed = (
-        f"v4_lyria_fixed|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
+        f"v5_bright_us_bgm|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
         if using_custom and custom_path_obj is not None
-        else f"v4_lyria_fixed|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}"
+        else f"v5_bright_us_bgm|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}"
     )
     sig_hash = hashlib.sha1(sig_seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
 
@@ -1791,8 +1823,9 @@ def mix_scene_master_audio(
 
     b_arr = np.asarray(b_samples, dtype=np.float64)
     bgm_rms = float(np.sqrt(np.mean(b_arr * b_arr))) if b_arr.size else 0.0
-    bgm_norm_gain = min(4.8, max(0.25, active_voice_rms / bgm_rms)) if bgm_rms > 60.0 else 1.0
+    bgm_norm_gain = min(2.2, max(0.25, active_voice_rms / bgm_rms)) if bgm_rms > 60.0 else 1.0
 
+    # NEVER boost quiet Foley/ambient SFX upward into audible hiss/buzz — only attenuate if overly loud!
     foley_norm_gain = 1.0
     if f_samples is not None:
         f_arr = np.asarray(f_samples, dtype=np.float64)
@@ -1801,17 +1834,16 @@ def mix_scene_master_audio(
             float(np.sqrt(np.mean(f_arr * f_arr))) if f_arr.size else 0.0
         )
         if foley_rms > 40.0:
-            foley_norm_gain = min(4.5, max(0.25, active_voice_rms / foley_rms))
+            foley_norm_gain = min(1.0, max(0.15, active_voice_rms / foley_rms))
 
     # Smooth broadcast sidechain ducking gains (applied AFTER relative RMS matching!)
-    # Default duck_db = -10.0 dB (~0.316 of voice RMS) during speech -> rich, clearly felt orchestral score!
-    # Bold & Dramatic War = -7.0 dB (~0.447 of voice RMS) during speech, swelling smoothly to -1.5 dB in pauses!
-    clamped_duck = max(-24.0, min(-4.5, float(duck_db)))
+    clamped_duck = max(-26.0, min(-8.0, float(duck_db)))
     bgm_speech_gain = math.pow(10.0, clamped_duck / 20.0) * bgm_norm_gain
-    bgm_pause_gain = math.pow(10.0, min(-1.5, clamped_duck + 5.5) / 20.0) * bgm_norm_gain
+    bgm_pause_gain = math.pow(10.0, min(-5.0, clamped_duck + 5.0) / 20.0) * bgm_norm_gain
 
-    foley_speech_gain = math.pow(10.0, float(foley_db) / 20.0) * foley_norm_gain
-    foley_pause_gain = math.pow(10.0, min(-2.5, float(foley_db) + 5.5) / 20.0) * foley_norm_gain
+    clamped_foley = max(-32.0, min(-16.0, float(foley_db)))
+    foley_speech_gain = math.pow(10.0, clamped_foley / 20.0) * foley_norm_gain
+    foley_pause_gain = math.pow(10.0, min(-12.0, clamped_foley + 4.0) / 20.0) * foley_norm_gain
 
     # Smooth RMS-like speech activity envelope follower (attack ~55ms, release ~320ms — zero pumping!)
     attack_coeff = 1.0 - math.exp(-1.0 / (0.055 * sr))

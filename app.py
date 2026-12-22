@@ -7186,7 +7186,7 @@ elif step == 3:
                 tj_o1, tj_o2, tj_o_t1 = st.columns(3)
                 is_motion_style_s3 = sel_style_3js in ("topperslab_edu_3d", "motion_canvas_2d")
                 ch_th_s3 = infer_channel_visual_theme(a1)
-                default_nb_hybrid = bool(cfg.has_valid_gemini_key and ch_th_s3 != "bytebytego_tech")
+                default_nb_hybrid = True  # Enabled by default for ALL channels (including CoreArc Systems!) via 0-credit Flow MCP / Nano Banana
                 with tj_o1:
                     tj_nb_bg = st.checkbox(
                         "🍌 Nano Banana Images + Three.js Animations (0 Flow Credits)",
