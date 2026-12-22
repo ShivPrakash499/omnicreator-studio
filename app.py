@@ -147,6 +147,7 @@ from backend.agent4_youtube_publisher import (
     list_recent_channel_videos,
     list_user_youtube_playlists,
     push_youtube_localizations_and_captions,
+    resolve_guaranteed_short_title,
     run_agent4_youtube_publish,
     sync_connected_youtube_channels_metadata,
     update_youtube_channel_branding,
@@ -1402,9 +1403,9 @@ with st.sidebar:
         if st.button("🔄", key="btn_refresh_projects", help="Sync projects produced by Antigravity v2", use_container_width=True):
             st.rerun()
 
-    recent_projects = db.list_projects(limit=25)
+    recent_projects = db.list_active_projects(limit=30)
     if recent_projects:
-        st.caption("Open a saved project (`✨` = Antigravity v2 Ultra):")
+        st.caption("Active projects (`✨` = Antigravity v2 · Published videos live inside each Channel):")
         for rp in recent_projects:
             status_lbl = _friendly_project_status(rp.get("status", ""))
             is_ag = db.get_setting(f"project_origin_{rp['id']}", "") == "antigravity_v2"
@@ -1415,7 +1416,7 @@ with st.sidebar:
                     _load_project_into_session(rp["id"])
                 st.rerun()
     else:
-        st.caption("No saved projects yet. Start your first video in Step 1!")
+        st.caption("✅ No active drafts! Published videos are archived inside each Channel (**Step 0 → Channels**). Click **➕ New Video Project** to start.")
 
     st.markdown("---")
     if cloud_sync_active:
@@ -2860,6 +2861,79 @@ def _fmt_short_date(iso_str: str) -> str:
     return "—"
 
 
+def _render_channel_published_studio_archive(
+    sel_cid: str,
+    sel_title: str,
+    *,
+    key_prefix: str = "ch_pub_arch",
+    expanded: bool = True,
+) -> None:
+    """Shows Published Studio Projects scoped strictly to this channel (kept out of the left sidebar)."""
+    bp = match_blueprint_for_channel(sel_cid, sel_title) or {}
+    alias_ids: List[str] = []
+    if bp.get("channel_id"):
+        alias_ids.append(str(bp["channel_id"]))
+    if bp.get("blueprint_key") == "core_arc":
+        alias_ids.append("studio_core_arc")
+    elif bp.get("blueprint_key") == "macrocurve":
+        alias_ids.append("studio_trading_titans")
+
+    pub_projs = db.list_published_projects_for_channel(
+        sel_cid,
+        channel_title=sel_title,
+        alias_ids=alias_ids,
+        limit=50,
+    )
+    if not pub_projs:
+        return
+
+    with st.expander(
+        f"📚 Published Studio Projects — {sel_title} ({len(pub_projs)}) · Open anytime for Dubs, Detail Shorts or FB/IG",
+        expanded=expanded,
+    ):
+        for idx_pp, pp in enumerate(pub_projs):
+            pid_pp = pp["id"]
+            is_ag_pp = db.get_setting(f"project_origin_{pid_pp}", "") == "antigravity_v2"
+            is_sh_pp = pp.get("video_format") == "short_only"
+            fmt_ico_pp = "✨📱" if (is_ag_pp and is_sh_pp) else ("✨🎬" if is_ag_pp else ("📱" if is_sh_pp else "🎬"))
+            long_u = str(pp.get("published_long_url") or "").strip()
+            sh_urls = list(pp.get("published_short_urls") or [])
+            meta_recs = list(pp.get("meta_publish_records") or [])
+            pub_date = _fmt_short_date(pp.get("updated_at", ""))
+
+            with st.container(border=True):
+                pc1, pc2 = st.columns([2.7, 1.0])
+                with pc1:
+                    st.markdown(f"**{fmt_ico_pp} {pp['topic']}**")
+                    badges: List[str] = [f"📅 {pub_date}"]
+                    if long_u and "/shorts/" not in long_u:
+                        badges.append(f"[📺 Full Video]({long_u})")
+                    if sh_urls:
+                        sh_links = " · ".join(
+                            f"[📱 Short #{i_s}]({su['url']})" for i_s, su in enumerate(sh_urls[:4], start=1)
+                        )
+                        badges.append(sh_links)
+                    elif long_u and "/shorts/" in long_u:
+                        badges.append(f"[📱 Short]({long_u})")
+                    if meta_recs:
+                        fb_ok = any(m.get("platform") == "facebook" and m.get("status") != "failed" for m in meta_recs)
+                        ig_ok = any(m.get("platform") == "instagram" and m.get("status") != "failed" for m in meta_recs)
+                        if fb_ok:
+                            badges.append("📘 FB ✅")
+                        if ig_ok:
+                            badges.append("📸 IG ✅")
+                    st.caption("  ·  ".join(badges))
+                with pc2:
+                    if st.button(
+                        "📂 Open in Studio",
+                        use_container_width=True,
+                        key=f"{key_prefix}_open_{sel_cid}_{pid_pp}_{idx_pp}",
+                    ):
+                        with st.status(f"Opening '{pp['topic'][:30]}'...", expanded=False):
+                            _load_project_into_session(pid_pp)
+                        st.rerun()
+
+
 def _render_channel_stats_tab(
     sel_cid: str,
     sel_title: str,
@@ -2867,6 +2941,8 @@ def _render_channel_stats_tab(
     all_channels: List[Dict[str, Any]],
 ) -> None:
     """Live YouTube Channel Statistics & Uploaded Videos Library (Longs + Shorts) inside Step 0."""
+    _render_channel_published_studio_archive(sel_cid, sel_title, key_prefix="stats_pub", expanded=True)
+
     if not auth_ok:
         st.warning(
             f"⚠️ **{sel_title}** needs an active YouTube sign-in to load live channel statistics and videos. "
@@ -4416,6 +4492,9 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                 )
                 st.success(f"✅ Added '{new_todo_title.strip()}' to {sel_title}'s To-Do Queue!")
                 st.rerun()
+
+    # 5. Published Studio Projects Reference for this Channel
+    _render_channel_published_studio_archive(sel_cid, sel_title, key_prefix="todo_pub", expanded=False)
 
 
 def _launch_trend_topic_into_step1(
@@ -6605,12 +6684,12 @@ elif step == 3:
                 with ps_c2:
                     selected_extra_shorts_s3 = int(
                         st.number_input(
-                            "📱 Extra Shorts from Main Video:",
+                            "📱 Detail Shorts (+ 1 Hook Short):",
                             min_value=0,
                             max_value=10,
                             value=2,
                             step=1,
-                            help="Number of standalone highlight 9:16 Shorts extracted automatically from your main video IN ADDITION to the single 10–20s Hook Short (0 = Hook Short only).",
+                            help="Default = 2 Detail Shorts + 1 Viral Hook Short (3 Shorts total per video), extracted automatically from distinct chapters of your main video.",
                             key="opt_extra_shorts_count_s3",
                         )
                     )
@@ -6628,7 +6707,7 @@ elif step == 3:
                 with ps_c4:
                     selected_extra_short_framing_s3 = str(
                         st.selectbox(
-                            "🖼️ Extra Shorts Framing:",
+                            "🖼️ Detail Shorts Framing:",
                             options=["auto", "blur_pillar", "center_crop"],
                             index=0,
                             format_func=lambda m: (
@@ -6646,7 +6725,8 @@ elif step == 3:
                     )
                 if selected_extra_shorts_s3 > 0:
                     st.caption(
-                        f"📱 Will produce **1 Viral Hook Short (10–20s)** + **{selected_extra_shorts_s3} Extra Highlight Short(s) ({selected_extra_short_dur_s3}s each)** in parallel, all ready to publish in Step 4."
+                        f"📱 Default **{1 + selected_extra_shorts_s3}-Short Pack**: **1 Viral Hook Short (10–20s)** + "
+                        f"**{selected_extra_shorts_s3} Detail Short(s) ({selected_extra_short_dur_s3}s each from distinct chapters)** in parallel — all ready to publish in Step 4."
                     )
 
             custom_bgm_file_path: Optional[str] = None
@@ -8317,15 +8397,15 @@ elif step == 3:
                     # Instant parallel extraction of N extra Shorts from the already-rendered 16:9 video!
                     if a3.video_16x9_path and Path(a3.video_16x9_path).exists():
                         st.divider()
-                        st.markdown("**✂️ Extra Highlight Shorts Extracted from Main Video:**")
+                        st.markdown("**✂️ Detail Shorts Extracted from Main Video (Default: 2 Detail Shorts + 1 Hook Short = 3 Shorts):**")
                         ex_c1, ex_c2, ex_c3, ex_c4 = st.columns([0.9, 0.8, 1.3, 1.4])
                         with ex_c1:
                             ex_now_cnt = int(
                                 st.number_input(
-                                    "# Extra Shorts:",
+                                    "# Detail Shorts:",
                                     min_value=1,
                                     max_value=10,
-                                    value=max(1, len(extra_sh_items_s3) or int(selected_extra_shorts_s3) or 3),
+                                    value=max(1, len(extra_sh_items_s3) or int(selected_extra_shorts_s3) or 2),
                                     step=1,
                                     key=f"s3_exnow_cnt_{pid}",
                                 )
@@ -8353,12 +8433,12 @@ elif step == 3:
                         with ex_c4:
                             st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
                             if st.button(
-                                f"⚡ Extract {ex_now_cnt} Extra Short(s) Now ($0)",
+                                f"⚡ Extract {ex_now_cnt} Detail Short(s) Now ($0)",
                                 use_container_width=True,
                                 disabled=any_busy,
                                 key=f"s3_btn_exnow_{pid}",
                             ):
-                                with st.spinner(f"Extracting {ex_now_cnt} highlight Short(s) in parallel..."):
+                                with st.spinner(f"Extracting {ex_now_cnt} distinct Detail Short(s) in parallel..."):
                                     extra_sh_dir_s3.mkdir(parents=True, exist_ok=True)
                                     for _old_s in extra_sh_dir_s3.glob("openshort_*.mp4"):
                                         _old_s.unlink(missing_ok=True)
@@ -8374,6 +8454,7 @@ elif step == 3:
                                         fps=cfg.fps,
                                         skip_opening_sec=_skip_open_now,
                                         max_workers=min(3, int(selected_parallel_workers_s3)),
+                                        topic_title=(a1.selected_title or a1.topic),
                                     )
                                     a3_upd_d = a3.model_dump()
                                     a3_upd_d["extra_shorts"] = new_ex
@@ -8769,22 +8850,25 @@ elif step == 4:
         # PUBLISH STEP 2 OF 2 (OR STANDALONE SHORT) — YOUTUBE SHORTS (9:16)
         # ======================================================================
         with st.container(border=True):
-            # Discover all available 9:16 Shorts: Rendered Short + OpenShorts + Custom Upload
+            # Discover all available 9:16 Shorts: 1 Hook Short + 2 Detail Shorts + Custom Upload
             short_candidates: List[Dict[str, Any]] = []
             default_short_p = Path(a3.video_9x16_shorts_path) if a3.video_9x16_shorts_path else None
+            canonical_topic_title = (a1.selected_title or (a1.title_options[0] if a1.title_options else "") or a1.topic).strip()
             if _safe_file_size(default_short_p) > 16384:
-                base_sh_title = a1.selected_title.strip()
-                if "#shorts" not in base_sh_title.lower():
-                    base_sh_title = f"{base_sh_title[:84]} #Shorts"
+                base_sh_title = resolve_guaranteed_short_title(
+                    canonical_topic_title,
+                    fallback_title=a1.topic,
+                    topic=a1.topic,
+                )
                 short_candidates.append(
                     {
                         "label": (
                             f"📱 Standalone Vertical Short ({a3.shorts_duration_sec:.1f}s)"
                             if is_short_only_s4
-                            else f"🎯 Default Hook Short ({a3.shorts_duration_sec:.1f}s)"
+                            else f"🎯 Hook Short #1 ({a3.shorts_duration_sec:.1f}s)"
                         ),
                         "path": default_short_p,
-                        "default_title": base_sh_title[:100],
+                        "default_title": base_sh_title,
                         "dur_label": f"{a3.shorts_duration_sec:.1f}s",
                     }
                 )
@@ -8810,16 +8894,20 @@ elif step == 4:
                     if _safe_file_size(os_mp4) <= 16384:
                         continue
                     meta = os_manifest_by_name.get(os_mp4.name, {})
-                    raw_lbl = str(meta.get("title") or f"Viral Short #{idx_os_f:02d}").strip()
+                    raw_lbl = str(meta.get("title") or f"Detail Short #{idx_os_f:02d}").strip()
                     os_dur = float(meta.get("duration_sec") or 0.0)
                     dur_tag = f"{os_dur:.0f}s" if os_dur > 0 else "9:16"
                     clean_topic = raw_lbl.split("—", 1)[1].strip() if "—" in raw_lbl else raw_lbl
-                    clean_topic = clean_topic or a1.selected_title
+                    guaranteed_detail_title = resolve_guaranteed_short_title(
+                        str(meta.get("clean_title") or clean_topic),
+                        fallback_title=f"{canonical_topic_title} (Part {idx_os_f})" if canonical_topic_title else "",
+                        topic=a1.topic,
+                    )
                     short_candidates.append(
                         {
-                            "label": f"✂️ {raw_lbl} ({dur_tag})",
+                            "label": f"✂️ Detail Short #{idx_os_f}: {clean_topic[:56]} ({dur_tag})",
                             "path": os_mp4,
-                            "default_title": f"{clean_topic[:84]} #Shorts",
+                            "default_title": guaranteed_detail_title,
                             "dur_label": dur_tag,
                         }
                     )
@@ -8830,7 +8918,7 @@ elif step == 4:
                 {
                     "label": "📁 Upload Custom 9:16 Short (.mp4 / .mov)" + (" — ✅ Ready" if has_custom_up_short else ""),
                     "path": custom_up_short_p if has_custom_up_short else None,
-                    "default_title": f"{a1.selected_title[:84]} #Shorts",
+                    "default_title": resolve_guaranteed_short_title(canonical_topic_title, fallback_title=a1.topic, topic=a1.topic),
                     "dur_label": "Custom",
                     "is_custom_upload": True,
                 }
@@ -8934,11 +9022,28 @@ elif step == 4:
             short_last_pick_key = f"pub_short_last_pick_{pid}"
             effective_hook_txt = (a3.short_hook_script or a1.short_hook_script or "").strip()
 
-            if st.session_state.get(short_last_pick_key) != picked_short_lbl:
+            # Re-populate Short title whenever selection changes OR Streamlit GC'd / cleared the widget key!
+            fallback_short_title_eff = resolve_guaranteed_short_title(
+                picked_short_obj.get("default_title", ""),
+                fallback_title=canonical_topic_title,
+                topic=a1.topic,
+            )
+            if (
+                st.session_state.get(short_last_pick_key) != picked_short_lbl
+                or short_title_widget_key not in st.session_state
+                or not str(st.session_state.get(short_title_widget_key) or "").strip()
+            ):
                 st.session_state[short_last_pick_key] = picked_short_lbl
-                st.session_state[short_title_widget_key] = picked_short_obj["default_title"][:100]
+                st.session_state[short_title_widget_key] = fallback_short_title_eff
 
-            if resolved_long_url and st.session_state.get(url_sync_key) != resolved_long_url:
+            if (
+                resolved_long_url
+                and (
+                    st.session_state.get(url_sync_key) != resolved_long_url
+                    or short_url_widget_key not in st.session_state
+                    or not str(st.session_state.get(short_desc_widget_key) or "").strip()
+                )
+            ):
                 st.session_state[url_sync_key] = resolved_long_url
                 st.session_state[short_url_widget_key] = resolved_long_url
                 st.session_state[short_desc_widget_key] = build_short_funnel_description(
@@ -8948,7 +9053,7 @@ elif step == 4:
                     long_video_url=resolved_long_url,
                     tags=a1.tags,
                 )
-            elif short_desc_widget_key not in st.session_state:
+            elif short_desc_widget_key not in st.session_state or not str(st.session_state.get(short_desc_widget_key) or "").strip():
                 st.session_state[short_url_widget_key] = resolved_long_url
                 if is_short_only_s4 and not resolved_long_url:
                     base_short_only_desc = (a1.seo_description or "").strip()
@@ -9028,6 +9133,11 @@ elif step == 4:
                     ist_tz = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
                     dt_ist = datetime.datetime.combine(short_sched_date, short_sched_time, tzinfo=ist_tz)
                     sched_iso_short = dt_ist.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                safe_submit_short_title = resolve_guaranteed_short_title(
+                    short_title,
+                    fallback_title=fallback_short_title_eff,
+                    topic=a1.topic,
+                )
                 worker.submit_task(
                     task_key=short_pub_task_key,
                     project_id=pid,
@@ -9038,7 +9148,7 @@ elif step == 4:
                         "project_id": pid,
                         "video_path": chosen_short_path,
                         "thumbnail_path": resolved_short_thumb_p,
-                        "title": short_title,
+                        "title": safe_submit_short_title,
                         "description": short_desc,
                         "exact_chapters_text": "",
                         "tags": a1.tags + ["Shorts"],
@@ -9651,8 +9761,14 @@ elif step == 4:
                     )
                     reel_pick_obj = next(c for c in short_candidates if c["label"] == reel_pick_lbl)
                     reel_file_p: Optional[Path] = reel_pick_obj.get("path")
+                    reel_meta_title = resolve_guaranteed_short_title(
+                        reel_pick_obj.get("default_title", ""),
+                        fallback_title=canonical_topic_title,
+                        topic=a1.topic,
+                        suffix_tag="",
+                    )
                     default_reel_cap = build_meta_caption(
-                        title=a1.selected_title or a1.topic,
+                        title=reel_meta_title,
                         description=a1.short_hook_script or a1.seo_description[:400],
                         tags=list(a1.tags or []),
                         linked_youtube_url=resolved_long_url or "",
@@ -9704,7 +9820,7 @@ elif step == 4:
                                 destination=active_meta_dest,
                                 targets=chosen_reel_targets,
                                 reel_video_path=reel_file_p,
-                                title=a1.selected_title or a1.topic,
+                                title=reel_meta_title,
                                 reel_caption=meta_reel_caption,
                                 publish_mode=fb_reel_mode,
                                 scheduled_publish_at_iso=fb_reel_sched_iso,

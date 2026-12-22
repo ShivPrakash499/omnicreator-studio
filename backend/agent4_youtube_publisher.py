@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 import uuid
@@ -1387,6 +1388,71 @@ def build_short_funnel_description(
     return "\n".join(lines).strip()
 
 
+_GENERIC_SHORT_TITLE_RE = re.compile(
+    r"^(?:"
+    r"untitled(?:\s+video)?|"
+    r"(?:detail\s+|viral\s+|extra\s+)?short\s*#?\d*|"
+    r"highlight\s*#?\d*|"
+    r"viral\s+moment\s*#?\d*|"
+    r"scene\s*#?\d*|"
+    r"(?:visual_hook_0_45s|core_act|micro_retention_loop|climax_aha|outro_cta|proof_twist)"
+    r")$",
+    re.IGNORECASE,
+)
+_SHORT_PREFIX_STRIP_RE = re.compile(
+    r"^(?:(?:detail|viral|extra)\s+)?short\s*#?\d*\s*[—–\-:]\s*",
+    re.IGNORECASE,
+)
+
+
+def resolve_guaranteed_short_title(
+    raw_title: str = "",
+    *,
+    fallback_title: str = "",
+    topic: str = "",
+    detail_label: str = "",
+    suffix_tag: str = "#Shorts",
+) -> str:
+    """
+    Guarantees every YouTube Short / Meta Reel gets a clean, non-empty, <=100-char title
+    ending with `#Shorts` — never blank, never `Untitled Video`, and never generic `Scene 4`.
+    """
+    def _clean_candidate(val: str) -> str:
+        s = re.sub(r"\s+", " ", str(val or "")).strip()
+        if not s:
+            return ""
+        # Normalize accidental `@shorts` typo -> `#Shorts`
+        s = re.sub(r"(?i)@shorts\b", "#Shorts", s)
+        s = _SHORT_PREFIX_STRIP_RE.sub("", s).strip(" -—–:|")
+        s_no_tag = re.sub(r"(?i)#shorts\b", "", s).strip(" -—–:|")
+        if not s_no_tag or _GENERIC_SHORT_TITLE_RE.match(s_no_tag):
+            return ""
+        return _sanitize_youtube_text(s, 100)
+
+    chosen = ""
+    for cand in (raw_title, detail_label, fallback_title, topic):
+        c = _clean_candidate(cand)
+        if c:
+            chosen = c
+            break
+    if not chosen:
+        chosen = "Must-See Breakdown"
+
+    if suffix_tag:
+        if "#shorts" in chosen.lower():
+            # Normalize casing cleanly to `#Shorts`
+            chosen = re.sub(r"(?i)#shorts\b", suffix_tag, chosen).strip()
+        else:
+            max_base = max(20, 100 - len(suffix_tag) - 1)
+            base = chosen
+            if len(base) > max_base:
+                cut = base[:max_base].rsplit(" ", 1)[0].strip()
+                base = cut if len(cut) >= max_base // 2 else base[:max_base].strip()
+            chosen = f"{base} {suffix_tag}".strip()
+
+    return _sanitize_youtube_text(chosen, 100) or f"Must-See Breakdown {suffix_tag}".strip()
+
+
 def run_agent4_youtube_publish(
     project_id: str,
     *,
@@ -1443,7 +1509,27 @@ def run_agent4_youtube_publish(
         if exact_chapters_text.strip() and "00:00" not in final_desc:
             final_desc = f"{final_desc}\n\n⏱️ CHAPTERS:\n{exact_chapters_text.strip()}"
 
-    safe_title = _sanitize_youtube_text(title, 100) or "Untitled Video"
+    proj_rec = database.get_project(project_id) if project_id else None
+    proj_a1 = (proj_rec or {}).get("agent1_data") if isinstance((proj_rec or {}).get("agent1_data"), dict) else {}
+    proj_fallback_title = str(
+        proj_a1.get("selected_title")
+        or ((proj_a1.get("title_options") or [""])[0] if isinstance(proj_a1.get("title_options"), list) else "")
+        or (proj_rec or {}).get("topic")
+        or ""
+    ).strip()
+    proj_topic = str((proj_rec or {}).get("topic") or "").strip()
+
+    if is_short:
+        safe_title = resolve_guaranteed_short_title(
+            title,
+            fallback_title=proj_fallback_title,
+            topic=proj_topic,
+        )
+    else:
+        raw_clean = _sanitize_youtube_text(title, 100)
+        if not raw_clean or raw_clean.lower() == "untitled video":
+            raw_clean = _sanitize_youtube_text(proj_fallback_title or proj_topic, 100)
+        safe_title = raw_clean or "Untitled Video"
     safe_desc = _sanitize_youtube_text(final_desc, 4950)
     safe_tags = sanitize_youtube_tags(tags, max_total_chars=440)
 
@@ -1611,14 +1697,26 @@ def run_agent4_youtube_publish(
             )
         ),
     )
-    # Preserve the Long Video's canonical youtube_video_id & watch_url when publishing the Short in Step 2!
+    # Preserve the Long Video's canonical youtube_video_id & watch_url when publishing a Short in Step 2,
+    # while saving the Short's URL on short_only projects (or projects that have no youtube_url yet).
     if is_short:
-        database.update_project_stage(
-            project_id,
-            current_step=4,
-            status="Published",
-            agent4_data=out.model_dump(),
-        )
+        existing_yt_url = str((proj_rec or {}).get("youtube_url") or "").strip()
+        if existing_yt_url:
+            database.update_project_stage(
+                project_id,
+                current_step=4,
+                status="Published",
+                agent4_data=out.model_dump(),
+            )
+        else:
+            database.update_project_stage(
+                project_id,
+                current_step=4,
+                status="Published",
+                agent4_data=out.model_dump(),
+                youtube_video_id=video_id,
+                youtube_url=watch_url,
+            )
     else:
         database.update_project_stage(
             project_id,

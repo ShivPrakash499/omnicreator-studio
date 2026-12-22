@@ -897,6 +897,38 @@ def _probe_duration_sec(video_path: Path) -> float:
     return _probe_video_duration_sec(video_path)
 
 
+def _clean_detail_short_label(
+    raw_label: str,
+    *,
+    scene: Optional[SceneClipSpec] = None,
+    fallback_topic: str = "",
+    part_idx: int = 1,
+) -> str:
+    """Produces a punchy, human-readable Detail Short title (never generic 'Scene 4' or 'Core_Act')."""
+    generic_re = re.compile(
+        r"^(?:scene\s*#?\d*|highlight\s*#?\d*|detail\s*#?\d*|short\s*#?\d*|"
+        r"visual_hook_0_45s|core_act|micro_retention_loop|climax_aha|outro_cta|proof_twist)$",
+        re.IGNORECASE,
+    )
+    cand = re.sub(r"\s+", " ", str(raw_label or "")).strip(" -—–:|")
+    if cand and not generic_re.match(cand):
+        return cand[:82]
+    if scene is not None:
+        callout = re.sub(r"\s+", " ", str(getattr(scene, "on_screen_callout", "") or "")).strip(" -—–:|")
+        if callout and len(callout) >= 6 and not generic_re.match(callout):
+            return callout[:82]
+        vo = re.sub(r"\s+", " ", str(getattr(scene, "voiceover_text", "") or "")).strip()
+        if vo:
+            # Take the first crisp sentence/clause as a meaningful title hook
+            clause = re.split(r"[.!?।]\s*", vo, maxsplit=1)[0].strip(" -—–:,")
+            if len(clause) >= 10:
+                return clause[:78]
+    topic_clean = re.sub(r"(?i)#shorts\b", "", str(fallback_topic or "")).strip(" -—–:|")
+    if topic_clean:
+        return f"{topic_clean[:68]} (Part {part_idx})"
+    return f"Key Breakdown #{part_idx}"
+
+
 def _select_highlight_windows(
     total_dur: float,
     num_shorts: int,
@@ -904,48 +936,88 @@ def _select_highlight_windows(
     agent2: Optional[Agent2Output] = None,
     *,
     skip_opening_sec: float = 0.0,
+    fallback_topic: str = "",
 ) -> List[Tuple[float, float, str]]:
-    """Returns up to 10 non-overlapping `(start_sec, duration_sec, label)` windows for viral Shorts."""
+    """
+    Returns up to 10 non-overlapping `(start_sec, duration_sec, label)` windows for Detail Shorts.
+    Deduplicates chapter labels across ALL priorities so 2 Detail Shorts cover genuinely distinct
+    concepts/parts of the video (e.g. Core Detail #1 + Deep Climax Detail #2).
+    """
     num_shorts = max(1, min(10, int(num_shorts)))
     eff_clip_dur = min(max(8.0, float(clip_dur)), max(8.0, total_dur))
     max_start = max(0.0, total_dur - eff_clip_dur)
     min_start = max(0.0, min(max_start, float(skip_opening_sec or 0.0)))
 
-    candidates: List[Tuple[float, str]] = []
+    candidates: List[Tuple[float, str, Optional[SceneClipSpec]]] = []
     seen_chapters: set = set()
+    scene_timeline: List[Tuple[float, float, SceneClipSpec]] = []
     if agent2 and agent2.scenes and total_dur > 0:
         est_tot = max(1.0, float(sum(max(3.0, float(s.duration_sec)) for s in agent2.scenes)))
         cursor = 0.0
-        # Priority 1: Climax, Micro Retention Loops, Proof Twists (plus Hook if not skipping opening)
-        # Priority 2: Distinct Core_Act chapter starts so every extra Short covers a unique concept!
-        prio1: List[Tuple[float, str]] = []
-        prio2: List[Tuple[float, str]] = []
+        prio1: List[Tuple[float, str, SceneClipSpec]] = []
+        prio2: List[Tuple[float, str, SceneClipSpec]] = []
+        prio_fallback: List[Tuple[float, str, SceneClipSpec]] = []
         for sc in agent2.scenes:
             sc_start = (cursor / est_tot) * total_dur
             cursor += max(3.0, float(sc.duration_sec))
+            sc_end = (cursor / est_tot) * total_dur
+            scene_timeline.append((sc_start, sc_end, sc))
             if sc_start < min_start:
                 continue
             clamped_st = max(min_start, min(max_start, sc_start))
-            lbl = (sc.chapter_label or sc.beat_phase or f"Scene {sc.scene_index}").strip()
+            raw_lbl = (sc.chapter_label or sc.on_screen_callout or sc.beat_phase or "").strip()
+            lbl = _clean_detail_short_label(raw_lbl, scene=sc, fallback_topic=fallback_topic, part_idx=len(prio1) + len(prio2) + 1)
+            lbl_key = lbl.lower()
             if sc.beat_phase in ("Climax_Aha", "Micro_Retention_Loop", "Proof_Twist") or (
                 skip_opening_sec <= 0.1 and sc.beat_phase == "Visual_Hook_0_45s"
             ):
-                prio1.append((clamped_st, lbl))
-            elif sc.beat_phase == "Core_Act" and lbl.lower() not in seen_chapters:
-                seen_chapters.add(lbl.lower())
-                prio2.append((clamped_st, lbl))
-        candidates = prio1 + prio2
+                if lbl_key not in seen_chapters:
+                    seen_chapters.add(lbl_key)
+                    prio1.append((clamped_st, lbl, sc))
+                else:
+                    prio_fallback.append((clamped_st, lbl, sc))
+            elif sc.beat_phase == "Core_Act":
+                if lbl_key not in seen_chapters:
+                    seen_chapters.add(lbl_key)
+                    prio2.append((clamped_st, lbl, sc))
+                else:
+                    prio_fallback.append((clamped_st, lbl, sc))
+            else:
+                prio_fallback.append((clamped_st, lbl, sc))
+        # For the default 2 Detail Shorts on a full video, pair 1 Core Act detail (first half)
+        # with 1 Climax/Twist detail (second half) so the 2 Detail Shorts feel distinct & complementary!
+        if num_shorts == 2 and prio1 and prio2 and (max_start - min_start) >= eff_clip_dur * 0.9:
+            mid_t = min_start + (max_start - min_start) * 0.48
+            early_core = [c for c in prio2 if c[0] <= mid_t] or prio2[:1]
+            late_peak = [c for c in prio1 if c[0] >= mid_t] or prio1[:1]
+            candidates = early_core[:1] + late_peak[:1] + prio1 + prio2 + prio_fallback
+        else:
+            candidates = prio1 + prio2 + prio_fallback
 
     picked: List[Tuple[float, float, str]] = []
-    # Adaptive spacing so up to 10 Shorts spread cleanly across the video without overlapping
+    picked_lbls: set = set()
     usable_span = max(0.0, max_start - min_start)
     ideal_step = usable_span / float(max(1, num_shorts))
     min_gap = max(4.0, min(eff_clip_dur * 0.72, ideal_step * 0.78)) if usable_span > eff_clip_dur * 0.5 else 0.0
 
-    for st_sec, lbl in candidates:
+    # Pass 1: enforce BOTH min_gap AND distinct chapter label
+    for st_sec, lbl, _sc in candidates:
+        if lbl.lower() in picked_lbls:
+            continue
         if min_gap > 0 and any(abs(st_sec - p[0]) < min_gap for p in picked):
             continue
         picked.append((round(st_sec, 2), round(eff_clip_dur, 2), lbl))
+        picked_lbls.add(lbl.lower())
+        if len(picked) >= num_shorts:
+            return sorted(picked, key=lambda x: x[0])
+
+    # Pass 2: if not enough unique labels met min_gap, allow distinct timestamps from remaining candidates
+    for st_sec, lbl, _sc in candidates:
+        if min_gap > 0 and any(abs(st_sec - p[0]) < min_gap for p in picked):
+            continue
+        final_lbl = lbl if lbl.lower() not in picked_lbls else f"{lbl[:68]} (Part {len(picked) + 1})"
+        picked.append((round(st_sec, 2), round(eff_clip_dur, 2), final_lbl))
+        picked_lbls.add(final_lbl.lower())
         if len(picked) >= num_shorts:
             return sorted(picked, key=lambda x: x[0])
 
@@ -957,7 +1029,6 @@ def _select_highlight_windows(
         frac = 0.0 if slots == 1 else ((k % slots) / float(max(1, slots - 1)))
         cand_st = round(min_start + frac * usable_span, 2)
         if min_gap > 0 and any(abs(cand_st - p[0]) < min_gap for p in picked):
-            # Try shifting to the midpoint of the largest uncovered gap
             sorted_pts = sorted([min_start] + [p[0] for p in picked] + [max_start])
             best_gap_mid = cand_st
             best_gap = -1.0
@@ -966,19 +1037,23 @@ def _select_highlight_windows(
                     best_gap = b_pt - a_pt
                     best_gap_mid = round((a_pt + b_pt) * 0.5, 2)
             cand_st = max(min_start, min(max_start, best_gap_mid))
-        lbl_extra = f"Highlight #{len(picked) + 1}"
-        if agent2 and agent2.scenes and total_dur > 0:
-            # Label evenly-spaced highlights with their nearest chapter name for cleaner YouTube titles!
-            est_tot = max(1.0, float(sum(max(3.0, float(s.duration_sec)) for s in agent2.scenes)))
-            acc_l = 0.0
-            for sc in agent2.scenes:
-                t0_l = (acc_l / est_tot) * total_dur
-                acc_l += max(3.0, float(sc.duration_sec))
-                t1_l = (acc_l / est_tot) * total_dur
-                if t0_l <= cand_st <= t1_l and (sc.chapter_label or "").strip():
-                    lbl_extra = sc.chapter_label.strip()
-                    break
+        nearest_sc: Optional[SceneClipSpec] = None
+        raw_extra = ""
+        for t0_l, t1_l, sc in scene_timeline:
+            if t0_l <= cand_st <= t1_l:
+                nearest_sc = sc
+                raw_extra = (sc.chapter_label or sc.on_screen_callout or "").strip()
+                break
+        lbl_extra = _clean_detail_short_label(
+            raw_extra,
+            scene=nearest_sc,
+            fallback_topic=fallback_topic,
+            part_idx=len(picked) + 1,
+        )
+        if lbl_extra.lower() in picked_lbls:
+            lbl_extra = f"{lbl_extra[:68]} (Part {len(picked) + 1})"
         picked.append((cand_st, round(eff_clip_dur, 2), lbl_extra))
+        picked_lbls.add(lbl_extra.lower())
     return sorted(picked[:num_shorts], key=lambda x: x[0])
 
 
@@ -1040,8 +1115,8 @@ def extract_viral_shorts_from_long_video(
     output_dir: Path,
     *,
     agent2: Optional[Agent2Output] = None,
-    num_shorts: int = 3,
-    clip_duration_sec: float = 25.0,
+    num_shorts: int = 2,
+    clip_duration_sec: float = 35.0,
     framing_mode: str = "center_crop",
     burn_captions: bool = True,
     fps: int = 24,
@@ -1050,6 +1125,7 @@ def extract_viral_shorts_from_long_video(
     source_metadata: Optional[Dict[str, Any]] = None,
     skip_opening_sec: float = 0.0,
     max_workers: int = 3,
+    topic_title: str = "",
 ) -> List[Dict[str, Any]]:
     """
     OpenShorts-style `$0` local parallel FFmpeg clipper converting a 16:9 long-form video into
@@ -1088,6 +1164,7 @@ def extract_viral_shorts_from_long_video(
             clip_duration_sec,
             agent2=agent2,
             skip_opening_sec=skip_opening_sec,
+            fallback_topic=topic_title or (source_metadata or {}).get("title", ""),
         ):
             window_specs.append(
                 {
@@ -1199,9 +1276,19 @@ def extract_viral_shorts_from_long_video(
         subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if ass_path and ass_path.exists():
             ass_path.unlink(missing_ok=True)
+        from backend.agent4_youtube_publisher import resolve_guaranteed_short_title
+
+        fallback_tp = topic_title or (source_metadata or {}).get("title", "")
+        clean_yt_title = resolve_guaranteed_short_title(
+            lbl,
+            fallback_title=fallback_tp,
+            topic=fallback_tp,
+        )
         entry: Dict[str, Any] = {
             "path": str(out_mp4),
-            "title": f"Short #{idx:02d} — {lbl}",
+            "title": f"Detail Short #{idx:02d} — {lbl}",
+            "clean_title": clean_yt_title,
+            "short_role": f"detail_{idx}",
             "start_sec": start_s,
             "duration_sec": dur_s,
             "viral_score": int(win.get("viral_score") or 82),

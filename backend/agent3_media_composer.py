@@ -2430,7 +2430,7 @@ def run_agent3_media_pipeline(
     series_lead_portrait_path: Optional[str] = None,
     series_cast_portraits: Optional[Dict[str, str]] = None,
     parallel_workers: int = 4,
-    extra_shorts_count: int = 0,
+    extra_shorts_count: int = 2,
     extra_short_duration_sec: float = 35.0,
     extra_shorts_framing: str = "auto",
     auto_render_threejs_missing: bool = False,
@@ -3295,7 +3295,7 @@ def run_agent3_media_pipeline(
         master_wav = audio_dir / f"scene_{sc.scene_index:03d}_master.wav"
 
         active_foley: Optional[Path] = None
-        active_foley_db = -10.5
+        active_foley_db = -20.0
         foley_kind = "none"
         if enable_foley_sfx:
             events_sidecar: Optional[Path] = None
@@ -3315,7 +3315,7 @@ def run_agent3_media_pipeline(
                 )
                 if created_ev is not None:
                     active_foley = created_ev
-                    active_foley_db = -8.5
+                    active_foley_db = -18.5
                     foley_kind = "events"
 
             if active_foley is None:
@@ -3690,8 +3690,8 @@ def run_agent3_media_pipeline(
             burn_subtitles=bool(burn_subtitles),
         )
 
-        # Optional Extra Standalone Shorts extracted in parallel from the finished 16:9 video (apart from the Hook Short!)
-        req_extra_shorts = max(0, min(10, int(extra_shorts_count or 0)))
+        # Default 3 Shorts Pack: 1 Hook Short (10–20s) + 2 Detail Shorts (35s each) extracted in parallel from the 16:9 master
+        req_extra_shorts = max(0, min(10, int(2 if extra_shorts_count is None else extra_shorts_count)))
         if req_extra_shorts > 0 and final_16x9_mp4.exists() and final_16x9_mp4.stat().st_size > 16384:
             database.upsert_job(
                 job_id=f"{project_id}_assemble_9x16",
@@ -3701,7 +3701,7 @@ def run_agent3_media_pipeline(
                 label=stage_defs[5][1],
                 status="running",
                 progress_pct=65,
-                message=f"Hook Short done — extracting {req_extra_shorts} extra highlight Short(s) in parallel...",
+                message=f"Hook Short done — extracting {req_extra_shorts} Detail Short(s) in parallel...",
             )
             try:
                 from backend.zero_cost_studio import extract_viral_shorts_from_long_video
@@ -3736,14 +3736,19 @@ def run_agent3_media_pipeline(
                     fps=cfg.fps,
                     skip_opening_sec=skip_open,
                     max_workers=max(1, min(3, eff_parallel)),
+                    topic_title=(agent1.selected_title or agent1.topic),
                 )
             except Exception as ex_sh:
-                logger.warning("Extra Shorts extraction skipped due to error: %s", ex_sh)
+                logger.warning("Detail Shorts extraction skipped due to error: %s", ex_sh)
 
         sh_done_msg = (
-            f"Hook Short ({short_cursor:.1f}s) + {len(extra_shorts_list)} Extra Highlight Short(s) ready!"
-            if extra_shorts_list
-            else f"Hook Short ready ({short_cursor:.1f}s)"
+            f"3-Short Pack ready: 1 Hook Short ({short_cursor:.1f}s) + {len(extra_shorts_list)} Detail Short(s)!"
+            if len(extra_shorts_list) == 2
+            else (
+                f"1 Hook Short ({short_cursor:.1f}s) + {len(extra_shorts_list)} Detail Short(s) ready!"
+                if extra_shorts_list
+                else f"Hook Short ready ({short_cursor:.1f}s)"
+            )
         )
         database.upsert_job(
             job_id=f"{project_id}_assemble_9x16",

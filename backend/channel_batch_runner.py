@@ -490,6 +490,8 @@ def run_channel_todo_batch(
                 image_animation_style=ch_defaults["animation_style"],
                 nano_banana_tier=nano_banana_tier,
                 parallel_workers=int(max(1, min(6, parallel_workers))),
+                extra_shorts_count=0 if video_format == "short_only" else 2,
+                extra_short_duration_sec=35.0,
                 auto_render_threejs_missing=auto_3js,
                 threejs_style_id=tj_style,
                 threejs_use_nanobanana_backdrops=tj_nb,
@@ -521,11 +523,18 @@ def run_channel_todo_batch(
                 vid_path = Path(a3.video_9x16_shorts_path if is_short_pub else a3.video_16x9_path)
                 th_path_raw = a3.thumbnail_9x16_path if is_short_pub else a3.thumbnail_16x9_path
                 th_path = Path(th_path_raw) if (th_path_raw and Path(th_path_raw).exists()) else None
+                from backend.agent4_youtube_publisher import resolve_guaranteed_short_title
+
+                pub_title_eff = (
+                    resolve_guaranteed_short_title(a1.selected_title or "", fallback_title=title, topic=title)
+                    if is_short_pub
+                    else (a1.selected_title or title)
+                )
                 a4 = run_agent4_youtube_publish(
                     pid,
                     video_path=vid_path,
                     thumbnail_path=th_path,
-                    title=a1.selected_title or title,
+                    title=pub_title_eff,
                     description=a1.seo_description or title,
                     exact_chapters_text=a3.exact_chapters_text or "",
                     tags=list(a1.tags or []),

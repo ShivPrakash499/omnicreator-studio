@@ -52,7 +52,7 @@ OmniCreator Studio v2 has **one shared SQLite database** (`storage/omni_studio.d
 ### A. Left Sidebar (Always Visible)
 - **`➕ New Video Project`**: Clears the active workspace and jumps to Step 0/1 to start a fresh project.
 - **`🔄` (Refresh Button)**: Immediately reloads `storage/omni_studio.db` so any project just created by Antigravity v2 pops to the top of your list.
-- **Saved Project List (`✨🎬` / `✨📱` / `🎬` / `📱`)**: Click any project to resume at its last completed step.
+- **Saved Project List (`✨🎬` / `✨📱` / `🎬` / `📱`)**: Shows only **active / unpublished** projects so your sidebar stays clutter-free! *(All Published videos automatically move into their individual channel's **📚 Published Studio Projects** archive inside **Step 0 → Channels** so you can reopen any published video for dubs, remaining Detail Shorts, or Facebook/Instagram publishing anytime.)*
   - `✨🎬` / `✨📱` = Produced by **Antigravity v2 Ultra** (Long / Short).
   - `🎬` / `📱` = Created in local browser Studio.
 - **`☁️ Refresh Cloud Projects`**: Syncs project snapshots from Google Cloud Storage if cloud backup is configured.
@@ -203,7 +203,7 @@ OmniCreator Studio v2 has **one shared SQLite database** (`storage/omni_studio.d
   - **Checked**: Burns active word-highlighted captions straight onto the MP4 (great for single-language Shorts/DharmaGatha).
   - **Unchecked**: Keeps the video textless so YouTube's **Multi-Language Audio (MrBeast MLA)** & `.srt` captions work cleanly for European/LATAM/Indian viewers!
 - **`⚡ Parallel Render Workers`**: Sets CPU/FFmpeg/Chrome concurrency (recommended `3–4` on your iMac).
-- **`📱 Extra Shorts from Main Video` + `⏱️ Length` + `🖼️ Framing`**: Automatically cuts `N` additional viral 9:16 Shorts from your finished long video (beyond the primary Hook Short).
+- **`📱 Detail Shorts (+ 1 Hook Short)` + `⏱️ Length` + `🖼️ Framing`**: Defaults to **2 Detail Shorts + 1 Viral Hook Short (3 Shorts total per video)** extracted automatically from distinct chapters of your main video—every Short receives a guaranteed non-empty `#Shorts` title!
 - **`🎵 Upload Custom / ACE-Step Music Track`**: Drop any custom `.mp3`/`.wav`/`.m4a` score to replace AI music.
 - **Host Avatar Controls**: `Show my photo on Thumbnail`, `Show presenter badge on Intro & Outro`, `Photo Style`, `Photo Position`, `Upload New Studio Photo`.
 

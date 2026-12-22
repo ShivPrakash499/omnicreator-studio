@@ -545,8 +545,8 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
     )
     db.update_project_stage(
         args.project_id,
-        current_step=3,
-        status="step3_ready",
+        current_step=4,
+        status="step3_rendered",
         agent3_data=a3.model_dump(),
     )
     # Mark any linked To-Do item done cleanly
@@ -646,11 +646,13 @@ def cmd_publish(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabas
         results["long_video"] = pub_long.model_dump()
 
     if args.publish_short and a3.video_9x16_shorts_path and Path(a3.video_9x16_shorts_path).exists():
+        from backend.agent4_youtube_publisher import resolve_guaranteed_short_title
+
         pub_short = run_agent4_youtube_publish(
             args.project_id,
             video_path=Path(a3.video_9x16_shorts_path),
             thumbnail_path=Path(a3.thumbnail_9x16_path) if (a3.thumbnail_9x16_path and Path(a3.thumbnail_9x16_path).exists()) else None,
-            title=f"{(a1.selected_title or a1.topic)[:88]} #Shorts",
+            title=resolve_guaranteed_short_title(a1.selected_title or "", fallback_title=a1.topic, topic=a1.topic),
             description=a1.short_hook_script or a1.seo_description[:400],
             exact_chapters_text="",
             tags=list(a1.tags or []),
@@ -844,10 +846,13 @@ def cmd_meta_publish(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDa
     targets = [t.strip().lower() for t in (args.targets or "fb_reel,ig_reel").split(",") if t.strip()]
     long_p = Path(a3.video_16x9_path) if (a3.video_16x9_path and Path(a3.video_16x9_path).exists()) else None
     reel_p: Optional[Path] = None
+    reel_title_eff = a1.selected_title or a1.topic
     if int(args.short_index or 0) > 0 and a3.extra_shorts and int(args.short_index) <= len(a3.extra_shorts):
-        cand = str((a3.extra_shorts[int(args.short_index) - 1] or {}).get("video_path") or "")
+        ex_item = a3.extra_shorts[int(args.short_index) - 1] or {}
+        cand = str(ex_item.get("path") or ex_item.get("video_path") or "")
         if cand and Path(cand).exists():
             reel_p = Path(cand)
+            reel_title_eff = str(ex_item.get("clean_title") or ex_item.get("title") or reel_title_eff)
     if reel_p is None and a3.video_9x16_shorts_path and Path(a3.video_9x16_shorts_path).exists():
         reel_p = Path(a3.video_9x16_shorts_path)
     t16_p = Path(a3.thumbnail_16x9_path) if (a3.thumbnail_16x9_path and Path(a3.thumbnail_16x9_path).exists()) else None
@@ -861,7 +866,7 @@ def cmd_meta_publish(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDa
         is_reel=False,
     )
     reel_cap = build_meta_caption(
-        title=a1.selected_title or a1.topic,
+        title=reel_title_eff,
         description=a1.short_hook_script or a1.seo_description[:400],
         tags=list(a1.tags or []),
         linked_youtube_url=yt_url,

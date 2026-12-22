@@ -622,6 +622,97 @@ class OmniDatabase:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def list_active_projects(self, limit: int = 30) -> List[Dict[str, Any]]:
+        """Returns only non-published Studio projects for the left sidebar (keeps Published archived per channel)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, topic, niche, language_tone, target_minutes, video_format, series_id, episode_number,
+                       target_channel_id, target_channel_title,
+                       current_step, status, youtube_url, created_at, updated_at
+                FROM projects
+                WHERE LOWER(COALESCE(status, '')) NOT LIKE '%publish%'
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_published_projects_for_channel(
+        self,
+        channel_id: str,
+        *,
+        channel_title: str = "",
+        alias_ids: Optional[List[str]] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """
+        Returns all Published Studio projects belonging to a specific channel, enriched with
+        their YouTube publish records (Long + Shorts) and Meta (FB/IG) publish records.
+        """
+        cid_set = {str(x).strip() for x in ([channel_id] + list(alias_ids or [])) if str(x).strip()}
+        title_norm = (channel_title or "").strip().lower()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, topic, niche, language_tone, target_minutes, video_format, series_id, episode_number,
+                       target_channel_id, target_channel_title,
+                       current_step, status, youtube_video_id, youtube_url, created_at, updated_at
+                FROM projects
+                WHERE LOWER(COALESCE(status, '')) LIKE '%publish%'
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (max(100, int(limit) * 3),),
+            ).fetchall()
+            matched: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                p_cid = str(d.get("target_channel_id") or "").strip()
+                p_title = str(d.get("target_channel_title") or "").strip().lower()
+                is_match = (p_cid in cid_set) or (
+                    bool(title_norm) and bool(p_title) and (p_title == title_norm or title_norm in p_title or p_title in title_norm)
+                )
+                if not is_match:
+                    continue
+                pub_rows = conn.execute(
+                    """
+                    SELECT id, video_id, watch_url, studio_url, title, privacy_status, status, created_at
+                    FROM publish_records
+                    WHERE project_id = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (d["id"],),
+                ).fetchall()
+                meta_rows = conn.execute(
+                    """
+                    SELECT id, platform, format_type, media_id, permalink, status, created_at
+                    FROM meta_publish_records
+                    WHERE project_id = ?
+                    ORDER BY created_at DESC
+                    """,
+                    (d["id"],),
+                ).fetchall()
+                d["publish_records"] = [dict(pr) for pr in pub_rows]
+                d["meta_publish_records"] = [dict(mr) for mr in meta_rows]
+                long_url = str(d.get("youtube_url") or "").strip()
+                short_urls: List[Dict[str, str]] = []
+                for pr in d["publish_records"]:
+                    w_url = str(pr.get("watch_url") or "").strip()
+                    st_l = str(pr.get("status") or "").lower()
+                    if "short" in st_l or "/shorts/" in w_url:
+                        if w_url:
+                            short_urls.append({"title": str(pr.get("title") or ""), "url": w_url})
+                    elif w_url and not long_url:
+                        long_url = w_url
+                d["published_long_url"] = long_url
+                d["published_short_urls"] = short_urls
+                matched.append(d)
+                if len(matched) >= limit:
+                    break
+            return matched
+
     def update_project_stage(
         self,
         project_id: str,
