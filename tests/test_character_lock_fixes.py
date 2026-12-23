@@ -365,6 +365,88 @@ class CharacterLockRetryAndParallelTests(unittest.TestCase):
         )
         self.assertEqual(i_payloads[0]["reference_images"], ["asset:@Bheem", "asset:Duryodhana"])
 
+    def test_channel_wide_character_lock_reuses_shri_krishna_across_videos_and_separates_bal_form(self) -> None:
+        from backend.config import canonical_character_slug, normalize_canonical_channel_id
+        from backend.flow_mcp_bridge import _apply_channel_cast_locks_to_parsed_chars
+        from storage.db import OmniDatabase
+
+        self.assertEqual(canonical_character_slug("Shri Krishna"), canonical_character_slug("Lord Krishna"))
+        self.assertEqual(canonical_character_slug("Lord Shiva (Neelkanth Mahadev)"), canonical_character_slug("Mahadev"))
+        self.assertNotEqual(canonical_character_slug("Bal Hanuman"), canonical_character_slug("Lord Hanuman"))
+        self.assertEqual(normalize_canonical_channel_id("", "DharmaGatha (धर्मगाथा)"), "UCSgIxfNl4oZa_2lwLAN9FZw")
+        self.assertEqual(normalize_canonical_channel_id("", "TopperLab 3D"), "UCuYzy1OoXmzIdjRP8cgUmRw")
+
+        db = OmniDatabase(self.root / "test_vault.db")
+        p1 = db.create_project("Episode A", "Religious & Devotional", "Hindi", 5.0, target_channel_id="UCSgIxfNl4oZa_2lwLAN9FZw", target_channel_title="DharmaGatha")
+        p2 = db.create_project("Episode B", "Religious & Devotional", "Hindi", 5.0, target_channel_id="UCSgIxfNl4oZa_2lwLAN9FZw", target_channel_title="DharmaGatha")
+        vault_png = self.root / "channel_cast" / "UCSgIxfNl4oZa_2lwLAN9FZw" / "krishna.png"
+        vault_png.parent.mkdir(parents=True, exist_ok=True)
+        vault_png.write_bytes(self.fake_ref)
+        db.upsert_channel_character(
+            "UCSgIxfNl4oZa_2lwLAN9FZw",
+            "krishna",
+            "Shri Krishna",
+            aliases=["shri krishna", "krishna", "vasudeva"],
+            visual_bible="Peacock-feather golden crown, saffron pitambara silk, serene face.",
+            portrait_path=str(vault_png),
+            cinema_preset=DHARMAGATHA_COMIC_PRESET,
+            source_project_id=p1,
+        )
+        # Separate standalone video mentions "Lord Krishna" — must reuse exact locked portrait from p1!
+        a1 = Agent1Output.model_construct(
+            topic="Krishna Sudama",
+            niche="Religious & Devotional",
+            language_tone="Hindi",
+            character_bible="Lord Krishna: different vague description.",
+            character_anchor_prompt="",
+            series_id="",
+        )
+        a2 = Agent2Output.model_construct(topic=a1.topic, niche=a1.niche, scenes=[self.scene])
+        cfg = OmniStudioConfig(gemini_api_key="")
+        with (
+            patch.object(OmniStudioConfig, "channel_cast_dir", new_callable=PropertyMock, return_value=self.root / "channel_cast"),
+            patch("backend.agent3_media_composer._generate_single_cast_portrait_image", return_value=None),
+        ):
+            cast, _ = resolve_and_ensure_cast_portraits(
+                a1, a2, self.root / "renders_p2", cinema_preset=DHARMAGATHA_COMIC_PRESET, project_id=p2, database=db, config=cfg
+            )
+        self.assertEqual(len(cast), 1)
+        self.assertEqual(Path(cast[0]["portrait_path"]), vault_png)
+        self.assertIn("peacock-feather golden crown", cast[0]["description"].lower())
+
+        # Flow MCP helper also pulls locked channel visual bible
+        flow_chars = _apply_channel_cast_locks_to_parsed_chars(
+            parse_characters_from_bible(a1.character_bible, cinema_preset=DHARMAGATHA_COMIC_PRESET, niche=a1.niche),
+            db=db,
+            project_id=p2,
+        )
+        self.assertIn("peacock-feather golden crown", flow_chars[0]["description"].lower())
+
+        # Ensure `bal_hanuman` never collides with adult `hanuman`
+        han_png = self.root / "channel_cast" / "UCSgIxfNl4oZa_2lwLAN9FZw" / "hanuman.png"
+        han_png.write_bytes(self.fake_ref)
+        db.upsert_channel_character(
+            "UCSgIxfNl4oZa_2lwLAN9FZw", "hanuman", "Lord Hanuman", aliases=["hanuman"], portrait_path=str(han_png)
+        )
+        self.assertIsNone(db.find_channel_character("UCSgIxfNl4oZa_2lwLAN9FZw", "bal_hanuman", ["bal", "hanuman"]))
+
+    def test_frontier_gemini_4_models_and_clean_script_guide(self) -> None:
+        from backend.agent2_scene_scripter import _channel_narration_craft_guide
+        from backend.config import get_frontier_models_chain
+
+        c_chain = get_frontier_models_chain("carbon")
+        n_chain = get_frontier_models_chain("neon")
+        self.assertEqual(c_chain[0], "gemini-4-carbon")
+        self.assertEqual(n_chain[0], "gemini-4-neon")
+        self.assertNotEqual(n_chain[0], "gemini-3.8-flash")
+
+        a1 = Agent1Output.model_construct(
+            topic="How AI GPUs Run", niche="AI & Future Tech", language_tone="English (US)", selected_title="How AI GPUs Run"
+        )
+        guide = _channel_narration_craft_guide(a1).lower()
+        for leaked in ("sunlit", "smiling", "pleasant", "zero math", "zero-formula", "friendly"):
+            self.assertNotIn(leaked, guide)
+
 
 if __name__ == "__main__":
     unittest.main()

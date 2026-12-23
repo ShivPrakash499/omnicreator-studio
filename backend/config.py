@@ -68,10 +68,33 @@ logger = logging.getLogger("omni_studio.config")
 # ==============================================================================
 # 1. LATEST GA / PAID TIER 1 MODEL STACK (Interactions API)
 # ==============================================================================
-SCRIPT_FRONTIER_MODEL: str = os.getenv("SCRIPT_MODEL", "gemini-4-hydrogen")
-REASONING_FALLBACK_MODEL: str = os.getenv("REASONING_MODEL", "gemini-4-argon")
+FLAGSHIP_REASONING_MODEL: str = os.getenv("REASONING_FLAGSHIP_MODEL", "gemini-4-carbon")
+SCRIPT_FRONTIER_MODEL: str = os.getenv("SCRIPT_MODEL", "gemini-4-neon")
+REASONING_FALLBACK_MODEL: str = os.getenv("REASONING_MODEL", "gemini-4-hydrogen")
 FAST_AGENT_MODEL: str = os.getenv("FAST_MODEL", "gemini-3.8-flash")
 LITE_AGENT_MODEL: str = os.getenv("LITE_MODEL", "gemini-3.5-flash-lite")
+
+
+def get_frontier_models_chain(prefer: str = "neon") -> List[str]:
+    """
+    Returns deduplicated highest-quality Gemini 4 model chain for storyboard,
+    script writing, scene prompts, and visual direction:
+    - `carbon`: `gemini-4-carbon` -> `gemini-4-neon` -> `gemini-4-hydrogen` -> `gemini-4-argon` -> `gemini-3.8-flash`
+    - `neon` (default): `gemini-4-neon` -> `gemini-4-carbon` -> `gemini-4-hydrogen` -> `gemini-4-argon` -> `gemini-3.8-flash`
+    """
+    carbon = resolve_current_model(FLAGSHIP_REASONING_MODEL, "gemini-4-carbon")
+    neon = resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-neon")
+    hydrogen = resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-hydrogen")
+    argon = "gemini-4-argon"
+    flash = resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")
+    lite = resolve_current_model(LITE_AGENT_MODEL, "gemini-3.5-flash-lite")
+    raw = (
+        [carbon, neon, hydrogen, argon, flash, lite]
+        if (prefer or "").strip().lower() == "carbon"
+        else [neon, carbon, hydrogen, argon, flash, lite]
+    )
+    seen: set = set()
+    return [m for m in raw if m and not (m in seen or seen.add(m))]
 
 IMAGE_NB3_MODEL: str = os.getenv("IMAGE_NB3_MODEL", "gemini-nano-banana-3")
 IMAGE_PRO_MODEL: str = os.getenv("IMAGE_MODEL", "gemini-3-pro-image")
@@ -1179,6 +1202,83 @@ _CHAR_ALIAS_PAIRS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+_HONORIFIC_WORDS_FOR_SLUG = {
+    "lord", "shri", "sri", "shree", "bhagwan", "bhagavan", "pujya", "sant",
+    "saint", "god", "goddess", "devi", "mata", "maa", "devaraj", "devraj",
+    "maharaj", "king", "prince", "sage", "rishi", "maharishi", "maharshi", "acharya",
+}
+
+_CANONICAL_NAME_ALIASES = {
+    "mahadev": "shiva",
+    "mahadeva": "shiva",
+    "neelkanth": "shiva",
+    "neelkanth mahadev": "shiva",
+    "shiva": "shiva",
+    "bheem": "bhima",
+    "bhim": "bhima",
+    "bheema": "bhima",
+    "duryodhan": "duryodhana",
+    "arjun": "arjuna",
+    "karn": "karna",
+    "ram": "rama",
+    "hanumana": "hanuman",
+    "bajrangbali": "hanuman",
+    "bhagirath": "bhagiratha",
+    "vayu": "pawan dev",
+    "gange": "ganga",
+}
+
+
+def canonical_character_slug(name: str) -> str:
+    """
+    Maps surface character variants (`Shri Krishna`, `Lord Krishna`, `Krishna`,
+    `Lord Shiva (Neelkanth Mahadev)`, `Mahadev`) to one stable channel-wide lock key
+    while keeping visually distinct ages/forms (e.g. `Bal Hanuman` vs `Hanuman`,
+    `Bal Krishna` vs `Krishna`) strictly separate!
+    """
+    base = _clean_parsed_character_name(name)
+    base_no_paren = re.sub(r"\([^)]*\)", "", base).strip().lower()
+    base_no_paren = re.sub(r"[^a-z0-9\s]+", " ", base_no_paren)
+    words = [w for w in base_no_paren.split() if w]
+    # Keep distinct qualifiers like `bal` (child form) and `suryaputra` / `pawan`
+    core_words = [w for w in words if w not in _HONORIFIC_WORDS_FOR_SLUG]
+    # Keep `maa` when paired with a goddess name only if stripping drops to empty; otherwise canonicalize
+    if not core_words:
+        core_words = words
+    joined = " ".join(core_words)
+    if joined in _CANONICAL_NAME_ALIASES:
+        joined = _CANONICAL_NAME_ALIASES[joined]
+    elif len(core_words) >= 2 and core_words[-1] in _CANONICAL_NAME_ALIASES and core_words[0] not in ("bal", "baby", "child", "young"):
+        # Handle e.g. `vasudeva krishna` -> keep if `suryaputra karna`, else handle `shiva neelkanth`
+        if core_words[0] in ("lord", "shri", "sri", "pujya"):
+            joined = _CANONICAL_NAME_ALIASES[core_words[-1]]
+    slug = re.sub(r"[^a-z0-9]+", "_", joined).strip("_")
+    return slug or sanitize_slug(name, 36) or "character"
+
+
+def normalize_canonical_channel_id(channel_id: str = "", channel_title: str = "") -> str:
+    """
+    Normalizes channel IDs and legacy channel aliases (`THE CORE ARC`/`CoreArc Systems`,
+    `TopperLab 3D`/`VectorLab 3D`, `historic`/`Meridian Brief`, `DharmaGatha`) so the
+    channel-level Character Lock Vault stays unified across all runs and renames.
+    """
+    cid = (channel_id or "").strip()
+    if cid.startswith("UC"):
+        return cid
+    blob = f"{cid} {channel_title or ''}".strip().lower()
+    if any(k in blob for k in ("dharmagatha", "dharma gatha", "धर्मगाथा")):
+        return "UCSgIxfNl4oZa_2lwLAN9FZw"
+    if any(k in blob for k in ("corearc", "core arc", "core_arc")):
+        return "UCatnQJXRLzEub2ee_WeJuHw"
+    if any(k in blob for k in ("macrocurve", "trading titans", "trading_titans")):
+        return "UCScMS_zhwD_MHYvmxJRcFMg"
+    if any(k in blob for k in ("vectorlab", "topperlab", "topperslab", "toperlab")):
+        return "UCuYzy1OoXmzIdjRP8cgUmRw"
+    if any(k in blob for k in ("meridian", "historic")):
+        return "UCnayJjtG-gXpnFKbXw7N03w"
+    return cid or (sanitize_slug(channel_title, 40) if channel_title else "")
+
+
 def _clean_parsed_character_name(raw_name: str) -> str:
     """Strips numbering, role prefixes (`Primary Protagonist -`), wrappers (`PROTAGONIST 1 (Bhima)`), role tags `(Primary)`, and `in disguise`."""
     name = (raw_name or "").strip()
@@ -2273,6 +2373,12 @@ class OmniStudioConfig:
     @property
     def series_dir(self) -> Path:
         p = self.projects_dir / "series"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def channel_cast_dir(self) -> Path:
+        p = self.projects_dir.parent / "channel_cast"
         p.mkdir(parents=True, exist_ok=True)
         return p
 

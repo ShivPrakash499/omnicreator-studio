@@ -35,6 +35,7 @@ from backend.config import (
     format_timestamp,
     get_cinema_preset,
     get_comic_style_profile,
+    get_frontier_models_chain,
     get_genai_client,
     get_niche_profile,
     is_comic_visual_preset,
@@ -49,59 +50,57 @@ logger = logging.getLogger("omni_studio.agent2")
 
 def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
     """
-    Returns channel-authentic narration cadence, pause placement, and crisp on-screen label rules
-    matching the 4 flagship reference styles (ByteByteGo, Plain Bagel/Humphrey Yang, Real Engineering/Veritasium, Wendover/RealLifeLore)
-    tuned for effortless comprehension across US, European, and Asian global English audiences (Grade 7-8, ZERO raw math formulas).
+    Returns channel-authentic narration cadence, pause placement, and concise on-screen label rules
+    matching the 4 flagship reference styles (ByteByteGo, Plain Bagel/Humphrey Yang, Real Engineering/Veritasium, Wendover/RealLifeLore).
     """
-    global_clarity = (
-        "UNIVERSAL GLOBAL CLARITY, ZERO-FORMULA & ZERO-JARGON RULE (CRITICAL FOR US / EUROPE / ASIA RETENTION):\n"
-        "  - Reading Level: Target Flesch-Kincaid Grade 6–8 (clear B1/B2 Global English). Write crisp, conversational 10–14 word sentences in active voice.\n"
-        "  - ZERO Raw Formulas & ZERO Technical Jargon Popups: NEVER put algebraic/calculus/Greek equations OR insider technical jargon (`Deep Learning`, `Backpropagation`, `Softmax`, `Weights`, `Vectors`, `Embeddings`, `Latent Space`, `Context Window`, `API`, `JSON`, `SQL`, `GEMM`, `HBM`, `SRAM`, `TTFT`, `TPOT`, `FICA`, `IRMAA`, `RMD`, `IRC §`, `24,000-TEU`, `Ullage`, `Cavitation`) in narration or `on_screen_callout`! Do NOT pop up stiff academic topic names either!\n"
-        "  - Everyday Human Words Only: Explain EVERY idea through a universal everyday metaphor (a leaky bucket, a busy kitchen, tapping a ketchup bottle, two coworkers' paychecks, wooden word-bricks, delivery trucks) and keep using those simple everyday words instead of switching back to jargon.\n"
-        "  - Topic-Synced Dark-Cinema Visuals vs. Smiling Audio: Keep `visual_prompt_veo_omni` sleek, rich, dark-cinematic high-contrast scenes **100% literally depicting THIS video's exact topic and title** (NEVER overly bright washed-out sunlit living rooms or unrelated rooms — keep the warm smiling feel strictly in the narration tone and music!).\n\n"
+    script_clarity = (
+        "NARRATION CLARITY & SEPARATION RULE:\n"
+        "  - Write crisp, natural, high-retention spoken English/Hindi tailored to the topic — tight active-voice sentences that flow smoothly aloud.\n"
+        "  - Anchor tricky ideas in a concrete real-world example first before naming a specialized term. Use numbers, ratios, or formulas only when genuinely helpful to accuracy — never force artificial jargon bans or filler adjectives.\n"
+        "  - Keep spoken narration focused strictly on the story/explanation itself: do NOT leak music-mood, lighting, color, or visual-format instructions into spoken script text.\n\n"
     )
     blob = f"{agent1.niche} {agent1.topic} {agent1.language_tone} {agent1.selected_title}".lower()
     if any(k in blob for k in ("bytebytego", "fireship", "reducible", "system design", "ai & future tech", "coding", "stripe", "kafka", "redis", "kubernetes", "sql", "microservice", "llm", "api", "payment")):
         return (
-            global_clarity
-            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — BYTEBYTEGO / FIRESHIP (ACCESSIBLE TECH & AI EXPLAINER):\n"
-            "  - Cadence: Sharp, friendly tech explainer at ~145 WPM. Short, punchy 10–14 word sentences — like a smart friend drawing on a napkin, NOT a research paper.\n"
-            "  - Structure: Start with a real everyday frustration ('Ever notice why AI pauses before replying, then types slowly?'), explain via an everyday analogy FIRST (a chef reading a menu vs. walking to the pantry for every ingredient), then reveal the simple engineering trick.\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` right after numbered steps and right before key visual reveals.\n"
-            "  - Concrete Relatable Anchors: Use simple human-scale numbers & plain labels ('90% Idle Chip', '1 Word at a Time', '10x Cheaper', 'Instant Receipt Check') — NEVER stack raw acronyms like TTFT/TPOT/GEMM/HBM/SRAM together or use matrix formulas!\n"
-            "  - `on_screen_callout`: Strictly 2–4 plain-English words (e.g., '90% Idle Chip', 'One Word at a Time', 'Double-Charge Trap').\n\n"
+            script_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — BYTEBYTEGO / FIRESHIP (TECHNICAL & AI EXPLAINER):\n"
+            "  - Cadence: Crisp, authoritative tech explainer at ~145 WPM. Short, sharp 10–14 word sentences with zero fluff.\n"
+            "  - Structure: Open with a concrete engineering failure or performance mystery, trace the exact mechanism step by step, then reveal the design fix.\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` right after numbered steps and right before key architectural reveals.\n"
+            "  - Concrete Anchors: Use exact numbers, latencies, throughput, and sharp labels ('90% Idle Chip', '1 Word at a Time', '10× Cheaper', 'Double-Charge Guard').\n"
+            "  - `on_screen_callout`: Strictly 2–4 sharp words (e.g., '90% Idle Chip', 'One Word at a Time', 'Cache Hit').\n\n"
         )
     if any(k in blob for k in ("plain bagel", "money & macro", "whiteboard finance", "personal finance", "finance", "roth ira", "401(k)", "mortgage", "tax", "compound", "federal reserve", "inflation", "etf", "stock")):
         return (
-            global_clarity
-            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — THE PLAIN BAGEL / HUMPHREY YANG (CLEAR FINANCE & MONEY MATH):\n"
-            "  - Cadence: Calm, warm, trustworthy North American money educator at ~142 WPM. Zero hype, zero confusing tax-lawyer jargon.\n"
-            "  - Structure: Anchor every rule in ONE relatable human story ('Meet Alex and Sam, both age 55...'). Skip raw IRS statute citations (`IRC §415(c)`, `Revenue Procedure 2026-35`) and translate any acronym immediately into plain English ('Social Security payroll tax', 'tax-free retirement bucket').\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before surprising dollar comparisons or simple tradeoff reveals.\n"
-            "  - Concrete Relatable Anchors: Use clean side-by-side dollar amounts and simple percentages ('$500/Month → $1.04M', 'Pay Tax Now vs. Later', '$4,000 Raise Cliff') — NEVER show compound algebra formulas!\n"
-            "  - `on_screen_callout`: Strictly 2–4 plain executive words (e.g., 'Tax-Free Growth', '$4,000 Pay Cliff', 'Hidden Tax Trap').\n\n"
+            script_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — THE PLAIN BAGEL / HUMPHREY YANG (FINANCE & MACRO):\n"
+            "  - Cadence: Calm, trustworthy North American financial educator at ~142 WPM. Zero hype.\n"
+            "  - Structure: Anchor every rule in ONE concrete scenario ('Compare Alex and Sam, both age 55...'). Translate tax/policy codes into clear everyday dollar impact.\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before surprising dollar comparisons or tradeoff reveals.\n"
+            "  - Concrete Anchors: Side-by-side dollar outcomes and simple percentages ('$500/Month → $1.04M', 'Pay Tax Now vs. Later', '$4,000 Raise Cliff').\n"
+            "  - `on_screen_callout`: Strictly 2–4 crisp words (e.g., 'Tax-Free Growth', '$4,000 Pay Cliff', 'Hidden Tax Trap').\n\n"
         )
     if any(k in blob for k in ("3blue1brown", "veritasium", "branch education", "science & space", "education", "tutorials", "physics", "quantum", "transistor", "circuit", "electric", "satellite", "gps", "fiber optic", "relativity", "math")):
         return (
-            global_clarity
-            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — VERITASIUM / REAL ENGINEERING / JARED OWEN (INTUITIVE 3D SCIENCE):\n"
-            "  - Cadence: Warm, deeply curious storyteller at ~142 WPM. Build physical intuition through everyday objects FIRST so viewers can *feel* the physics without a single equation.\n"
-            "  - Structure: Contrast everyday intuition against surprising reality ('On Earth, gravity pulls fuel to the bottom of your gas tank. In space, liquid floats in giant weightless bubbles — like water droplets inside a spaceship.').\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before aha-moment visual flips.\n"
-            "  - Concrete Relatable Anchors: Use physical comparisons and everyday scales ('Leaky Bucket Trap', 'Tapping a Ketchup Bottle', 'Colder Than Antarctica', '2× Speed = 4× Impact') — STRICTLY ZERO calculus, Greek letters, or physics equations!\n"
-            "  - `on_screen_callout`: Strictly 2–4 plain visual words (e.g., 'Floating Fuel Blobs', 'Leaky Bucket Trap', 'Fake Gravity Nudge').\n\n"
+            script_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — VERITASIUM / REAL ENGINEERING / JARED OWEN (3D ENGINEERING & SCIENCE):\n"
+            "  - Cadence: Curious, authoritative storyteller at ~142 WPM. Build physical intuition part by part so viewers see exactly how the system works.\n"
+            "  - Structure: Contrast expectation against real physics/engineering ('On Earth, gravity pools fuel at the bottom of a tank. In orbit, it floats in weightless bubbles.').\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before aha-moment cutaway reveals.\n"
+            "  - Concrete Anchors: Real physical forces, temperatures, speeds, and concise mechanism names ('Thermal Fade', 'Vented Rotor', 'Hydraulic Clamp').\n"
+            "  - `on_screen_callout`: Strictly 2–4 sharp visual words (e.g., 'Floating Fuel Blobs', 'Vented Rotor Cooling', 'Hydraulic Clamp').\n\n"
         )
     if any(k in blob for k in ("wendover", "polymatter", "reallifelore", "history & geopolitics", "business & case", "geopolitics", "supply chain", "logistics", "chokepoint", "rail", "nvidia", "tsmc", "airline", "shipping", "semiconductor")):
         return (
-            global_clarity
-            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — WENDOVER PRODUCTIONS / REALLIFELORE / VOX (CLEAR GLOBAL STORYTELLING):\n"
-            "  - Cadence: Crisp, engaging documentary narrator at ~145 WPM. Connect big global maps to everyday life (delivery times, store prices, energy bills) using short, crystal-clear cause-and-effect sentences.\n"
-            "  - Structure: Lead with one unforgettable contrast ('A melting ocean shortcut cuts 2 weeks off Asia-to-Europe shipping — yet almost no giant cargo ships dare use it.'). Translate specialist terms into plain language ('ships carrying 24,000 shipping containers' instead of '24,000-TEU hulls with deep drafts').\n"
+            script_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — WENDOVER PRODUCTIONS / REALLIFELORE / VOX (GLOBAL DOCUMENTARY):\n"
+            "  - Cadence: Crisp, engaging documentary narrator at ~145 WPM. Connect geography, economics, and engineering via sharp cause-and-effect sentences.\n"
+            "  - Structure: Lead with one unforgettable contrast ('A melting ocean shortcut cuts 2 weeks off Asia-to-Europe shipping — yet almost no giant cargo ships dare use it.').\n"
             "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` on map zooms, route reveals, and cost surprises.\n"
-            "  - Concrete Relatable Anchors: Use clear map distances, days saved, and simple cost comparisons ('14 Days Faster', '3-Meter Solid Ice', '90% of World Chips') — zero dense policy or maritime jargon.\n"
+            "  - Concrete Anchors: Clear distances, transit days, capacities, and cost ratios ('14 Days Faster', '3-Meter Solid Ice', '90% of World Chips').\n"
             "  - `on_screen_callout`: Strictly 2–4 crisp cartographic words (e.g., '14 Days Faster', '3-Meter Ice Wall', 'Two-Speed Ocean').\n\n"
         )
-    return global_clarity
+    return script_clarity
 
 
 def _compute_chapters_markdown(scenes: List[SceneClipSpec]) -> str:
@@ -564,12 +563,7 @@ def run_agent2_scene_scripting(
         batch_size = total_planned if total_planned <= 22 else 18
         total_batches = max(1, (total_planned + batch_size - 1) // batch_size)
         enriched_scenes: List[SceneClipSpec] = []
-        models_chain = [
-            resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-            resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
-            "gemini-3.5-flash-lite",
-        ]
+        models_chain = get_frontier_models_chain(prefer="neon")
 
         lang_low = (agent1.language_tone or "").lower()
         is_pure_en = ("english" in lang_low) and ("hinglish" not in lang_low) and ("hindi" not in lang_low)
@@ -707,7 +701,7 @@ def run_agent2_scene_scripting(
                         "   - **CLIMAX PERSUASIVE PEAK:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal.\n"
                     )
                 )
-                + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, analogies, or diagram pivots. Keep language simple, relatable, and Grade 7–8 clear for US/Europe/Asia audiences with ZERO algebraic formulas or stacked jargon.\n"
+                + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, analogies, or diagram pivots.\n"
                 f"3. `visual_prompt_veo_omni` (CRITICAL — STRICT ZERO-DEFECT CINEMA FORMULA FOR GEMINI OMNI 1.2 FLASH & VEO 3.1):\n"
                 f"   Every single scene prompt MUST be 55-95 words of PURE ASCII ENGLISH (NEVER mix Hindi/Devanagari or foreign words inside `visual_prompt_veo_omni`!) containing ALL FIVE layers:\n"
                 f"   (a) PURE FRAMING & PERSPECTIVE (strictly alternate consecutive scenes: Wide Aerial Establishing -> Low-Angle Forward Tracking -> Intimate Macro Close-Up -> Smooth Circular Orbital View -> High Bird's-Eye Overhead -> Graceful Slow-Motion Close-Up -> Foreground Parallax Reveal -> Horizon Pull-Back). NEVER write film hardware or rig names ('ARRI', 'Panavision', 'RED', 'Kodak', 'Steadicam', 'gimbal', 'dolly', 'crane', 'drone', 'tripod', 'Camera') — AI video models literally draw physical video cameras in the middle of the scene when you name them!\n"
@@ -849,10 +843,7 @@ def enhance_all_scenes_to_cinema(
     if cfg.has_valid_gemini_key:
         try:
             client = get_genai_client(cfg.gemini_api_key)
-            models_chain = [
-                resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-                resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-            ]
+            models_chain = get_frontier_models_chain(prefer="neon")
             from pydantic import BaseModel as _PydBase
 
             class _CinemaRewriteItem(_PydBase):

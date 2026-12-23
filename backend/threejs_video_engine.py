@@ -30,6 +30,7 @@ from backend.config import (
     FAST_AGENT_MODEL,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    get_frontier_models_chain,
     get_genai_client,
     is_tutorial_video,
     resolve_current_model,
@@ -1038,11 +1039,11 @@ def plan_threejs_scene_blueprint(
                     f"- motion_variant: one of {list(_MOTION_VARIANTS)}\n"
                     f"- lighting_mood: one of ['indoor_bright', 'daylight_clear']\n"
                     f"- tutorial_steps: array of 3 crisp 2-3 word ALL-CAPS step labels (e.g. ['1. INPUT DATA', '2. CORE LOGIC', '3. LIVE OUTPUT'])\n"
-                    f"- motion_data: object with keys `headline` (<=32 chars ALL-CAPS), `subline` (<=40 chars), `equation` (short formula or ''), `myth_text` (<=28 chars), `truth_text` (<=28 chars)\n"
+                    f"- motion_data: object with keys `headline` (<=32 chars ALL-CAPS), `subline` (<=40 chars), `equation` (ALWAYS empty string '' — NEVER show math formulas!), `myth_text` (<=28 chars), `truth_text` (<=28 chars)\n"
                 )
             inter = call_interaction_with_fallback(
                 client,
-                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                models=get_frontier_models_chain(prefer="neon"),
                 max_retries=1,
                 input=prompt,
             )
@@ -1177,7 +1178,7 @@ def plan_threejs_scene_blueprint(
                 )
             inter_js = call_interaction_with_fallback(
                 client,
-                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                models=get_frontier_models_chain(prefer="neon"),
                 max_retries=1,
                 input=js_prompt,
             )
@@ -1196,7 +1197,7 @@ def plan_threejs_scene_blueprint(
                         try:
                             inter_fix = call_interaction_with_fallback(
                                 client,
-                                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                                models=get_frontier_models_chain(prefer="neon"),
                                 max_retries=1,
                                 input=fix_prompt,
                             )

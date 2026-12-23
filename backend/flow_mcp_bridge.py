@@ -38,9 +38,11 @@ from backend.config import (
     _clean_flow_ambient_sound_cue,
     _scrub_camera_gear_and_anachronisms,
     build_cinematic_video_prompt,
+    canonical_character_slug,
     detect_scene_characters,
     format_flow_agent_memory_block,
     get_niche_profile,
+    normalize_canonical_channel_id,
     parse_characters_from_bible,
     sanitize_policy_safe_visual_text,
     sanitize_slug,
@@ -521,6 +523,49 @@ def _build_clean_scene_prompt(
         "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, no video or film camera, "
         "no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
     )
+
+
+def _apply_channel_cast_locks_to_parsed_chars(
+    parsed_chars: List[Dict[str, Any]],
+    *,
+    db: Any,
+    project_id: str,
+) -> List[Dict[str, Any]]:
+    """
+    Reuses canonical character name & locked visual bible from the channel-wide
+    `channel_characters` vault so Flow MCP keeps the exact same character identity
+    across ALL videos on a channel (e.g., Shri Krishna across DharmaGatha!).
+    """
+    if db is None or not project_id or not parsed_chars:
+        return parsed_chars
+    try:
+        proj_rec = db.get_project(project_id)
+        if not proj_rec:
+            return parsed_chars
+        canon_cid = normalize_canonical_channel_id(
+            str(proj_rec.get("target_channel_id") or ""),
+            str(proj_rec.get("target_channel_title") or ""),
+        )
+        if not canon_cid:
+            return parsed_chars
+        out: List[Dict[str, Any]] = []
+        for ch in parsed_chars:
+            ch_copy = dict(ch)
+            c_slug = canonical_character_slug(str(ch_copy.get("name") or ""))
+            locked = db.find_channel_character(canon_cid, c_slug, list(ch_copy.get("tokens") or []))
+            if locked and (locked.get("visual_bible") or "").strip():
+                ch_copy["description"] = str(locked["visual_bible"]).strip()
+                ch_copy["canonical_slug"] = c_slug
+                ch_copy["locked_portrait_path"] = str(locked.get("portrait_path") or "")
+                ch_copy["portrait_prompt"] = (
+                    f"{ch_copy['portrait_prompt'].split(':')[0]}: "
+                    f"{locked['character_name']}, {ch_copy['description']}. "
+                    "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
+                )
+            out.append(ch_copy)
+        return out
+    except Exception:
+        return parsed_chars
 
 
 def _resolve_flow_char_ref_name(char_entry: Dict[str, Any], available_names: Sequence[str]) -> Optional[str]:
@@ -1132,14 +1177,18 @@ def run_flow_mcp_pipeline(
         mcp.ensure_project_open(title=agent2.topic[:60])
 
     # ------------------------------------------------------------------
-    # PHASE 1: Sync Characters from `character_bible`
+    # PHASE 1: Sync Characters from `character_bible` (+ Channel-Wide Cast Lock Vault!)
     # ------------------------------------------------------------------
     existing_char_names: List[str] = []
-    parsed_chars = parse_characters_from_bible(
-        agent1.character_bible,
-        agent1.character_anchor_prompt,
-        cinema_preset=cinema_preset,
-        niche=agent2.niche,
+    parsed_chars = _apply_channel_cast_locks_to_parsed_chars(
+        parse_characters_from_bible(
+            agent1.character_bible,
+            agent1.character_anchor_prompt,
+            cinema_preset=cinema_preset,
+            niche=agent2.niche,
+        ),
+        db=db,
+        project_id=project_id,
     )
     if sync_characters and parsed_chars:
         _report(8, "Checking existing characters in Google Flow...")
@@ -1598,11 +1647,15 @@ def run_flow_zero_credit_images_pipeline(
         mcp.ensure_project_open(title=agent2.topic[:60])
 
     existing_char_names: List[str] = []
-    parsed_chars = parse_characters_from_bible(
-        agent1.character_bible,
-        agent1.character_anchor_prompt,
-        cinema_preset=cinema_preset,
-        niche=agent2.niche,
+    parsed_chars = _apply_channel_cast_locks_to_parsed_chars(
+        parse_characters_from_bible(
+            agent1.character_bible,
+            agent1.character_anchor_prompt,
+            cinema_preset=cinema_preset,
+            niche=agent2.niche,
+        ),
+        db=db,
+        project_id=project_id,
     )
     if sync_characters and parsed_chars:
         _report(8, "Checking existing characters in Google Flow (0 credits)...")
@@ -1920,13 +1973,17 @@ def run_flow_hybrid_cinema_pipeline(
         "total_credits_used": 0,
     }
 
-    # 1. Sync 0-Credit Locked Characters
+    # 1. Sync 0-Credit Locked Characters (+ Channel-Wide Cast Lock Vault!)
     existing_char_names: List[str] = []
-    parsed_chars = parse_characters_from_bible(
-        agent1.character_bible,
-        agent1.character_anchor_prompt,
-        cinema_preset=cinema_preset,
-        niche=agent2.niche,
+    parsed_chars = _apply_channel_cast_locks_to_parsed_chars(
+        parse_characters_from_bible(
+            agent1.character_bible,
+            agent1.character_anchor_prompt,
+            cinema_preset=cinema_preset,
+            niche=agent2.niche,
+        ),
+        db=db,
+        project_id=project_id,
     )
     if sync_characters and parsed_chars:
         _report(7, "Syncing 0-credit Character Identity Lock sheets in Google Flow...")

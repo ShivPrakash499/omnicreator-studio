@@ -51,6 +51,7 @@ from backend.config import (
     OmniStudioConfig,
     build_cinematic_video_prompt,
     call_interaction_with_fallback,
+    canonical_character_slug,
     detect_scene_characters,
     format_timestamp,
     get_comic_style_profile,
@@ -63,6 +64,7 @@ from backend.config import (
     is_comic_visual_preset,
     is_stylized_animation_preset,
     is_tutorial_video,
+    normalize_canonical_channel_id,
     parse_characters_from_bible,
     resolve_current_model,
     sanitize_slug,
@@ -805,6 +807,25 @@ def resolve_and_ensure_cast_portraits(
     effective_bible = (agent1.character_bible or "").strip()
     anchor_prompt = (agent1.character_anchor_prompt or "").strip()
 
+    # Resolve canonical Channel ID automatically so ANY character created for one video
+    # on a channel (e.g., Shri Krishna on DharmaGatha) stays locked across ALL future videos
+    # on that channel — even standalone non-Series videos!
+    canon_channel_id = ""
+    channel_cast_dir: Optional[Path] = None
+    if database is not None and project_id:
+        try:
+            proj_rec = database.get_project(project_id)
+            if proj_rec:
+                canon_channel_id = normalize_canonical_channel_id(
+                    str(proj_rec.get("target_channel_id") or ""),
+                    str(proj_rec.get("target_channel_title") or ""),
+                )
+        except Exception:
+            canon_channel_id = ""
+    if canon_channel_id:
+        channel_cast_dir = config.channel_cast_dir / sanitize_slug(canon_channel_id, 48)
+        channel_cast_dir.mkdir(parents=True, exist_ok=True)
+
     # Load Series-level locked cast map from DB automatically if agent1.series_id is set and caller omitted it
     merged_series_map: Dict[str, str] = {}
     if series_cast_portraits:
@@ -829,7 +850,7 @@ def resolve_and_ensure_cast_portraits(
             except Exception:
                 pass
 
-    # Parse structured cast list (up to 4 characters)
+    # Parse structured cast list (up to 6 characters)
     parsed_cast = parse_characters_from_bible(
         effective_bible,
         anchor_prompt,
@@ -873,6 +894,7 @@ def resolve_and_ensure_cast_portraits(
         ch = _enrich_cast_tokens(dict(ch))
         c_name = ch["name"]
         c_slug = sanitize_slug(c_name) or f"character_{idx + 1}"
+        canon_slug = canonical_character_slug(c_name)
         local_png = cast_dir / f"{c_slug}.png"
         chosen_path: Optional[Path] = None
 
@@ -903,7 +925,29 @@ def resolve_and_ensure_cast_portraits(
                         chosen_path = legacy_p
                         break
 
-        # Priority 2: Project-local cached portrait
+        # Priority 2: Channel-Wide Persistent Character Lock Vault (shared across ALL videos on this channel at $0.00!)
+        if chosen_path is None and canon_channel_id and database is not None and not regenerate_existing:
+            try:
+                cv_row = database.find_channel_character(canon_channel_id, canon_slug, ch.get("tokens") or [])
+                if cv_row and cv_row.get("portrait_path"):
+                    cv_p = Path(str(cv_row["portrait_path"]))
+                    if cv_p.exists() and cv_p.stat().st_size > 8192:
+                        chosen_path = cv_p
+                        if (cv_row.get("visual_bible") or "").strip():
+                            ch["description"] = str(cv_row["visual_bible"]).strip()
+                        logger.info(
+                            "Channel Cast Lock reused '%s' (%s) for project %s -> %s",
+                            c_name, canon_slug, project_id, cv_p.name,
+                        )
+            except Exception as cv_exc:
+                logger.debug("Channel cast vault lookup skipped for '%s': %s", c_name, cv_exc)
+
+        if chosen_path is None and channel_cast_dir is not None and not regenerate_existing:
+            cand_ch = channel_cast_dir / f"{canon_slug}.png"
+            if cand_ch.exists() and cand_ch.stat().st_size > 8192:
+                chosen_path = cand_ch
+
+        # Priority 3: Project-local cached portrait
         if chosen_path is None and not regenerate_existing:
             if local_png.exists() and local_png.stat().st_size > 8192:
                 chosen_path = local_png
@@ -922,7 +966,8 @@ def resolve_and_ensure_cast_portraits(
             if chosen_path is None and idx == 0 and lead_anchor_file.exists() and lead_anchor_file.stat().st_size > 8192:
                 chosen_path = lead_anchor_file
 
-        # Priority 3: Generate fresh locked cast portrait ONCE via 0-credit Flow or Nano Banana
+        # Priority 4: Generate fresh locked cast portrait ONCE via 0-credit Flow or Nano Banana
+        newly_generated = False
         if chosen_path is None:
             _check_daily_budget_or_raise(0.04, cost_limit_usd=cost_limit_usd, database=database)
             gen_p = _generate_single_cast_portrait_image(
@@ -934,6 +979,7 @@ def resolve_and_ensure_cast_portraits(
             )
             if gen_p and gen_p.exists() and gen_p.stat().st_size > 8192:
                 chosen_path = gen_p
+                newly_generated = True
                 _record_paid_api_spend(project_id, f"cast_portrait_{c_slug}", 0.04, model="gemini-3-pro-image", database=database)
                 # Mirror into Series cast directory so Episode N+1 reuses this exact face automatically!
                 if series_cast_dir is not None:
@@ -955,12 +1001,41 @@ def resolve_and_ensure_cast_portraits(
                     lead_anchor_file.write_bytes(p_bytes)
                 except Exception:
                     pass
+            # Persist EVERY verified character portrait into the Channel-Wide Cast Vault
+            # (never overwrite an already-locked channel portrait unless regenerate_existing=True!)
+            if canon_channel_id and channel_cast_dir is not None and database is not None:
+                vault_png = channel_cast_dir / f"{canon_slug}.png"
+                try:
+                    existing_cv = database.get_channel_character(canon_channel_id, canon_slug)
+                    should_write = (
+                        regenerate_existing
+                        or newly_generated
+                        or not existing_cv
+                        or not (existing_cv.get("portrait_path") and Path(str(existing_cv["portrait_path"])).exists())
+                    )
+                    if should_write:
+                        if chosen_path != vault_png:
+                            vault_png.write_bytes(p_bytes)
+                        database.upsert_channel_character(
+                            canon_channel_id,
+                            canon_slug,
+                            c_name,
+                            aliases=list(ch.get("tokens") or []),
+                            visual_bible=str(ch.get("description") or ""),
+                            portrait_path=str(vault_png),
+                            cinema_preset=cinema_preset,
+                            source_project_id=project_id,
+                        )
+                except Exception as save_cv_exc:
+                    logger.debug("Channel cast vault save skipped for '%s': %s", c_name, save_cv_exc)
             ch["portrait_path"] = str(chosen_path)
             ch["portrait_bytes"] = p_bytes
+            ch["canonical_slug"] = canon_slug
             resolved_cast.append(ch)
         else:
             ch["portrait_path"] = ""
             ch["portrait_bytes"] = None
+            ch["canonical_slug"] = canon_slug
             resolved_cast.append(ch)
 
     return resolved_cast, effective_bible

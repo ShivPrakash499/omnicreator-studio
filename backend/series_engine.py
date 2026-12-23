@@ -40,6 +40,7 @@ from backend.config import (
     get_niche_profile,
     get_vertex_adc_credentials,
     get_comic_style_profile,
+    get_frontier_models_chain,
     is_comic_visual_preset,
     is_stylized_animation_preset,
     resolve_current_model,
@@ -407,12 +408,7 @@ def generate_series_bible_and_cast(
             f"     dark-gray backdrop (no scenery, no text, no cameras).\n"
             f"Return STRICT JSON matching the schema."
         )
-        models_chain = [
-            resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-            resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
-            "gemini-3.5-flash-lite",
-        ]
+        models_chain = get_frontier_models_chain(prefer="neon")
         inter = call_interaction_with_fallback(
             client,
             models=models_chain,

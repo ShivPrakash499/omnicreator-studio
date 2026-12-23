@@ -218,6 +218,22 @@ class OmniDatabase:
                 CREATE INDEX IF NOT EXISTS idx_todo_channel
                     ON channel_todo_items(channel_id, status, priority_order);
 
+                CREATE TABLE IF NOT EXISTS channel_characters (
+                    channel_id TEXT NOT NULL,
+                    canonical_slug TEXT NOT NULL,
+                    character_name TEXT NOT NULL,
+                    aliases_json TEXT DEFAULT '[]',
+                    visual_bible TEXT DEFAULT '',
+                    portrait_path TEXT DEFAULT '',
+                    cinema_preset TEXT DEFAULT '',
+                    source_project_id TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (channel_id, canonical_slug)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_channel_chars_cid
+                    ON channel_characters(channel_id);
+
                 CREATE TABLE IF NOT EXISTS channel_calendar_slots (
                     id TEXT PRIMARY KEY,
                     channel_id TEXT NOT NULL,
@@ -453,6 +469,148 @@ class OmniDatabase:
                 (series_id,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Channel-Level Persistent Character Lock Vault
+    # ------------------------------------------------------------------
+    def upsert_channel_character(
+        self,
+        channel_id: str,
+        canonical_slug: str,
+        character_name: str,
+        *,
+        aliases: Optional[List[str]] = None,
+        visual_bible: str = "",
+        portrait_path: str = "",
+        cinema_preset: str = "",
+        source_project_id: str = "",
+    ) -> Dict[str, Any]:
+        cid = (channel_id or "").strip()
+        slug = (canonical_slug or "").strip().lower()
+        if not cid or not slug:
+            raise ValueError("channel_id and canonical_slug are required")
+        existing = self.get_channel_character(cid, slug) or {}
+        now = _utc_now()
+        old_aliases = list(existing.get("aliases") or [])
+        merged_aliases: List[str] = []
+        seen_a: set = set()
+        for a in [character_name, *(aliases or []), *old_aliases]:
+            tok = str(a or "").strip().lower()
+            if tok and tok not in seen_a:
+                seen_a.add(tok)
+                merged_aliases.append(tok)
+        rec = {
+            "channel_id": cid,
+            "canonical_slug": slug,
+            "character_name": (character_name or existing.get("character_name") or slug).strip(),
+            "aliases_json": json.dumps(merged_aliases, ensure_ascii=False),
+            "visual_bible": (visual_bible or existing.get("visual_bible") or "").strip(),
+            "portrait_path": (portrait_path or existing.get("portrait_path") or "").strip(),
+            "cinema_preset": (cinema_preset or existing.get("cinema_preset") or "").strip(),
+            "source_project_id": (source_project_id or existing.get("source_project_id") or "").strip(),
+            "updated_at": now,
+        }
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_characters (
+                    channel_id, canonical_slug, character_name, aliases_json,
+                    visual_bible, portrait_path, cinema_preset, source_project_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id, canonical_slug) DO UPDATE SET
+                    character_name=excluded.character_name,
+                    aliases_json=excluded.aliases_json,
+                    visual_bible=CASE WHEN length(excluded.visual_bible) > 0 THEN excluded.visual_bible ELSE channel_characters.visual_bible END,
+                    portrait_path=CASE WHEN length(excluded.portrait_path) > 0 THEN excluded.portrait_path ELSE channel_characters.portrait_path END,
+                    cinema_preset=CASE WHEN length(excluded.cinema_preset) > 0 THEN excluded.cinema_preset ELSE channel_characters.cinema_preset END,
+                    source_project_id=CASE WHEN length(excluded.source_project_id) > 0 THEN excluded.source_project_id ELSE channel_characters.source_project_id END,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    rec["channel_id"],
+                    rec["canonical_slug"],
+                    rec["character_name"],
+                    rec["aliases_json"],
+                    rec["visual_bible"],
+                    rec["portrait_path"],
+                    rec["cinema_preset"],
+                    rec["source_project_id"],
+                    rec["updated_at"],
+                ),
+            )
+        return self.get_channel_character(cid, slug) or rec
+
+    def get_channel_character(self, channel_id: str, canonical_slug: str) -> Optional[Dict[str, Any]]:
+        cid = (channel_id or "").strip()
+        slug = (canonical_slug or "").strip().lower()
+        if not cid or not slug:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM channel_characters WHERE channel_id = ? AND canonical_slug = ?",
+                (cid, slug),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            try:
+                d["aliases"] = json.loads(d.get("aliases_json") or "[]")
+            except Exception:
+                d["aliases"] = []
+            return d
+
+    def list_channel_characters(self, channel_id: str) -> List[Dict[str, Any]]:
+        cid = (channel_id or "").strip()
+        if not cid:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM channel_characters WHERE channel_id = ? ORDER BY character_name ASC",
+                (cid,),
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["aliases"] = json.loads(d.get("aliases_json") or "[]")
+                except Exception:
+                    d["aliases"] = []
+                out.append(d)
+            return out
+
+    def find_channel_character(
+        self,
+        channel_id: str,
+        canonical_slug: str,
+        tokens: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        direct = self.get_channel_character(channel_id, canonical_slug)
+        if direct and direct.get("portrait_path") and Path(str(direct["portrait_path"])).exists():
+            return direct
+        tok_set = {str(t).strip().lower() for t in (tokens or []) if len(str(t).strip()) >= 4}
+        slug_norm = (canonical_slug or "").strip().lower()
+        for row in self.list_channel_characters(channel_id):
+            pp = str(row.get("portrait_path") or "")
+            if not pp or not Path(pp).exists():
+                continue
+            r_slug = str(row.get("canonical_slug") or "").lower()
+            if r_slug == slug_norm:
+                return row
+            # Avoid colliding `bal_hanuman` with `hanuman` or `bal_krishna` with `krishna`
+            if ("bal_" in slug_norm) != ("bal_" in r_slug):
+                continue
+            aliases = {str(a).strip().lower() for a in (row.get("aliases") or [])}
+            aliases.add(str(row.get("character_name") or "").strip().lower())
+            if tok_set and any((t in aliases) for t in tok_set):
+                return row
+        return direct
+
+    def delete_channel_character(self, channel_id: str, canonical_slug: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM channel_characters WHERE channel_id = ? AND canonical_slug = ?",
+                ((channel_id or "").strip(), (canonical_slug or "").strip().lower()),
+            )
 
     # ------------------------------------------------------------------
     # Projects CRUD

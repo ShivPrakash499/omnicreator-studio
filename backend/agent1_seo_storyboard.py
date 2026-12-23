@@ -30,6 +30,7 @@ from backend.config import (
     OmniStudioConfig,
     call_interaction_with_fallback,
     format_timestamp,
+    get_frontier_models_chain,
     get_genai_client,
     get_niche_profile,
     resolve_current_model,
@@ -720,9 +721,8 @@ def run_agent1_seo_and_storyboard(
             )
             + f"   - Include a `Climax_Aha` beat delivering an electrifying, high-conviction marketing-style peak reveal that flips expectations and rewards viewers for staying.\n"
             f"   - End with an `Outro_CTA` beat driving constructive discussion in the comments, pointing to the related video in the `i`-button / description, & subscriptions.\n"
-            f"   - **GLOBAL ACCESSIBILITY, ZERO JARGON & ZERO-FORMULA RULE (US / EUROPE / ASIA MASS AUDIENCE):** Plan every chapter for an everyday curious viewer worldwide (Global B1/B2 English, Grade 6–8 readability — like Veritasium, Kurzgesagt, Real Engineering, Wendover, and Humphrey Yang). STRICTLY ZERO math/physics/calculus formulas, ZERO textbook jargon, and ZERO stiff topic-name popups (`Deep Learning`, `Backpropagation`, `Softmax`, `API`, `SQL`, `FICA`, `IRMAA`, `IRC §`, `24,000-TEU`)! Explain every idea through a universal everyday comparison FIRST (a leaky bucket, a busy kitchen, tapping a ketchup bottle, two coworkers' paychecks, shipping containers) using plain everyday words throughout.\n"
-            f"   - **VISUAL vs. AUDIO SEPARATION:** Keep the **Background Music** warm, pleasant, uplifting, and smiling (cheerful major-key groove, zero gloomy drones), while keeping **Visual Directions** sleek, rich, dark-cinematic studio contrast **100% visually synced to THIS exact video's topic and title** (NEVER generic washed-out bright sunlit living rooms or off-topic rooms!).\n"
-            f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable dark-cinematic scenes directly depicting '{topic}' with rich lighting contrast, physical subjects in motion, and {'9:16 vertical portrait' if is_short_only else '16:9 widescreen'} framing. NEVER ask for flat charts, PowerPoint slides, summary cards, math equations, wireframe grids, or text panels.\n"
+            f"   - **CLEAR STORYTELLING & SEPARATION OF CONCERNS:** Write vivid, accurate, engaging scripts with strong narrative clarity — anchor complex concepts in relatable concrete examples so viewers follow effortlessly. Include equations, numbers, or technical terms ONLY when genuinely useful to explain the topic accurately (never force awkward bans or childish oversimplification). Keep audio/music mood strictly inside `bgm_style_reference` and visual lighting/aesthetic strictly inside `visual_direction` — do NOT leak music-mood or lighting adjectives into spoken script copy.\n"
+            f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable scenes directly depicting '{topic}' with rich lighting contrast, physical subjects in motion, and {'9:16 vertical portrait' if is_short_only else '16:9 widescreen'} framing. NEVER ask for flat PowerPoint slides, summary cards, wireframe grids, or text panels.\n"
             f"5. Write `hook_script_0_45s`, `climax_misconception_aha`, and `outro_cta_script` strictly and authentically in {language_tone}.\n"
             f"6. Craft `bgm_style_reference` specifically matched to the exact culture, era, and emotional soul of '{topic}' for Google Lyria-002 instrumental scoring (e.g. expressive bansuri flute, warm tanpura drone, sitar/sarangi, subtle temple pakhawaj & sweeping Indian orchestral strings for Indian devotional/mythological stories; deep cello & brass for history; analog synth for AI; strictly instrumental, zero vocals/singing).\n"
             f"7. Craft `thumbnail_hook_headline` (2-4 punchy words in {thumb_lang_rule}), `thumbnail_badge_label` (1-2 crisp words in {thumb_lang_rule}), "
@@ -737,12 +737,7 @@ def run_agent1_seo_and_storyboard(
             f"Return STRICT JSON matching the Agent1Output schema."
         )
 
-        models_chain = [
-            resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
-            resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-            resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-            "gemini-3.5-flash-lite",
-        ]
+        models_chain = get_frontier_models_chain(prefer="carbon")
         interaction = call_interaction_with_fallback(
             client,
             models=models_chain,
