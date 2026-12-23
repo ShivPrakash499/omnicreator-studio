@@ -597,6 +597,161 @@ def _is_pure_map_focus_scene(scene: SceneClipSpec, ch_theme: str) -> bool:
     return map_hits >= 2
 
 
+_PROGRESSIVE_BLUEPRINT_THEMES = {"bytebytego_tech", "blue3brown_science"}
+
+_MACRO_FINANCE_BACKDROP_SCENES = (
+    "neoclassical white-marble Federal Reserve and central bank facade with grand columns at twilight",
+    "modern Wall Street glass bank headquarters tower and grand marble banking hall interior with brass vaults",
+    "dignified US Treasury and government capitol finance office interior with marble arches, wooden desk, and warm practical lamps",
+    "crisp stacked bundles of physical US dollar banknotes, brushed-gold bullion bars, and metallic treasury coins on dark slate",
+)
+
+
+def is_progressive_blueprint_theme(ch_theme: str) -> bool:
+    """
+    True ONLY for CoreArc Systems (`bytebytego_tech`) and VectorLab 3D (`blue3brown_science`).
+    Explicitly False for Meridian Brief (`wendover_geo`) and MacroCurve Finance (`plain_bagel_finance`).
+    """
+    return str(ch_theme or "").strip().lower() in _PROGRESSIVE_BLUEPRINT_THEMES
+
+
+def group_scenes_for_progressive_chains(
+    scenes: List[SceneClipSpec],
+    max_chain_len: int = 3,
+) -> List[List[SceneClipSpec]]:
+    """
+    Groups contiguous scenes within the same chapter (capped at `max_chain_len`, default 3)
+    into progressive Nano Banana 3 edit chains (Base -> Cutaway/Problem -> Solution/Flow).
+    """
+    cap = max(2, min(4, int(max_chain_len)))
+    ordered = sorted(scenes, key=lambda s: int(s.scene_index))
+    chains: List[List[SceneClipSpec]] = []
+    for sc in ordered:
+        chap = (sc.chapter_label or "").strip().lower()
+        if chains:
+            last = chains[-1]
+            last_chap = (last[-1].chapter_label or "").strip().lower()
+            contiguous = int(sc.scene_index) == int(last[-1].scene_index) + 1
+            if contiguous and len(last) < cap and (not chap or not last_chap or chap == last_chap):
+                last.append(sc)
+                continue
+        chains.append([sc])
+    return chains
+
+
+def build_progressive_blueprint_edit_prompt(
+    scene: SceneClipSpec,
+    agent1: Agent1Output,
+    *,
+    step_index: int,
+    ch_theme: str,
+    aspect_ratio: str = "16:9",
+) -> str:
+    """
+    Builds progressive pixel-locked Nano Banana 3 prompts inspired by `socZgDSzMas`:
+      - step 0 (Anchor): Clean photorealistic 3D hero object on a crisp royal-cobalt CAD blueprint mat.
+      - step 1 (Edit 0->1): Semi-transparent frosted cutaway exposing the internal problem/heat/bottleneck in orange-red.
+      - step 2 (Edit 1->2): Upgraded cutaway revealing glowing electric-cyan (#00D8FF) smooth active flow/cooling/solution.
+    """
+    ar_lbl = "9:16 vertical portrait" if (aspect_ratio or "").strip() == "9:16" else "16:9 widescreen"
+    subject_desc = (scene.visual_prompt_veo_omni or scene.chapter_label or agent1.topic)[:240].strip()
+    domain_lbl = "modern AI/computing hardware system" if ch_theme == "bytebytego_tech" else "precision 3D engineering/physics apparatus"
+
+    if step_index <= 0:
+        return (
+            f"Ultra-clean {ar_lbl} photorealistic 3D engineering explainer frame. "
+            f"Elevated three-quarter hero view of a single crisp {domain_lbl} representing '{agent1.topic}' "
+            f"(scene detail: {subject_desc}), resting centered on a vivid royal-cobalt architectural blueprint mat (#1B4F91) "
+            f"with fine white millimeter grid lines and delicate CAD schematic line drawings printed on the mat. "
+            f"Clean neutral light slate-gray studio horizon backdrop above the blueprint mat, soft crisp overhead studio lighting, "
+            f"sharp metallic bevels. STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO arrows, ZERO dark UI panels, ZERO people."
+        )
+    if step_index == 1:
+        return (
+            f"EDIT THIS EXACT IMAGE — keep the exact same camera angle, exact same hero object footprint, studio horizon backdrop, "
+            f"and royal-cobalt CAD blueprint grid mat pixel-locked! "
+            f"Make the outer metallic housing/shell semi-transparent frosted glass so the internal moving mechanism is clearly visible "
+            f"({subject_desc}). Highlight the core bottleneck, friction, heat, or stress zone in vivid glowing orange-red "
+            f"with delicate directional orange energy/heat arrows drifting outward. "
+            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO UI boxes."
+        )
+    return (
+        f"EDIT THIS EXACT IMAGE — keep the exact same camera angle, exact same hero object footprint, studio horizon backdrop, "
+        f"and royal-cobalt CAD blueprint grid mat pixel-locked! "
+        f"Keep the translucent frosted cutaway open and transform the congested orange-red area into sleek parallel "
+        f"luminous electric-cyan (#00D8FF) cooling, energy, or high-speed data flow pathways moving smoothly through the mechanism "
+        f"({subject_desc}). Replace the harsh orange bottleneck glow with cool crisp cyan highlights. "
+        f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO UI boxes."
+    )
+
+
+def generate_progressive_blueprint_chain(
+    chain: List[SceneClipSpec],
+    agent1: Agent1Output,
+    custom_dir: Path,
+    *,
+    ch_theme: str,
+    config: Optional[OmniStudioConfig] = None,
+    flow_mcp_url: str = "",
+    nano_banana_tier: str = "highest",
+    aspect_ratio: str = "16:9",
+) -> List[Tuple[int, Optional[Path]]]:
+    """
+    Runs one sequential Nano Banana 3 edit chain (`step 0 -> step 1 -> step 2`) so every frame
+    stays pixel-locked to its anchor object on the royal-cobalt CAD blueprint mat.
+    """
+    from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, probe_flow_mcp
+    from render_engine.thumbnail_studio import _call_ai_image_generation
+
+    cfg = config or OmniStudioConfig()
+    mcp_u = (flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL
+    mcp_ok = bool((probe_flow_mcp(mcp_u, fetch_status=False) or {}).get("reachable"))
+    custom_dir = Path(custom_dir)
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    results: List[Tuple[int, Optional[Path]]] = []
+    prev_png: Optional[Path] = None
+
+    for step_idx, sc in enumerate(chain):
+        s_idx = int(sc.scene_index)
+        out_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
+        if out_png.exists() and out_png.stat().st_size > 12000:
+            prev_png = out_png
+            results.append((s_idx, out_png))
+            continue
+
+        prompt = build_progressive_blueprint_edit_prompt(
+            sc,
+            agent1,
+            step_index=step_idx,
+            ch_theme=ch_theme,
+            aspect_ratio=aspect_ratio,
+        )
+        refs = [str(prev_png.resolve())] if (step_idx > 0 and prev_png is not None and prev_png.exists()) else []
+        try:
+            if not mcp_ok and not cfg.has_valid_gemini_key:
+                results.append((s_idx, prev_png))
+                continue
+            raw_bytes, _eng = _call_ai_image_generation(
+                prompt=prompt,
+                reference_paths=refs,
+                config=cfg,
+                nano_banana_tier=nano_banana_tier,
+                flow_mcp_url=mcp_u if mcp_ok else "",
+                prefer_flow_local=mcp_ok,
+                aspect_ratio=(aspect_ratio or "16:9"),
+            )
+            if raw_bytes and len(raw_bytes) > 8192:
+                out_png.write_bytes(raw_bytes)
+                prev_png = out_png
+                results.append((s_idx, out_png))
+            else:
+                results.append((s_idx, prev_png))
+        except Exception as exc:
+            logger.debug("Progressive blueprint step %d (scene %d) skipped: %s", step_idx, s_idx, exc)
+            results.append((s_idx, prev_png))
+    return results
+
+
 def _build_scenic_backdrop_prompt(
     scene: SceneClipSpec,
     agent1: Agent1Output,
@@ -636,11 +791,11 @@ def _build_scenic_backdrop_prompt(
         )
     elif ch_theme == "bytebytego_tech":
         prompt = (
-            f"Sleek, cinematic dark-studio {ar_lbl} modern technology & conceptual 3D visual plate "
-            f"(deep midnight obsidian-slate shadows with vibrant sapphire-cyan, warm gold, and emerald volumetric rim lighting — "
-            f"high-contrast broadcast cinema so glowing overlays pop sharply, NEVER overly bright washed-out sunlit rooms!). "
-            f"{topic_sync}"
-            f"Generous clean dark atmospheric negative space for borderless visual overlays. "
+            f"Ultra-clean {ar_lbl} photorealistic 3D hardware & system-architecture visual plate "
+            f"on a vivid royal-cobalt architectural blueprint mat (#1B4F91) with fine white millimeter grid lines "
+            f"and subtle CAD schematics against a clean light slate-gray studio backdrop — crisp metallic bevels, "
+            f"glowing cyan/orange internal pathway highlights. {topic_sync}"
+            f"Generous uncluttered breathing space for borderless animated overlays. "
             f"STRICTLY ZERO text, ZERO code letters, ZERO numbers, ZERO people, ZERO faces, ZERO logos, ZERO watermarks."
         )
     elif ch_theme == "wendover_geo":
@@ -653,17 +808,22 @@ def _build_scenic_backdrop_prompt(
         )
     elif ch_theme == "blue3brown_science":
         prompt = (
-            f"Ultra-detailed {ar_lbl} dark-studio 3D engineering / science cutaway visual plate (Veritasium / Real Engineering / Jared Owen aesthetic). "
-            f"{topic_sync}Deep midnight-navy studio shadows with crisp cyan and warm gold volumetric rim highlights, "
-            f"clean dark surrounding space for animated 3D visual diagrams and plain-English callouts (NEVER bright washed-out rooms). "
+            f"Ultra-clean {ar_lbl} photorealistic 3D engineering cutaway visual plate "
+            f"on a vivid royal-cobalt architectural blueprint mat (#1B4F91) with fine white millimeter grid lines "
+            f"and delicate CAD schematics beneath the physical apparatus against a clean studio horizon backdrop, "
+            f"with glowing orange-red stress/heat and electric-cyan flow accents. {topic_sync}"
+            f"Clean uncluttered space for borderless overlays and animated arrows. "
             f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO people, ZERO cartoon avatars, ZERO watermarks."
         )
     elif ch_theme == "plain_bagel_finance":
+        fin_scene = _MACRO_FINANCE_BACKDROP_SCENES[int(getattr(scene, "scene_index", 1) or 1) % len(_MACRO_FINANCE_BACKDROP_SCENES)]
         prompt = (
-            f"Moody luxury {ar_lbl} financial documentary editorial photograph (The Plain Bagel / Money & Macro aesthetic). "
-            f"{topic_sync}Deep midnight-slate shadows with crisp emerald and warm gold architectural rim light, "
-            f"shallow depth of field leaving dark negative space for luminous charts (NEVER bright washed-out backgrounds). "
-            f"STRICTLY ZERO text, ZERO ticker numbers, ZERO logos, ZERO watermarks."
+            f"Editorial cinematic {ar_lbl} financial documentary photograph (The Plain Bagel / Money & Macro aesthetic). "
+            f"Feature real-world tangible financial scenery: {fin_scene}. {topic_sync}"
+            f"Rich deep midnight-slate architectural shadows with crisp emerald and warm gold rim light, "
+            f"shallow depth of field leaving clean negative space for borderless animated charts and figures. "
+            f"Show real money, banks, vaults, and government finance offices — NEVER plain abstract number walls! "
+            f"STRICTLY ZERO text, ZERO readable ticker symbols, ZERO logos, ZERO watermarks."
         )
     else:
         prompt = (
@@ -1090,22 +1250,22 @@ def plan_threejs_scene_blueprint(
                 ch_theme = bp.get("channel_visual_theme") or infer_channel_visual_theme(agent1)
                 theme_guides = {
                     "bytebytego_tech": (
-                        "CHANNEL VISUAL IDENTITY: **CoreArc Systems (ByteByteGo / Fireship + Flow 2K Tech Cinema)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech', u); }` — NEVER draw a plain flat white wall!\n"
-                        "- Draw **100% BACKGROUND-FREE** crisp glowing architecture nodes (`helpers.drawDiagramBox(...)`), animated labeled arrows (`helpers.drawLabeledArrow(...)`, using `crossedOut: true` for slow/broken paths!), simple human-readable step flows, and big bold plain-English numbers (`helpers.drawCinemaStat` / `helpers.drawMetricPill`).\n"
-                        "- **ZERO MATH FORMULAS & ZERO DARK BOXES:** NEVER draw algebraic/matrix equations (`GEMM`, `Y = X × W`, Greek symbols, or `drawFormulaCard`) and NEVER fill dark boxes behind text or charts! Make every diagram instantly understandable to an everyday global viewer in 2 seconds."
+                        "CHANNEL VISUAL IDENTITY: **CoreArc Systems (ByteByteGo / Fireship + Progressive Blueprint 3D Plates)**.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.16, vignette: 0.22 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech', u); }` — keep the cobalt CAD blueprint mat and 3D cutaway razor-sharp and bright!\n"
+                        "- Draw **100% BACKGROUND-FREE** crisp glowing architecture nodes (`helpers.drawDiagramBox(...)`), animated labeled arrows (`helpers.drawLabeledArrow(...)`, using `crossedOut: true` for slow/broken paths!), and bold borderless callouts (`helpers.drawCinemaStat` / `helpers.drawMetricPill` / `helpers.drawNaturalText`).\n"
+                        "- **ZERO DARK BOXES BEHIND TEXT:** Keep text naturally floating over the blueprint plate so the 3D hardware cutaway shines through."
                     ),
                     "plain_bagel_finance": (
                         "CHANNEL VISUAL IDENTITY: **MacroCurve Finance (The Plain Bagel / Humphrey Yang / Money & Macro)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance', u); }`.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.34 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance', u); }` — showcasing real money, banks, vaults, and government finance offices behind the curves.\n"
                         "- Draw glowing animated compound curves, clean axis lines, side-by-side dollar bars, **background-free** bold dollar counters (`helpers.drawMetricPill` / `helpers.drawCinemaStat`), and clean relatable comparisons (`helpers.drawDiagramBox`, e.g., 'Alex: $148K' vs 'Sam: $152K').\n"
-                        "- **ZERO ALGEBRA FORMULAS & ZERO DARK BOXES:** NEVER draw textbook equations (`FV = PMT...`, `IRC §415(c)`, or `drawFormulaCard`) and NEVER wrap charts, legends, or callouts in dark filled rectangular boxes! Plot luminous curves and `helpers.drawNaturalText(...)` directly over the cinematic backdrop."
+                        "- **ZERO DARK BOXES:** Plot luminous curves and `helpers.drawNaturalText(...)` directly over the bank/money/office backdrop."
                     ),
                     "blue3brown_science": (
-                        "CHANNEL VISUAL IDENTITY: **VectorLab 3D (Veritasium / Real Engineering / Jared Owen / Kurzgesagt)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science', u); }`.\n"
-                        "- Visualize the physical mechanism directly with animated cutaways, floating droplets, glowing motion arrows, everyday analogy visuals (e.g., leaky bucket, siphon pressure, scale bars), bold plain-English callouts (`helpers.drawCinemaStat` / `helpers.drawMetricPill` / `helpers.drawNaturalText`), and borderless comparisons (`helpers.drawDiagramBox`).\n"
-                        "- **STRICTLY ZERO MATH FORMULAS & ZERO DARK BOXES:** NEVER draw calculus, physics equations, Greek symbols, or `drawFormulaCard` (NO `M_max = Δm/(1-e^-kt)`, NO `Bo = ρgL²/σ`, NO `S = (1/μ₀)(E×B)`!). Show *how it feels visually* with plain human words and clean motion — NEVER a university blackboard!"
+                        "CHANNEL VISUAL IDENTITY: **VectorLab 3D (Veritasium / Real Engineering / Progressive Blueprint 3D Cutaways)**.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.16, vignette: 0.22 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science', u); }` — keep the cobalt CAD blueprint grid and glowing orange/cyan cutaway crisp and clear!\n"
+                        "- Visualize forces, airflow, heat, and physical motion with sleek animated arrows, crisp floating callouts (`helpers.drawCinemaStat` / `helpers.drawMetricPill` / `helpers.drawNaturalText`), and borderless labels (`helpers.drawDiagramBox`).\n"
+                        "- **ZERO DARK BOXES BEHIND TEXT:** Float crisp white/yellow typography cleanly over the blueprint 3D cutaway."
                     ),
                     "wendover_geo": (
                         "CHANNEL VISUAL IDENTITY: **Meridian Brief (Wendover Productions / RealLifeLore / Vox)**.\n"
@@ -1442,8 +1602,9 @@ def run_threejs_batch_pipeline(
     rendered_done = 0
 
     # ------------------------------------------------------------------
-    # Stage 0: ONE batched Flow Nano Banana wave (concurrency 4) for every
-    # scene group, running in the background while Gemini plans motion code.
+    # Stage 0: Progressive Nano Banana 3 Edit-Chains for CoreArc Systems & VectorLab 3D
+    # (`socZgDSzMas` blueprint style layered UNDER existing format), OR existing batched
+    # Flow Nano Banana wave for Meridian Brief (100% untouched!) & MacroCurve Finance.
     # ------------------------------------------------------------------
     ch_theme_batch = infer_channel_visual_theme(agent1)
     nb_scenes = [
@@ -1451,22 +1612,53 @@ def run_threejs_batch_pipeline(
         if use_nanobanana_backdrops and not _is_pure_map_focus_scene(sc, ch_theme_batch)
     ]
     bd_aspect_ratio = "9:16" if int(height) > int(width) else "16:9"
-    bd_groups = group_scenes_for_backdrops(nb_scenes, backdrop_reuse) if nb_scenes else []
     prefetcher: Optional[FlowBackdropBatchPrefetcher] = None
-    if bd_groups:
-        prefetcher = FlowBackdropBatchPrefetcher(
-            bd_groups,
-            agent1,
-            custom_dir,
-            style_id=style_id,
-            flow_mcp_url=flow_mcp_url,
-            nano_banana_tier=nano_banana_tier,
-            project_slug=f"omni_3js_bd_{project_id[:10]}",
-            concurrency=4,
-            aspect_ratio=bd_aspect_ratio,
-        ).start()
-        summary["backdrop_plates_planned"] = len(bd_groups)
-        summary["backdrop_reuse"] = backdrop_reuse
+    progressive_ready: Dict[int, Path] = {}
+    if nb_scenes and is_progressive_blueprint_theme(ch_theme_batch):
+        chains = group_scenes_for_progressive_chains(nb_scenes, max_chain_len=3)
+        summary["backdrop_plates_planned"] = len(nb_scenes)
+        summary["backdrop_reuse"] = "progressive_blueprint_chain"
+        summary["progressive_chain_count"] = len(chains)
+        _report(
+            8,
+            f"Generating {len(chains)} progressive Nano Banana 3 blueprint chain(s) ({len(nb_scenes)} pixel-locked frames)...",
+        )
+        chain_workers = max(1, min(2, len(chains)))
+        with ThreadPoolExecutor(max_workers=chain_workers) as cpool:
+            cfuts = [
+                cpool.submit(
+                    generate_progressive_blueprint_chain,
+                    ch,
+                    agent1,
+                    custom_dir,
+                    ch_theme=ch_theme_batch,
+                    config=cfg,
+                    flow_mcp_url=flow_mcp_url,
+                    nano_banana_tier=nano_banana_tier,
+                    aspect_ratio=bd_aspect_ratio,
+                )
+                for ch in chains
+            ]
+            for cf in as_completed(cfuts):
+                for s_i, p_out in cf.result():
+                    if p_out is not None and p_out.exists():
+                        progressive_ready[int(s_i)] = p_out
+    else:
+        bd_groups = group_scenes_for_backdrops(nb_scenes, backdrop_reuse) if nb_scenes else []
+        if bd_groups:
+            prefetcher = FlowBackdropBatchPrefetcher(
+                bd_groups,
+                agent1,
+                custom_dir,
+                style_id=style_id,
+                flow_mcp_url=flow_mcp_url,
+                nano_banana_tier=nano_banana_tier,
+                project_slug=f"omni_3js_bd_{project_id[:10]}",
+                concurrency=4,
+                aspect_ratio=bd_aspect_ratio,
+            ).start()
+            summary["backdrop_plates_planned"] = len(bd_groups)
+            summary["backdrop_reuse"] = backdrop_reuse
 
     def _plan_one(sc: SceneClipSpec) -> Tuple[SceneClipSpec, Dict[str, Any]]:
         s_idx = int(sc.scene_index)
@@ -1497,7 +1689,9 @@ def run_threejs_batch_pipeline(
         if should_gen_nb:
             bd_png = custom_dir / f"scene_{s_idx:03d}_backdrop.png"
             gen_bd: Optional[Path] = None
-            if prefetcher is not None and prefetcher.covers(s_idx):
+            if s_idx in progressive_ready:
+                gen_bd = progressive_ready[s_idx]
+            elif prefetcher is not None and prefetcher.covers(s_idx):
                 gen_bd = prefetcher.wait_for(s_idx, timeout=1500)
                 if gen_bd is None:
                     # Flow batch failed/unavailable for this plate -> parallel Vertex/Gemini (skip serial Flow queue)

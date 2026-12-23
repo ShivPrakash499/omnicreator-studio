@@ -537,9 +537,9 @@ CINEMA_STYLE_PRESETS: Dict[str, Dict[str, str]] = {
         "motion_feel": "Punchy motion-comic panel zooms, layered parallax glides, and dramatic impact reveals",
     },
     "🎨 Indian Mythic Comic & Graphic Novel (DharmaGatha · Amar Chitra Katha)": {
-        "camera_rig": "Hand-inked Indian mythological graphic novel and classic comic book art aesthetic (Amar Chitra Katha meets Graphic India & Ramayana animated epic), bold crisp black ink linework, expressive painterly cel-shading, dynamic heroic panel composition, zero speech bubbles",
-        "lighting_signature": "Radiant golden divine aura haloes, bold chiaroscuro ink shadows, glowing cel-shaded brass temple lamps, dramatic saffron-and-indigo mythic rim light, subtle kinetic impact lines",
-        "color_grade": "Vivid royal saffron gold, deep twilight temple indigo, vermilion crimson, peacock teal, and rich warm parchment highlights with crisp comic ink outlines",
+        "camera_rig": "Modern collector-edition hand-inked Indian mythological graphic novel and comic art aesthetic (clean Amar Chitra Katha meets airy painterly gouache), bold crisp black ink linework, expressive cel-shading, dynamic heroic panel composition, zero speech bubbles",
+        "lighting_signature": "Light airy natural daylight illumination with cool ivory-white marble bounce, crisp pale cerulean sky-blue ambient light, gentle warm rim highlights ONLY on crowns and jewelry, zero yellow/ochre haze or sepia fog",
+        "color_grade": "Clean lighter mythic palette: cool ivory sandstone, pale cerulean sky blue, crisp cloud white, natural peach-wheatish skin tones, fresh teal and royal indigo fabrics, emerald accents, and restrained brushed gold (STRICTLY NO heavy yellow, mustard, or amber wash)",
         "motion_feel": "Punchy motion-comic panel glides, dramatic heroic zoom-ins, layered parallax pushes, and mythic reveal beats",
     },
     "🕯️ Dark Horror & Noir Comic (Junji Ito / Hellboy Graphic Novel)": {
@@ -637,14 +637,15 @@ def get_comic_style_profile(cinema_preset: Optional[str], niche: str = "") -> Di
         k in n_low for k in ("religious", "devotional", "myth")
     ):
         return {
-            "style_name": "Indian Mythological Graphic Novel (Amar Chitra Katha meets Graphic India)",
+            "style_name": "Indian Mythological Graphic Novel (Light Airy Modern Amar Chitra Katha)",
             "art_direction": (
-                "Hand-inked Indian mythological comic book & graphic novel illustration with bold crisp black ink linework, "
-                "vibrant cel-shaded painterly gouache colors, radiant divine golden haloes, and heroic mythic proportions"
+                "Hand-inked modern Indian mythological comic book & graphic novel illustration with crisp clean black ink linework, "
+                "light airy cel-shaded watercolor-gouache coloring, cool ivory marble and pale sky-blue daylight ambiance, natural skin tones, "
+                "and heroic mythic proportions (NO heavy yellow/ochre/sepia tint)"
             ),
-            "palette": "vivid royal saffron gold, deep twilight temple indigo, vermilion crimson, peacock teal, and warm parchment glow",
-            "border_hex": "0xF59E0B",
-            "portrait_bg": "plain warm neutral parchment-slate backdrop",
+            "palette": "cool ivory sandstone, pale cerulean sky blue, crisp cloud white, natural wheatish-peach skin tones, fresh teal, royal indigo, emerald foliage, and restrained brushed gold ONLY on jewelry/crowns (NO mustard or amber wash)",
+            "border_hex": "0x38BDF8",
+            "portrait_bg": "clean light cool-ivory neutral studio backdrop",
         }
     if any(k in n_low for k in ("crime", "peaky", "prison", "heist", "underworld")):
         return {
