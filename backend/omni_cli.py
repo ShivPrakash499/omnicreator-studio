@@ -295,6 +295,9 @@ def cmd_save_stage(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniData
             round(sum(float(s.get("duration_sec") or 8.0) for s in scenes_raw if isinstance(s, dict)), 1),
         )
         a2 = Agent2Output.model_validate(raw)
+        from backend.agent2_scene_scripter import audit_script_repetition
+
+        rep_audit = audit_script_repetition(a2.scenes)
         db.update_project_stage(
             args.project_id,
             current_step=2,
@@ -309,6 +312,7 @@ def cmd_save_stage(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniData
             "scene_count": len(a2.scenes),
             "total_estimated_duration_sec": a2.total_estimated_duration_sec,
             "voice_cast": a2.voice_cast,
+            "repetition_audit": rep_audit,
         }
     raise ValueError(f"Unsupported --stage {stage}; expected 1 or 2.")
 

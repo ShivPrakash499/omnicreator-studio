@@ -17,7 +17,10 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from pydantic import Field
 
 from backend.config import (
     CINEMATIC_SHOT_CHOREOGRAPHY,
@@ -39,7 +42,7 @@ from backend.config import (
     parse_characters_from_bible,
     resolve_current_model,
 )
-from backend.schemas import Agent1Output, Agent2Output, SceneClipSpec
+from backend.schemas import Agent1Output, Agent2Output, DialogueLine, SceneClipSpec
 
 logger = logging.getLogger("omni_studio.agent2")
 
@@ -47,46 +50,58 @@ logger = logging.getLogger("omni_studio.agent2")
 def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
     """
     Returns channel-authentic narration cadence, pause placement, and crisp on-screen label rules
-    matching the 4 flagship reference styles (ByteByteGo, The Plain Bagel, 3Blue1Brown, Wendover).
+    matching the 4 flagship reference styles (ByteByteGo, Plain Bagel/Humphrey Yang, Real Engineering/Veritasium, Wendover/RealLifeLore)
+    tuned for effortless comprehension across US, European, and Asian global English audiences (Grade 7-8, ZERO raw math formulas).
     """
+    global_clarity = (
+        "UNIVERSAL GLOBAL CLARITY, ZERO-FORMULA & ZERO-JARGON RULE (CRITICAL FOR US / EUROPE / ASIA RETENTION):\n"
+        "  - Reading Level: Target Flesch-Kincaid Grade 6–8 (clear B1/B2 Global English). Write crisp, conversational 10–14 word sentences in active voice.\n"
+        "  - ZERO Raw Formulas & ZERO Technical Jargon Popups: NEVER put algebraic/calculus/Greek equations OR insider technical jargon (`Deep Learning`, `Backpropagation`, `Softmax`, `Weights`, `Vectors`, `Embeddings`, `Latent Space`, `Context Window`, `API`, `JSON`, `SQL`, `GEMM`, `HBM`, `SRAM`, `TTFT`, `TPOT`, `FICA`, `IRMAA`, `RMD`, `IRC §`, `24,000-TEU`, `Ullage`, `Cavitation`) in narration or `on_screen_callout`! Do NOT pop up stiff academic topic names either!\n"
+        "  - Everyday Human Words Only: Explain EVERY idea through a universal everyday metaphor (a leaky bucket, a busy kitchen, tapping a ketchup bottle, two coworkers' paychecks, wooden word-bricks, delivery trucks) and keep using those simple everyday words instead of switching back to jargon.\n"
+        "  - Topic-Synced Dark-Cinema Visuals vs. Smiling Audio: Keep `visual_prompt_veo_omni` sleek, rich, dark-cinematic high-contrast scenes **100% literally depicting THIS video's exact topic and title** (NEVER overly bright washed-out sunlit living rooms or unrelated rooms — keep the warm smiling feel strictly in the narration tone and music!).\n\n"
+    )
     blob = f"{agent1.niche} {agent1.topic} {agent1.language_tone} {agent1.selected_title}".lower()
     if any(k in blob for k in ("bytebytego", "fireship", "reducible", "system design", "ai & future tech", "coding", "stripe", "kafka", "redis", "kubernetes", "sql", "microservice", "llm", "api", "payment")):
         return (
-            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — BYTEBYTEGO / FIRESHIP (SYSTEM DESIGN & TECH):\n"
-            "  - Cadence: Calm, confident senior software engineer at ~150 WPM. Write crisp 11-16 word declarative sentences.\n"
-            "  - Structure: Use clean Limitation -> Mechanism pivots ('A simple retry fails because... Instead, Stripe attaches an idempotency key.'). Avoid hype filler or repetitive rhetorical questions.\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` right after short numbered headers ('One, Idempotency Keys. <break time=\"0.45s\"/> ...') and right before architecture/formula takeaways.\n"
-            "  - Concrete Anchors: Include real engineering terms, payloads, metrics, or modular formulas ('10,000 TPS', 'HTTP 409', 'UUID v4', 'Reliability = Key + Lock + Ledger') so motion graphics render crisp labeled boxes, code snippets, and equations.\n"
-            "  - `on_screen_callout`: Strictly 2-4 crisp whiteboard words (e.g., 'Idempotency Key', 'Double-Charge Trap', 'Distributed Lock').\n\n"
+            global_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — BYTEBYTEGO / FIRESHIP (ACCESSIBLE TECH & AI EXPLAINER):\n"
+            "  - Cadence: Sharp, friendly tech explainer at ~145 WPM. Short, punchy 10–14 word sentences — like a smart friend drawing on a napkin, NOT a research paper.\n"
+            "  - Structure: Start with a real everyday frustration ('Ever notice why AI pauses before replying, then types slowly?'), explain via an everyday analogy FIRST (a chef reading a menu vs. walking to the pantry for every ingredient), then reveal the simple engineering trick.\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` right after numbered steps and right before key visual reveals.\n"
+            "  - Concrete Relatable Anchors: Use simple human-scale numbers & plain labels ('90% Idle Chip', '1 Word at a Time', '10x Cheaper', 'Instant Receipt Check') — NEVER stack raw acronyms like TTFT/TPOT/GEMM/HBM/SRAM together or use matrix formulas!\n"
+            "  - `on_screen_callout`: Strictly 2–4 plain-English words (e.g., '90% Idle Chip', 'One Word at a Time', 'Double-Charge Trap').\n\n"
         )
     if any(k in blob for k in ("plain bagel", "money & macro", "whiteboard finance", "personal finance", "finance", "roth ira", "401(k)", "mortgage", "tax", "compound", "federal reserve", "inflation", "etf", "stock")):
         return (
-            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — THE PLAIN BAGEL / MONEY & MACRO (FINANCE & MACRO):\n"
-            "  - Cadence: Calm, trustworthy, analytical North American finance educator at ~145 WPM. Zero hype or get-rich-quick exaggeration.\n"
-            "  - Structure: Ground every concept in exact dollar figures, percentages, and side-by-side tradeoffs ('At 7% annually, $500 a month compounds to $1.04 million over 36 years.').\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before surprising math revelations, tax-bracket transitions, or fee-drag totals.\n"
-            "  - Concrete Anchors: Embed crisp numbers and formulas ('22% Marginal Rate', 'FV = PMT * ((1+r)^n - 1)/r', '0.75% Expense Drag') so charts and waterfall breakdowns stay quantitative.\n"
-            "  - `on_screen_callout`: Strictly 2-4 crisp executive words (e.g., 'Tax-Free Growth', '22% Bracket Cliff', 'Compound Curve').\n\n"
+            global_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — THE PLAIN BAGEL / HUMPHREY YANG (CLEAR FINANCE & MONEY MATH):\n"
+            "  - Cadence: Calm, warm, trustworthy North American money educator at ~142 WPM. Zero hype, zero confusing tax-lawyer jargon.\n"
+            "  - Structure: Anchor every rule in ONE relatable human story ('Meet Alex and Sam, both age 55...'). Skip raw IRS statute citations (`IRC §415(c)`, `Revenue Procedure 2026-35`) and translate any acronym immediately into plain English ('Social Security payroll tax', 'tax-free retirement bucket').\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before surprising dollar comparisons or simple tradeoff reveals.\n"
+            "  - Concrete Relatable Anchors: Use clean side-by-side dollar amounts and simple percentages ('$500/Month → $1.04M', 'Pay Tax Now vs. Later', '$4,000 Raise Cliff') — NEVER show compound algebra formulas!\n"
+            "  - `on_screen_callout`: Strictly 2–4 plain executive words (e.g., 'Tax-Free Growth', '$4,000 Pay Cliff', 'Hidden Tax Trap').\n\n"
         )
     if any(k in blob for k in ("3blue1brown", "veritasium", "branch education", "science & space", "education", "tutorials", "physics", "quantum", "transistor", "circuit", "electric", "satellite", "gps", "fiber optic", "relativity", "math")):
         return (
-            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — 3BLUE1BROWN / VERITASIUM / BRANCH EDUCATION (SCIENCE & STEM):\n"
-            "  - Cadence: Warm, deeply curious STEM explainer at ~145 WPM. Build physical intuition FIRST, then reveal the mathematical or physical law.\n"
-            "  - Structure: Contrast naive intuition against reality ('Most people assume electrons race down the wire. In reality, energy flows through the surrounding field.').\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before aha-moment insights and key equations.\n"
-            "  - Concrete Anchors: Name real physical quantities, scales, and formulas ('0.1 mm/s Drift', 'S = (1/mu0)(E x B)', '38 Microseconds/Day') so the 3D/blackboard animation visualizes genuine physics.\n"
-            "  - `on_screen_callout`: Strictly 2-4 crisp blackboard words (e.g., 'Poynting Vector', 'Silicon Gate', 'Time Dilation').\n\n"
+            global_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — VERITASIUM / REAL ENGINEERING / JARED OWEN (INTUITIVE 3D SCIENCE):\n"
+            "  - Cadence: Warm, deeply curious storyteller at ~142 WPM. Build physical intuition through everyday objects FIRST so viewers can *feel* the physics without a single equation.\n"
+            "  - Structure: Contrast everyday intuition against surprising reality ('On Earth, gravity pulls fuel to the bottom of your gas tank. In space, liquid floats in giant weightless bubbles — like water droplets inside a spaceship.').\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before aha-moment visual flips.\n"
+            "  - Concrete Relatable Anchors: Use physical comparisons and everyday scales ('Leaky Bucket Trap', 'Tapping a Ketchup Bottle', 'Colder Than Antarctica', '2× Speed = 4× Impact') — STRICTLY ZERO calculus, Greek letters, or physics equations!\n"
+            "  - `on_screen_callout`: Strictly 2–4 plain visual words (e.g., 'Floating Fuel Blobs', 'Leaky Bucket Trap', 'Fake Gravity Nudge').\n\n"
         )
     if any(k in blob for k in ("wendover", "polymatter", "reallifelore", "history & geopolitics", "business & case", "geopolitics", "supply chain", "logistics", "chokepoint", "rail", "nvidia", "tsmc", "airline", "shipping", "semiconductor")):
         return (
-            "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — WENDOVER PRODUCTIONS / POLYMATTER / REALLIFELORE (GEOPOLITICS & LOGISTICS):\n"
-            "  - Cadence: Authoritative, incisive video-essay narrator at ~148 WPM. Crisp cause-and-effect chains connecting geography, economics, and engineering.\n"
-            "  - Structure: Lead with a striking scale contrast or logistical paradox, then trace the route/cost step-by-step across regions.\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` on geographic pivots, corridor bottlenecks, and cost-multiplier reveals.\n"
-            "  - Concrete Anchors: Include real regions, corridors, tonnage, distances, and dollar costs ('21% Global Oil', 'Strait of Malacca', '$1.2B per Mile', '90% Advanced Chips').\n"
-            "  - `on_screen_callout`: Strictly 2-4 crisp cartographic words (e.g., 'Malacca Bottleneck', '10x Rail Cost', 'TSMC Supply Web').\n\n"
+            global_clarity
+            + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — WENDOVER PRODUCTIONS / REALLIFELORE / VOX (CLEAR GLOBAL STORYTELLING):\n"
+            "  - Cadence: Crisp, engaging documentary narrator at ~145 WPM. Connect big global maps to everyday life (delivery times, store prices, energy bills) using short, crystal-clear cause-and-effect sentences.\n"
+            "  - Structure: Lead with one unforgettable contrast ('A melting ocean shortcut cuts 2 weeks off Asia-to-Europe shipping — yet almost no giant cargo ships dare use it.'). Translate specialist terms into plain language ('ships carrying 24,000 shipping containers' instead of '24,000-TEU hulls with deep drafts').\n"
+            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` on map zooms, route reveals, and cost surprises.\n"
+            "  - Concrete Relatable Anchors: Use clear map distances, days saved, and simple cost comparisons ('14 Days Faster', '3-Meter Solid Ice', '90% of World Chips') — zero dense policy or maritime jargon.\n"
+            "  - `on_screen_callout`: Strictly 2–4 crisp cartographic words (e.g., '14 Days Faster', '3-Meter Ice Wall', 'Two-Speed Ocean').\n\n"
         )
-    return ""
+    return global_clarity
 
 
 def _compute_chapters_markdown(scenes: List[SceneClipSpec]) -> str:
@@ -277,6 +292,223 @@ def _expand_deterministic_scenes(
     )
 
 
+_SPEAKER_LINE_PREFIX_RE = re.compile(
+    r"(?m)^\s*(?:[A-Za-z][A-Za-z0-9\s.'()_-]{1,36}|[\u0900-\u097F][\u0900-\u097F\s.'()_-]{1,30})\s*:\s*"
+)
+_PREMATURE_OUTRO_CTA_RE = re.compile(
+    r"(?:\bsubscribe\b|सब्सक्राइब|चैनल को अभी सब्सक्राइब|कमेंट में.*हर हर|कमेंट में.*जय |यदि यह कथा हृदय को छू)",
+    re.IGNORECASE,
+)
+
+
+def _strip_speaker_labels_for_audit(text: str) -> str:
+    return re.sub(r"\s+", " ", _SPEAKER_LINE_PREFIX_RE.sub("", str(text or ""))).strip()
+
+
+def audit_script_repetition(scenes: List[Any]) -> Dict[str, Any]:
+    """
+    Audits a list of `SceneClipSpec` (or dicts) for ALL 4 script-repetition bugs:
+      1. Exact duplicate sentences (>=18 chars) across different scenes
+      2. High lexical overlap (Jaccard >= 0.32 for consecutive chunk-boundary scenes, >= 0.38 for any distant scenes)
+      3. Out-of-order narrative phase loops (`Outro_CTA` or `Climax_Aha` followed later by `Core_Act`)
+      4. Premature Subscribe / closing Outro CTAs appearing in the first 78% of scenes
+    Returns `{ok, flagged_scene_indices, repeated_sentences, high_overlap_pairs, phase_loop_scenes}`.
+    """
+    n_tot = len(scenes)
+    if n_tot < 2:
+        return {
+            "ok": True,
+            "flagged_scene_indices": [],
+            "repeated_sentences": [],
+            "high_overlap_pairs": [],
+            "phase_loop_scenes": [],
+        }
+
+    def _get(obj: Any, key: str, default: Any = "") -> Any:
+        return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+    clean_vos: List[Tuple[int, str, str]] = []
+    for pos, sc in enumerate(scenes, start=1):
+        s_idx = int(_get(sc, "scene_index", pos) or pos)
+        bp = str(_get(sc, "beat_phase", "Core_Act") or "Core_Act")
+        vo = _strip_speaker_labels_for_audit(str(_get(sc, "voiceover_text", "")))
+        clean_vos.append((s_idx, bp, vo))
+
+    flagged: set = set()
+    repeated_sentences: List[Dict[str, Any]] = []
+    high_overlap_pairs: List[Dict[str, Any]] = []
+    phase_loop_scenes: List[int] = []
+
+    # 1. Exact duplicate sentences across different scenes
+    seen_sents: Dict[str, int] = {}
+    for s_idx, _bp, vo in clean_vos:
+        for raw_s in re.split(r"[।.!?\n]+", vo.lower()):
+            st = re.sub(r"\s+", " ", raw_s).strip(" ,;:-—\"'")
+            if len(st) < 18:
+                continue
+            prev_idx = seen_sents.get(st)
+            if prev_idx is not None and prev_idx != s_idx:
+                repeated_sentences.append({"first_scene": prev_idx, "repeat_scene": s_idx, "sentence": st[:110]})
+                flagged.add(s_idx)
+            else:
+                seen_sents[st] = s_idx
+
+    # 2. High lexical overlap (Jaccard) across adjacent chunk boundaries & distant story loops
+    token_sets = [
+        (s_idx, set(re.findall(r"[a-z0-9\u0900-\u097f]{3,}", vo.lower())))
+        for s_idx, _bp, vo in clean_vos
+    ]
+    for i in range(n_tot):
+        idx_a, set_a = token_sets[i]
+        if len(set_a) < 4:
+            continue
+        for j in range(i + 1, n_tot):
+            idx_b, set_b = token_sets[j]
+            if len(set_b) < 4:
+                continue
+            union_sz = len(set_a | set_b)
+            if union_sz <= 0:
+                continue
+            jac = len(set_a & set_b) / float(union_sz)
+            thresh = 0.32 if (j == i + 1) else 0.38
+            if jac >= thresh:
+                high_overlap_pairs.append({"scene_a": idx_a, "scene_b": idx_b, "jaccard": round(jac, 2)})
+                flagged.add(idx_b)
+
+    # 3. Premature Outro CTA or out-of-order phase reset (e.g., Outro_CTA at S18 in a 42-scene video!)
+    early_cutoff = max(1, int(n_tot * 0.78))
+    saw_outro_early = False
+    for pos, (s_idx, bp, vo) in enumerate(clean_vos, start=1):
+        bp_low = bp.lower()
+        is_premature_outro_phase = ("outro" in bp_low) and (pos <= early_cutoff)
+        is_premature_cta_text = (pos <= early_cutoff) and bool(_PREMATURE_OUTRO_CTA_RE.search(vo))
+        if is_premature_outro_phase or is_premature_cta_text:
+            saw_outro_early = True
+            phase_loop_scenes.append(s_idx)
+            flagged.add(s_idx)
+        elif saw_outro_early and ("core" in bp_low) and pos <= early_cutoff + 2:
+            phase_loop_scenes.append(s_idx)
+            flagged.add(s_idx)
+
+    return {
+        "ok": len(flagged) == 0,
+        "flagged_scene_indices": sorted(flagged),
+        "repeated_sentences": repeated_sentences,
+        "high_overlap_pairs": high_overlap_pairs,
+        "phase_loop_scenes": sorted(set(phase_loop_scenes)),
+    }
+
+
+def _repair_repeated_scenes_with_llm(
+    client: Any,
+    models_chain: List[str],
+    agent1: Agent1Output,
+    scenes: List[SceneClipSpec],
+    audit: Dict[str, Any],
+    *,
+    vo_lang_rule: str,
+    enable_multi_speaker: bool = False,
+) -> List[SceneClipSpec]:
+    """
+    Single-pass Continuity Editor: rewrites ONLY the scenes flagged by `audit_script_repetition`
+    using full awareness of the complete episode arc + exact adjacent scenes (`S-1` and `S+1`),
+    so zero lines, beats, or outros ever repeat!
+    """
+    flagged_ids = list(audit.get("flagged_scene_indices") or [])
+    if not flagged_ids or not scenes:
+        return scenes
+    # Prioritize premature outro/loop scenes and exact sentence repeats first so worst issues always get fixed!
+    prio_ids: List[int] = []
+    for x in (
+        list(audit.get("phase_loop_scenes") or [])
+        + [int(r.get("repeat_scene") or 0) for r in (audit.get("repeated_sentences") or [])]
+        + flagged_ids
+    ):
+        xi = int(x)
+        if xi > 0 and xi not in prio_ids:
+            prio_ids.append(xi)
+    target_ids = prio_ids[:16]
+    by_idx = {int(s.scene_index): s for s in scenes}
+    full_arc_lines = [
+        f"S{s.scene_index:02d} [{s.beat_phase} | {s.chapter_label}]: {_strip_speaker_labels_for_audit(s.voiceover_text)[:120]}"
+        for s in scenes
+    ]
+    repair_targets = []
+    for fid in target_ids:
+        cur = by_idx.get(fid)
+        if cur is None:
+            continue
+        prev_s = by_idx.get(fid - 1)
+        next_s = by_idx.get(fid + 1)
+        repair_targets.append({
+            "scene_index": fid,
+            "locked_beat_phase": cur.beat_phase,
+            "locked_chapter_label": cur.chapter_label,
+            "prev_scene_text": prev_s.voiceover_text if prev_s else "",
+            "current_repeated_text": cur.voiceover_text,
+            "next_scene_text": next_s.voiceover_text if next_s else "",
+        })
+    if not repair_targets:
+        return scenes
+
+    from pydantic import BaseModel as _PydBase
+
+    class _RepairedOne(_PydBase):
+        scene_index: int
+        voiceover_text: str
+        ssml_voice_cues: str
+        dialogue_lines: List[DialogueLine] = Field(default_factory=list)
+        on_screen_callout: str = ""
+
+    class _RepairOut(_PydBase):
+        scenes: List[_RepairedOne]
+
+    repair_prompt = (
+        f"You are a Senior Continuity Script Editor fixing script repetition inside ONE continuous video.\n"
+        f"Topic: {agent1.topic} | Language: {agent1.language_tone} ({vo_lang_rule})\n"
+        f"REPETITION ISSUES DETECTED:\n"
+        f"- Repeated sentences: {json.dumps(audit.get('repeated_sentences', [])[:8], ensure_ascii=False)}\n"
+        f"- High-overlap scene pairs: {json.dumps(audit.get('high_overlap_pairs', [])[:8], ensure_ascii=False)}\n"
+        f"- Premature outro/loop scenes: {audit.get('phase_loop_scenes', [])}\n\n"
+        f"FULL EPISODE ARC (already written — DO NOT repeat ANY event, line, or outro from other scenes!):\n"
+        + "\n".join(full_arc_lines)
+        + "\n\nREWRITE ONLY THESE FLAGGED SCENES so each scene bridges smoothly from `prev_scene_text` to `next_scene_text` "
+        f"with 100% FRESH, NON-REPEATING narrative progression matching its `locked_beat_phase`:\n"
+        + ("- Preserve multi-speaker `dialogue_lines` (`speaker`, `text`, `emotion`, `voice_archetype`) matching `voiceover_text`.\n" if enable_multi_speaker else "")
+        + f"- STRICTLY ZERO subscribe/outro/moral-wrapup CTAs unless `locked_beat_phase == 'Outro_CTA'`!\n"
+        + f"Flagged scenes JSON:\n{json.dumps(repair_targets, ensure_ascii=False)}\n"
+        f"Return STRICT JSON matching the schema."
+    )
+    try:
+        inter = call_interaction_with_fallback(
+            client,
+            models=models_chain,
+            max_retries=1,
+            input=repair_prompt,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": _RepairOut.model_json_schema(),
+            },
+        )
+        raw = (getattr(inter, "output_text", None) or "").strip()
+        if raw:
+            parsed = _RepairOut.model_validate_json(raw)
+            for rep in parsed.scenes:
+                orig = by_idx.get(int(rep.scene_index))
+                if orig is not None and (rep.voiceover_text or "").strip():
+                    orig.voiceover_text = rep.voiceover_text.strip()
+                    orig.ssml_voice_cues = (rep.ssml_voice_cues or rep.voiceover_text).strip()
+                    if enable_multi_speaker and rep.dialogue_lines:
+                        orig.dialogue_lines = rep.dialogue_lines
+                    if (rep.on_screen_callout or "").strip():
+                        orig.on_screen_callout = rep.on_screen_callout.strip()[:48]
+            logger.info("Repaired %d repeated scene(s) cleanly via Continuity Editor.", len(parsed.scenes))
+    except Exception as rep_exc:
+        logger.warning("Continuity repetition repair skipped cleanly: %s", rep_exc)
+    return scenes
+
+
 def run_agent2_scene_scripting(
     agent1: Agent1Output,
     *,
@@ -327,8 +559,10 @@ def run_agent2_scene_scripting(
         prof = get_niche_profile(agent1.niche)
         preset = get_cinema_preset(cinema_preset)
 
-        # Generate in clean batches of up to 18 scenes per call to preserve high prompt quality & prevent truncation
-        batch_size = 18
+        # Generate in clean strictly beat-locked sequential batches (single pass for <=22 scenes!)
+        total_planned = len(baseline.scenes)
+        batch_size = total_planned if total_planned <= 22 else 18
+        total_batches = max(1, (total_planned + batch_size - 1) // batch_size)
         enriched_scenes: List[SceneClipSpec] = []
         models_chain = [
             resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
@@ -350,8 +584,16 @@ def run_agent2_scene_scripting(
             else "expressive Indian creator emotion cues"
         )
 
-        for b_start in range(0, len(baseline.scenes), batch_size):
+        for batch_idx, b_start in enumerate(range(0, total_planned, batch_size), start=1):
             slice_scenes = baseline.scenes[b_start : b_start + batch_size]
+            slice_phases = {str(s.beat_phase) for s in slice_scenes}
+            slice_chapters = {str(s.chapter_label) for s in slice_scenes}
+            is_first_batch = batch_idx == 1
+            is_final_batch = batch_idx == total_batches
+            has_hook_in_batch = "Visual_Hook_0_45s" in slice_phases
+            has_climax_in_batch = "Climax_Aha" in slice_phases
+            has_outro_in_batch = "Outro_CTA" in slice_phases
+
             char_bible_block = (
                 f"LOCKED CHARACTER IDENTITY BIBLE (CRITICAL — ZERO FACE DRIFT ACROSS ALL SCENES!):\n"
                 f"  {agent1.character_bible}\n"
@@ -363,19 +605,42 @@ def run_agent2_scene_scripting(
             prev_story_block = ""
             if enriched_scenes:
                 prev_recap = [
-                    f"Scene {ps.scene_index}: {ps.voiceover_text[:95]}"
-                    for ps in enriched_scenes[-18:]
+                    f"S{ps.scene_index:02d} [{ps.beat_phase} | {ps.chapter_label}]: {_strip_speaker_labels_for_audit(ps.voiceover_text)[:130]}"
+                    for ps in enriched_scenes
                 ]
+                last_prev_line = _strip_speaker_labels_for_audit(enriched_scenes[-1].voiceover_text)
                 prev_story_block = (
-                    "PREVIOUS SCENES ALREADY NARRATED (CRITICAL — ADVANCE THE STORY FORWARD, NEVER REPEAT THESE EVENTS OR VISUALS!):\n"
+                    "ALL PREVIOUS SCENES ALREADY WRITTEN (STRICT ANTI-REPETITION LOCK — EVERY EVENT BELOW ALREADY HAPPENED! "
+                    "NEVER re-tell, re-introduce, or replay ANY beat, line, reveal, or confrontation listed below!):\n"
                     + "\n".join(f"  - {line}" for line in prev_recap)
-                    + "\n\n"
+                    + f"\n  -> EXACT ENDING OF PREVIOUS SCENE S{enriched_scenes[-1].scene_index:02d}: \"{last_prev_line}\"\n"
+                    + f"  -> Scene S{slice_scenes[0].scene_index:02d} MUST pick up immediately on the VERY NEXT MOMENT without repeating a single phrase from S{enriched_scenes[-1].scene_index:02d}!\n\n"
                 )
+            # Only show chapter retention hooks belonging to THIS batch so earlier batches NEVER jump ahead to Climax/Outro!
             retention_hooks_summary = "\n".join(
                 f"  - Chapter {b.beat_id} ({b.beat_title} · {b.phase}): {b.retention_device}"
                 for b in agent1.storyboard_beats
-                if (b.retention_device or "").strip()
+                if (b.retention_device or "").strip() and (b.beat_title in slice_chapters or b.phase in slice_phases)
             )
+            batch_scope_guard = (
+                f"STRICT BATCH SCOPE LOCK — BATCH {batch_idx} OF {total_batches} "
+                f"(Writing ONLY Scenes {slice_scenes[0].scene_index}..{slice_scenes[-1].scene_index} out of {total_planned} TOTAL scenes!):\n"
+                f"  - PRESERVE each scene's EXACT `beat_phase` and `chapter_label` from the Baseline Scaffold JSON below — NEVER overwrite a `Core_Act` scene into `Climax_Aha` or `Outro_CTA`!\n"
+                + (
+                    f"  - THIS IS NOT THE FINAL BATCH! Still {total_planned - slice_scenes[-1].scene_index} more scene(s) remain AFTER this batch! "
+                    f"STRICTLY FORBIDDEN in this batch: DO NOT resolve the final climax, DO NOT write an ending/moral summary, and DO NOT ask viewers to subscribe or say goodbye!\n"
+                    if not is_final_batch
+                    else "  - THIS IS THE FINAL BATCH: Deliver the climax payoff & closing CTA ONLY in the scenes marked `Climax_Aha` / `Outro_CTA` at the end — NEVER repeat earlier story events!\n"
+                )
+                + "\n"
+            )
+            beat_anchor_lines = ""
+            if has_hook_in_batch and is_first_batch:
+                beat_anchor_lines += f"Opening Hook Direction (use ONLY in `Visual_Hook_0_45s` scenes): {agent1.hook_script_0_45s}\n"
+            if has_climax_in_batch:
+                beat_anchor_lines += f"Climax Misconception Reveal (use ONLY in `Climax_Aha` scenes): {agent1.climax_misconception_aha}\n"
+            if has_outro_in_batch and is_final_batch:
+                beat_anchor_lines += f"Final Outro CTA (use ONLY in the final `Outro_CTA` scenes): {agent1.outro_cta_script}\n"
             channel_craft_block = _channel_narration_craft_guide(agent1)
             c_prof_s2 = get_comic_style_profile(cinema_preset, agent1.niche) if is_stylized_animation_preset(cinema_preset) else {}
             comic_art_block = (
@@ -416,10 +681,14 @@ def run_agent2_scene_scripting(
                 f"  - Motion Style: {preset['motion_feel']}\n"
                 f"Niche Visual Aesthetic: {prof['visual_style']}\n"
                 f"Selected Title: {agent1.selected_title}\n"
-                f"Opening Hook Direction: {agent1.hook_script_0_45s}\n"
-                f"Climax Misconception Reveal: {agent1.climax_misconception_aha}\n"
-                f"Chapter Retention Hooks (weave these curiosity loops & pattern interrupts naturally into the corresponding chapter's narration & visuals):\n{retention_hooks_summary}\n\n"
-                f"{channel_craft_block}"
+                f"{batch_scope_guard}"
+                f"{beat_anchor_lines}"
+                + (
+                    f"Chapter Retention Hooks for THIS batch ONLY:\n{retention_hooks_summary}\n\n"
+                    if retention_hooks_summary
+                    else "\n"
+                )
+                + f"{channel_craft_block}"
                 f"{comic_art_block}"
                 f"{multi_speaker_block}"
                 f"{char_bible_block}"
@@ -438,7 +707,7 @@ def run_agent2_scene_scripting(
                         "   - **CLIMAX PERSUASIVE PEAK:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal.\n"
                     )
                 )
-                + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, formulas, or diagram pivots.\n"
+                + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, analogies, or diagram pivots. Keep language simple, relatable, and Grade 7–8 clear for US/Europe/Asia audiences with ZERO algebraic formulas or stacked jargon.\n"
                 f"3. `visual_prompt_veo_omni` (CRITICAL — STRICT ZERO-DEFECT CINEMA FORMULA FOR GEMINI OMNI 1.2 FLASH & VEO 3.1):\n"
                 f"   Every single scene prompt MUST be 55-95 words of PURE ASCII ENGLISH (NEVER mix Hindi/Devanagari or foreign words inside `visual_prompt_veo_omni`!) containing ALL FIVE layers:\n"
                 f"   (a) PURE FRAMING & PERSPECTIVE (strictly alternate consecutive scenes: Wide Aerial Establishing -> Low-Angle Forward Tracking -> Intimate Macro Close-Up -> Smooth Circular Orbital View -> High Bird's-Eye Overhead -> Graceful Slow-Motion Close-Up -> Foreground Parallax Reveal -> Horizon Pull-Back). NEVER write film hardware or rig names ('ARRI', 'Panavision', 'RED', 'Kodak', 'Steadicam', 'gimbal', 'dolly', 'crane', 'drone', 'tripod', 'Camera') — AI video models literally draw physical video cameras in the middle of the scene when you name them!\n"
@@ -476,11 +745,36 @@ def run_agent2_scene_scripting(
             if raw:
                 batch_obj = _SceneBatch.model_validate_json(raw)
                 if len(batch_obj.scenes) == len(slice_scenes):
+                    # Lock beat_phase & chapter_label back to scaffold so no early batch can ever jump to Climax/Outro!
+                    for gen_sc, base_sc in zip(batch_obj.scenes, slice_scenes):
+                        gen_sc.beat_phase = base_sc.beat_phase
+                        if base_sc.chapter_label:
+                            gen_sc.chapter_label = base_sc.chapter_label
                     enriched_scenes.extend(batch_obj.scenes)
                     continue
             enriched_scenes.extend(slice_scenes)
 
-        # Normalize sequential indices, lock ai_video & polish every prompt through the cinema guard
+        # Normalize sequential indices first, then run automated Script Repetition Audit & Auto-Repair!
+        for idx, sc in enumerate(enriched_scenes, start=1):
+            sc.scene_index = idx
+        rep_audit = audit_script_repetition(enriched_scenes)
+        if not rep_audit["ok"]:
+            logger.info(
+                "Agent 2 detected %d repeated/overlapping scene(s) (%s); running Continuity Editor repair pass...",
+                len(rep_audit["flagged_scene_indices"]),
+                rep_audit["flagged_scene_indices"],
+            )
+            enriched_scenes = _repair_repeated_scenes_with_llm(
+                client,
+                models_chain,
+                agent1,
+                enriched_scenes,
+                rep_audit,
+                vo_lang_rule=vo_lang_rule,
+                enable_multi_speaker=enable_multi_speaker,
+            )
+
+        # Lock ai_video & polish every prompt through the cinema guard
         for idx, sc in enumerate(enriched_scenes, start=1):
             sc.scene_index = idx
             sc.asset_mode = "ai_video"
