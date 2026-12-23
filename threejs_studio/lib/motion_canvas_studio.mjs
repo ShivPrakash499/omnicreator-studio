@@ -1580,9 +1580,9 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       drawCodeCard(ctx, 84, r2Y, 820, 350, `${lbl.steps[0]} · LIVE TRACE`, lbl.codeLines, activeLn, prog(u, 0.14, 0.34), thId);
       drawBulletPanel(ctx, 944, r2Y, 890, 350, 'HOW IT WORKS STEP-BY-STEP', lbl.bullets, th.accent, prog(u, 0.22, 0.80), thId);
 
-      // Bottom modular equation lockup (ByteByteGo signature synthesis strip!)
-      const eqText = lbl.equation || `${lbl.steps[0]}  +  ${lbl.steps[1]}  =  ${lbl.steps[2]}`;
-      drawFormulaCard(ctx, W / 2, 940, eqText, '', th.accent, prog(u, 0.58, 0.78), thId);
+      // Bottom plain-English takeaway strip (zero raw math formulas!)
+      const takeawayText = lbl.truthText || lbl.headline || `${lbl.steps[0]} → ${lbl.steps[2]}`;
+      drawFormulaCard(ctx, W / 2, 940, takeawayText, '', th.accent, prog(u, 0.58, 0.78), thId);
     };
   } else if (variant === 'finance_waterfall_math') {
     // Plain Bagel / Money & Macro / Whiteboard Finance: crisp editorial chart + bold $ math + formula card!
@@ -1634,8 +1634,8 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       drawBulletPanel(ctx, 1160, gy, 676, rH1, 'THE VISUAL MATH', lbl.bullets, th.accent, prog(u, 0.14, 0.74), thId);
       drawDiagramBox(ctx, 1160, gy + rH1 + 28, 676, gh - rH1 - 28, lbl.steps[2], [lbl.truthText], th.secondary, prog(u, 0.42, 0.62), thId);
 
-      const eqText = lbl.equation || 'FV = PMT × ((1 + r)^n − 1) / r';
-      drawFormulaCard(ctx, W / 2, 948, eqText, '', th.secondary, prog(u, 0.54, 0.76), thId);
+      const takeawayFin = lbl.truthText || lbl.headline || 'TIME MULTIPLIES YOUR MONEY';
+      drawFormulaCard(ctx, W / 2, 948, takeawayFin, '', th.secondary, prog(u, 0.54, 0.76), thId);
     };
   } else if (variant === 'geopolitics_map_essay') {
     // Wendover Productions / PolyMatter / RealLifeLore: REAL Natural Earth vector map OR Hybrid Nano Banana cinema + overlays!
@@ -1766,7 +1766,7 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       ctx.translate(W / 2, 118); ctx.scale(eqS, eqS);
       ctx.font = '900 38px "JetBrains Mono", monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      drawNaturalText(ctx, lbl.equation || 'S = (1/μ₀) · E × B', 0, 2, '#fde047');
+      drawNaturalText(ctx, lbl.headline || 'ENERGY FLOWS OUTSIDE THE WIRE', 0, 2, '#fde047');
       ctx.restore();
     };
   } else if (variant === 'myth_vs_truth') {
@@ -2318,8 +2318,8 @@ export function buildMotionCanvasScene(spec, runtimeOpts = {}) {
       drawDiagramBox(ctx, boxXs[2], boxY, boxW, boxH, lbl.steps[2], [lbl.bullets[2] || 'Stage 03 verified result'], colors[2], prog(u, 0.48, 0.68), thId);
 
       drawBulletPanel(ctx, 84, boxY + 340, 1752, 290, 'KEY MECHANISM', lbl.bullets, th.accent, prog(u, 0.18, 0.78), thId);
-      const eqText = lbl.equation || `${lbl.steps[0]}  +  ${lbl.steps[1]}  =  ${lbl.steps[2]}`;
-      drawFormulaCard(ctx, W / 2, 940, eqText, '', th.accent, prog(u, 0.56, 0.78), thId);
+      const takeawayDef = lbl.truthText || lbl.headline || `${lbl.steps[0]} → ${lbl.steps[2]}`;
+      drawFormulaCard(ctx, W / 2, 940, takeawayDef, '', th.accent, prog(u, 0.56, 0.78), thId);
     };
   }
 

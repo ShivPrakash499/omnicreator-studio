@@ -233,8 +233,10 @@ def write_active_highlight_ass_file(
     Note: ASS colors use `&H00BBGGRR` order.
     """
     res_x, res_y = (1920, 1080) if aspect_ratio == "16:9" else (1080, 1920)
-    font_size = 56 if aspect_ratio == "16:9" else 64
-    margin_v = 74 if aspect_ratio == "16:9" else 260
+    font_size = 56 if aspect_ratio == "16:9" else 70
+    margin_v = 74 if aspect_ratio == "16:9" else 360
+    margin_l = 60 if aspect_ratio == "16:9" else 110
+    margin_r = 60 if aspect_ratio == "16:9" else 130
     chunk_size = words_per_chunk if aspect_ratio == "16:9" else 4
 
     # Use Devanagari-capable font automatically if any word uses Hindi Devanagari script
@@ -242,7 +244,7 @@ def write_active_highlight_ass_file(
     if has_deva:
         font_name = "Kohinoor Devanagari" if Path("/System/Library/Fonts/Kohinoor.ttc").exists() else "Noto Sans Devanagari"
     else:
-        font_name = "Segoe UI"
+        font_name = "SF Pro Display" if aspect_ratio != "16:9" else "Segoe UI"
 
     # High-contrast natural typography with ZERO dark box background (`BackColour=&H00000000`, `BorderStyle=1`)
     # and ZERO speaker names/badges printed before dialogue!
@@ -258,7 +260,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},{font_size},&H00FFFFFF,&H0018E8FF,&H0005080F,&H00000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,2,60,60,{margin_v},1
+Style: Default,{font_name},{font_size},&H00FFFFFF,&H0018E8FF,&H0005080F,&H00000000,-1,0,0,0,100,100,0,0,1,4.5,2.5,2,{margin_l},{margin_r},{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

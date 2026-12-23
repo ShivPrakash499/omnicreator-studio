@@ -27,6 +27,7 @@ import base64
 import io
 import logging
 import math
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -240,6 +241,80 @@ def _paste_clean_real_portrait(
     return canvas
 
 
+_BOTTOM_KICKER_CACHE: Dict[str, str] = {}
+
+
+def _craft_high_ctr_bottom_kicker(
+    topic: str,
+    headline: str,
+    niche: str,
+    *,
+    bottom_hook: str = "",
+    config: Optional[OmniStudioConfig] = None,
+) -> str:
+    """
+    Returns an irresistible, non-formal 3–6 word high-CTR curiosity kicker for the thumbnail's
+    bottom strip across ALL channels (NEVER dumping the long formal YouTube title!).
+    """
+    clean_custom = re.sub(r"\s+", " ", str(bottom_hook or "").strip()).strip("\"'")
+    if clean_custom and len(clean_custom) >= 4:
+        return clean_custom if _contains_devanagari(clean_custom) else clean_custom.upper()[:46]
+
+    cache_key = f"{topic}|{headline}|{niche}".lower().strip()
+    if cache_key in _BOTTOM_KICKER_CACHE:
+        return _BOTTOM_KICKER_CACHE[cache_key]
+
+    is_dev = _contains_devanagari(topic) or _contains_devanagari(headline)
+    cfg = config or OmniStudioConfig()
+    if getattr(cfg, "has_valid_gemini_key", False):
+        try:
+            from backend.config import FAST_AGENT_MODEL, call_interaction_with_fallback, get_genai_client, resolve_current_model
+
+            client = get_genai_client(cfg.gemini_api_key, location="global")
+            lang_note = (
+                "in punchy natural Hindi Devanagari (3-5 words)"
+                if is_dev
+                else "in punchy casual ALL-CAPS English (3-6 words, max 36 chars)"
+            )
+            prompt = (
+                f"Write ONE viral, ultra-high-CTR YouTube thumbnail bottom teaser kicker {lang_note} "
+                f"for a video titled '{topic}' (Niche: {niche}).\n"
+                f"The big thumbnail headline is ALREADY '{headline}' — DO NOT repeat those words and DO NOT copy the formal video title!\n"
+                f"Instead, spark instant curiosity, surprise, or emotional intrigue like MrBeast / Veritasium / Kurzgesagt / Fireship.\n"
+                f"Good examples: 'A 3-YEAR-OLD BEAT IT?!', 'WHY GENIUS AI CAN\\'T SPELL', 'ONE $4K RAISE CHANGES EVERYTHING', 'NOBODY SAW THIS COMING'.\n"
+                f"Return ONLY the raw 3-6 word teaser text (zero quotes, zero explanation)."
+            )
+            inter = call_interaction_with_fallback(
+                client,
+                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"), "gemini-3.5-flash-lite"],
+                max_retries=1,
+                input=prompt,
+            )
+            raw = re.sub(r"[\r\n\"'`*#]+", " ", (getattr(inter, "output_text", None) or "").strip())
+            raw = re.sub(r"\s+", " ", raw).strip(" .:-")
+            if 4 <= len(raw) <= 48 and raw.lower() != (topic or "").strip().lower():
+                res = raw if is_dev else raw.upper()
+                _BOTTOM_KICKER_CACHE[cache_key] = res
+                return res
+        except Exception:
+            pass
+
+    # Crisp deterministic non-formal fallback (strips formal parentheses & long clauses)
+    base = re.sub(r"\([^)]*\)", "", str(topic or "")).strip()
+    base = re.sub(r"^(?:what is|how does|why does|the story of|explained:?)\s+", "", base, flags=re.IGNORECASE).strip(" :?!-")
+    base = re.sub(r"\s+", " ", base)
+    words = base.split()
+    if len(words) > 6:
+        base = " ".join(words[:6])
+    kicker = base or ("असली रहस्य जानिए!" if is_dev else "THE SECRET NOBODY TELLS YOU")
+    if not is_dev:
+        kicker = kicker.upper()[:42]
+        if not kicker.endswith(("!", "?")):
+            kicker = f"{kicker} →"
+    _BOTTOM_KICKER_CACHE[cache_key] = kicker
+    return kicker
+
+
 def _apply_high_ctr_typography_overlay(
     bg_img: Image.Image,
     *,
@@ -247,6 +322,8 @@ def _apply_high_ctr_typography_overlay(
     badge_label: str,
     topic: str,
     niche: str,
+    bottom_hook: str = "",
+    config: Optional[OmniStudioConfig] = None,
     include_creator_avatar: bool = False,
     creator_side: str = "left",
     aspect_ratio: str = "16:9",
@@ -357,28 +434,35 @@ def _apply_high_ctr_typography_overlay(
                 glow_radius=14,
             )
 
-        # Clean glowing topic strap parked safely above YouTube Shorts bottom UI (`y = 1510..1588`)
+        # Punchy high-CTR bottom curiosity kicker parked safely above YouTube Shorts UI (`y = 1510..1588`)
         draw2 = ImageDraw.Draw(canvas, "RGBA")
         strap_y = h - 385
-        strap_x1, strap_x2 = 60, w - 60
-        draw2.rounded_rectangle(
-            [strap_x1, strap_y, strap_x2, strap_y + 78],
-            radius=16,
-            fill=(8, 14, 28, 228),
-            outline=(*acc_rgb, 240),
-            width=3,
-        )
-        strap_txt = topic.strip() if _contains_devanagari(topic) else topic.upper().strip()
-        strap_max_w = (strap_x2 - strap_x1) - 44
-        f_strap = _fit_v_font(strap_txt, 34, 22)
-        while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > strap_max_w:
+        strap_txt = _craft_high_ctr_bottom_kicker(topic, headline, niche, bottom_hook=bottom_hook, config=config)
+        max_pill_w = w - 120
+        f_strap = _fit_v_font(strap_txt, 40, 24)
+        while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > max_pill_w - 64:
             strap_txt = strap_txt[:-4].rstrip() + "..."
         st_box = draw2.textbbox((0, 0), strap_txt, font=f_strap)
         st_w = st_box[2] - st_box[0]
         st_h = st_box[3] - st_box[1]
-        st_tx = max(strap_x1 + 20, (w - st_w) // 2) - st_box[0]
-        st_ty = strap_y + (78 - st_h) // 2 - st_box[1]
-        draw2.text((st_tx, st_ty), strap_txt, fill=(*acc_rgb, 255), font=f_strap)
+        pill_w = min(max_pill_w, st_w + 72)
+        strap_x1 = max(60, (w - pill_w) // 2)
+        strap_x2 = strap_x1 + pill_w
+        draw2.rounded_rectangle(
+            [strap_x1, strap_y, strap_x2, strap_y + 82],
+            radius=18,
+            fill=(10, 16, 30, 236),
+            outline=(*sec_rgb, 245),
+            width=4,
+        )
+        draw2.rounded_rectangle(
+            [strap_x1 + 10, strap_y + 14, strap_x1 + 18, strap_y + 68],
+            radius=4,
+            fill=(*sec_rgb, 255),
+        )
+        st_tx = strap_x1 + max(32, (pill_w - st_w) // 2) - st_box[0]
+        st_ty = strap_y + (82 - st_h) // 2 - st_box[1]
+        draw2.text((st_tx, st_ty), strap_txt, fill=(255, 255, 255, 255), font=f_strap)
         return canvas
 
     # Soft directional gradient scrim behind typography side for effortless mobile readability
@@ -468,23 +552,36 @@ def _apply_high_ctr_typography_overlay(
             glow_radius=14,
         )
 
-    # Bottom glowing topic strap
+    # High-CTR bottom curiosity kicker pill (tightly fitted, bold casual hook — NEVER formal title!)
     draw2 = ImageDraw.Draw(canvas, "RGBA")
-    strap_y = h - 124
-    strap_right = (text_x + max_text_w + 16)
-    draw2.rounded_rectangle(
-        [text_x, strap_y, min(w - 44, strap_right), h - 42],
-        radius=16,
-        fill=(8, 14, 28, 225),
-        outline=(*acc_rgb, 240),
-        width=3,
-    )
-    strap_txt = topic.strip() if _contains_devanagari(topic) else topic.upper().strip()
-    strap_max_w = max(220, min(w - 44, strap_right) - text_x - 44)
-    f_strap = _fit_font(strap_txt, 36, 22)
+    strap_y = h - 134
+    strap_txt = _craft_high_ctr_bottom_kicker(topic, headline, niche, bottom_hook=bottom_hook, config=config)
+    strap_max_w = max(260, min(w - 64, text_x + max_text_w + 80) - text_x - 68)
+    f_strap = _fit_font(strap_txt, 42, 24)
     while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > strap_max_w:
         strap_txt = strap_txt[:-4].rstrip() + "..."
-    draw2.text((text_x + 22, strap_y + 18), strap_txt, fill=(*acc_rgb, 255), font=f_strap)
+    st_box = draw2.textbbox((0, 0), strap_txt, font=f_strap)
+    st_w = st_box[2] - st_box[0]
+    st_h = st_box[3] - st_box[1]
+    pill_h = max(78, st_h + 34)
+    pill_right = min(w - 44, text_x + st_w + 76)
+    draw2.rounded_rectangle(
+        [text_x, strap_y, pill_right, strap_y + pill_h],
+        radius=18,
+        fill=(10, 16, 30, 236),
+        outline=(*sec_rgb, 248),
+        width=4,
+    )
+    # Bright glowing left accent bar inside pill for punchy visual hierarchy
+    draw2.rounded_rectangle(
+        [text_x + 12, strap_y + 14, text_x + 21, strap_y + pill_h - 14],
+        radius=4,
+        fill=(*sec_rgb, 255),
+    )
+    st_tx = text_x + 36 - st_box[0]
+    st_ty = strap_y + (pill_h - st_h) // 2 - st_box[1]
+    draw2.text((st_tx + 2, st_ty + 2), strap_txt, fill=(0, 0, 0, 190), font=f_strap)
+    draw2.text((st_tx, st_ty), strap_txt, fill=(255, 255, 255, 255), font=f_strap)
     return canvas
 
 
@@ -1305,6 +1402,7 @@ def generate_high_ctr_thumbnail(
     headline: str,
     badge_label: str,
     graphic_concept: str,
+    bottom_hook: str = "",
     include_creator_avatar: bool = False,
     avatar_mode: str = "real_photo",
     creator_side: str = "left",
@@ -1462,6 +1560,8 @@ def generate_high_ctr_thumbnail(
                     badge_label=badge_label,
                     topic=topic,
                     niche=niche,
+                    bottom_hook=bottom_hook,
+                    config=cfg,
                     include_creator_avatar=False,
                     creator_side="right",
                     aspect_ratio=ar,
@@ -1535,6 +1635,8 @@ def generate_high_ctr_thumbnail(
                     badge_label=badge_label,
                     topic=topic,
                     niche=niche,
+                    bottom_hook=bottom_hook,
+                    config=cfg,
                     include_creator_avatar=True,
                     creator_side=creator_side,
                     aspect_ratio=ar,
@@ -1597,6 +1699,8 @@ def generate_high_ctr_thumbnail(
                     badge_label=badge_label,
                     topic=topic,
                     niche=niche,
+                    bottom_hook=bottom_hook,
+                    config=cfg,
                     include_creator_avatar=True,
                     creator_side=creator_side,
                     aspect_ratio=ar,
@@ -1624,6 +1728,8 @@ def generate_high_ctr_thumbnail(
                 badge_label=badge_label,
                 topic=topic,
                 niche=niche,
+                bottom_hook=bottom_hook,
+                config=cfg,
                 include_creator_avatar=include_creator_avatar,
                 creator_side=creator_side,
                 aspect_ratio=ar,
@@ -1650,6 +1756,8 @@ def generate_high_ctr_thumbnail(
         badge_label=badge_label,
         topic=topic,
         niche=niche,
+        bottom_hook=bottom_hook,
+        config=cfg,
         include_creator_avatar=include_creator_avatar,
         creator_side=creator_side,
         aspect_ratio=ar,

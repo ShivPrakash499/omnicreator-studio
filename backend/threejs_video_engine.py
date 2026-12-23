@@ -436,15 +436,9 @@ def _infer_motion_variant_and_data(
     headline = _trim_words((raw_callout or clean_ch or agent1.topic or f"CONCEPT {idx:02d}").strip().upper(), 34)
     subline = _trim_words((clean_ch or agent1.topic or "VISUAL BREAKDOWN").strip().upper(), 42)
 
-    eq_match = re.search(r"([A-Za-z0-9/()^+\-×·\s]{2,18}=\s*[A-Za-z0-9/()^+\-×·\s]{2,22})", f"{raw_callout} {scene.voiceover_text}")
-    equation = eq_match.group(1).strip()[:36] if eq_match else ""
-    if not equation:
-        if "poynting" in full_blob or ("electric" in full_blob and "field" in full_blob):
-            equation = "S = (1/μ₀) E × B"
-        elif "compound" in full_blob or "interest" in full_blob:
-            equation = "A = P (1 + r)^t"
-        elif "mirror" in full_blob or "lens" in full_blob:
-            equation = "1/f = 1/v + 1/u"
+    # STRICT ZERO-FORMULA POLICY: Never inject intimidating algebraic/Greek physics equations
+    # onto explainer videos — keep `equation` empty so templates render plain-English takeaways!
+    equation = ""
 
     # Extract crisp bullets directly from spoken narration so every diagram box & bullet panel shows real topic content!
     raw_vo = re.sub(r"<[^>]+>", " ", (scene.voiceover_text or "").strip())
@@ -618,56 +612,63 @@ def _build_scenic_backdrop_prompt(
         k in niche_low
         for k in ("religious", "devotional", "mytholog", "mahabharat", "ramayan", "ekadashi", "vaikuntha", "vishnu", "shiva", "krishna", "hanuman", "dharm")
     )
-    scene_vis = (scene.visual_prompt_veo_omni or scene.voiceover_text or agent1.topic)[:280]
+    title_ref = (getattr(agent1, "selected_title", "") or agent1.topic or "").strip()
+    scene_vis = (scene.visual_prompt_veo_omni or scene.voiceover_text or agent1.topic)[:320]
+    topic_sync = (
+        f"TOPIC & TITLE SYNC (CRITICAL): Video Title: '{title_ref}'. Core Topic: '{agent1.topic}'. "
+        f"Directly and literally depict THIS exact subject in frame: {scene_vis}. "
+        f"NEVER show unrelated generic stock rooms, washed-out bright beige living rooms, or off-topic props. "
+    )
     mood = blueprint.get("lighting_mood", "daylight_clear")
     mood_desc = {
-        "daylight_clear": "dramatic cinematic daylight with crisp atmospheric depth",
-        "tropical_overcast": "moody overcast documentary atmosphere with subtle haze",
-        "golden_sunset": "rich golden-hour twilight cinema lighting with warm horizon glow",
-        "indoor_bright": "clean architectural editorial lighting with soft depth of field",
+        "daylight_clear": "rich high-contrast cinematic twilight/studio lighting with deep atmospheric shadows",
+        "tropical_overcast": "moody dramatic documentary atmosphere with crisp rim light",
+        "golden_sunset": "rich golden-hour twilight cinema lighting with deep shadow contrast",
+        "indoor_bright": "sleek dark-studio architectural lighting with crisp volumetric rim glow",
         "tense_night": "cinematic night lighting with glowing architectural highlights",
-    }.get(mood, "cinematic editorial documentary lighting")
+    }.get(mood, "sleek dark-cinematic documentary studio lighting with glowing rim highlights")
 
     if is_mythic_devotional:
         prompt = (
             f"Rich painterly {ar_lbl} Indian mythic graphic-novel comic artwork (Amar Chitra Katha / epic temple cinema aesthetic) "
-            f"for '{agent1.topic}'. Scene subject: {scene_vis}. Lighting: divine golden temple glow and volumetric cosmic rays. "
+            f"for '{title_ref}'. Scene subject: {scene_vis}. Lighting: divine golden temple glow and volumetric cosmic rays. "
             f"STRICTLY ZERO text, ZERO speech bubbles, ZERO watermarks, ZERO modern objects."
         )
     elif ch_theme == "bytebytego_tech":
         prompt = (
-            f"Sleek, bright modern editorial {ar_lbl} tech & software engineering visual plate "
-            f"(clean architectural cloud data center, glowing fiber-optic network pathways, precision silicon microchips, "
-            f"holographic server infrastructure aesthetic) specifically illustrating '{agent1.topic}'. "
-            f"Scene subject: {scene_vis}. Crisp studio rim lighting with electric sapphire blue, cyan, and soft warm studio highlights, "
-            f"clean atmospheric depth with generous uncluttered negative space for animated system-design diagrams. "
+            f"Sleek, cinematic dark-studio {ar_lbl} modern technology & conceptual 3D visual plate "
+            f"(deep midnight obsidian-slate shadows with vibrant sapphire-cyan, warm gold, and emerald volumetric rim lighting — "
+            f"high-contrast broadcast cinema so glowing overlays pop sharply, NEVER overly bright washed-out sunlit rooms!). "
+            f"{topic_sync}"
+            f"Generous clean dark atmospheric negative space for borderless visual overlays. "
             f"STRICTLY ZERO text, ZERO code letters, ZERO numbers, ZERO people, ZERO faces, ZERO logos, ZERO watermarks."
         )
     elif ch_theme == "wendover_geo":
         prompt = (
-            f"Cinematic {ar_lbl} documentary editorial visual plate (Wendover Productions / Vox / Netflix documentary aesthetic) "
-            f"for '{agent1.topic}'. Scene subject: {scene_vis}. Lighting: {mood_desc}. "
-            f"Compose with rich atmospheric negative space along one side for animated data overlays. "
+            f"Cinematic dark-editorial {ar_lbl} documentary visual plate (Wendover Productions / Vox / Netflix documentary aesthetic, "
+            f"rich contrast and deep atmospheric shadows so bold white/amber overlays pop — NEVER washed-out bright daytime haze). "
+            f"{topic_sync}Lighting: {mood_desc}. "
+            f"Compose with clean dark atmospheric negative space along one side for animated map/data overlays. "
             f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO fake map text, ZERO watermarks, ZERO UI boxes."
         )
     elif ch_theme == "blue3brown_science":
         prompt = (
-            f"Ultra-detailed {ar_lbl} dark-studio 3D engineering / physics cutaway visual plate (Branch Education / Veritasium aesthetic) "
-            f"for '{agent1.topic}'. Subject: {scene_vis}. Deep midnight-navy studio lighting with subtle cyan and warm gold rim highlights, "
-            f"clean dark surrounding space for animated vectors and equations. "
+            f"Ultra-detailed {ar_lbl} dark-studio 3D engineering / science cutaway visual plate (Veritasium / Real Engineering / Jared Owen aesthetic). "
+            f"{topic_sync}Deep midnight-navy studio shadows with crisp cyan and warm gold volumetric rim highlights, "
+            f"clean dark surrounding space for animated 3D visual diagrams and plain-English callouts (NEVER bright washed-out rooms). "
             f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO people, ZERO cartoon avatars, ZERO watermarks."
         )
     elif ch_theme == "plain_bagel_finance":
         prompt = (
-            f"Moody luxury {ar_lbl} financial documentary editorial photograph (The Plain Bagel / Money & Macro aesthetic) "
-            f"for '{agent1.topic}'. Scene subject: {scene_vis}. Deep midnight-slate shadows with subtle emerald and warm gold architectural rim light, "
-            f"shallow depth of field leaving dark negative space for animated charts. "
+            f"Moody luxury {ar_lbl} financial documentary editorial photograph (The Plain Bagel / Money & Macro aesthetic). "
+            f"{topic_sync}Deep midnight-slate shadows with crisp emerald and warm gold architectural rim light, "
+            f"shallow depth of field leaving dark negative space for luminous charts (NEVER bright washed-out backgrounds). "
             f"STRICTLY ZERO text, ZERO ticker numbers, ZERO logos, ZERO watermarks."
         )
     else:
         prompt = (
-            f"Clean minimalist {ar_lbl} architectural studio visual plate for '{agent1.topic}'. Subject: {scene_vis}. "
-            f"Crisp depth of field, subtle lighting, generous uncluttered space for animated diagrams. "
+            f"Sleek dark-cinematic {ar_lbl} architectural studio visual plate. {topic_sync}"
+            f"Deep studio shadow contrast with crisp volumetric rim light and generous uncluttered space for animated diagrams. "
             f"STRICTLY ZERO people, ZERO faces, ZERO text, ZERO letters, ZERO watermarks."
         )
     return prompt
@@ -1018,8 +1019,8 @@ def plan_threejs_scene_blueprint(
             if is_tutorial_no_roblox:
                 allowed_sets = _EDU_VARIANTS if is_motion_canvas else ("voxel_blocks",)
                 prompt = (
-                    f"You are an Award-Winning 2D/3D Motion Graphics Director (Veritasium / 3Blue1Brown / ByteByteGo / Kurzgesagt style).\n"
-                    f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers — 100% pure animated visual diagrams, circuits, curves, data races, architectures & equations.\n"
+                    f"You are an Award-Winning 2D/3D Motion Graphics Director (Veritasium / Real Engineering / ByteByteGo / Kurzgesagt style).\n"
+                    f"STRICT RULE: ZERO Roblox characters, ZERO human presenters, ZERO teachers, and ZERO math/algebra/Greek equations — 100% pure intuitive visual diagrams, physical analogies, glowing curves, data races & clean plain-English callouts.\n"
                     f"Style: {style_id}\nTopic: {agent1.topic} ({agent1.niche})\n"
                     f"Scene {scene.scene_index}: {scene.chapter_label}\n"
                     f"Narration to visualize with dynamic motion: {scene.voiceover_text[:340]}\n"
@@ -1089,44 +1090,45 @@ def plan_threejs_scene_blueprint(
                 ch_theme = bp.get("channel_visual_theme") or infer_channel_visual_theme(agent1)
                 theme_guides = {
                     "bytebytego_tech": (
-                        "CHANNEL VISUAL IDENTITY: **CoreArc Systems (ByteByteGo / Fireship / Reducible + Flow 2K Tech Cinema)**.\n"
+                        "CHANNEL VISUAL IDENTITY: **CoreArc Systems (ByteByteGo / Fireship + Flow 2K Tech Cinema)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech', u); }` — NEVER draw a plain flat white wall!\n"
-                        "- Draw **100% BACKGROUND-FREE** crisp glowing architecture nodes (`helpers.drawDiagramBox(...)`), animated labeled arrows (`helpers.drawLabeledArrow(...)`, using `crossedOut: true` for naive/broken paths!), transparent floating API/SQL/JSON trace lines (`helpers.drawCodeCard(...)`), crisp floating key points (`helpers.drawBulletPanel(...)`), and modular equations (`helpers.drawFormulaCard(...)`).\n"
-                        "- **ZERO DARK BOXES BEHIND TEXT:** NEVER draw opaque or dark translucent rectangle backgrounds (`ctx.fillRect` / dark `rgba(...)` panels) behind text, charts, or formulas! Use `helpers.drawNaturalText(...)` and the built-in borderless helpers so crisp white/cyan/amber typography floats naturally over the Flow 2K visual plate."
+                        "- Draw **100% BACKGROUND-FREE** crisp glowing architecture nodes (`helpers.drawDiagramBox(...)`), animated labeled arrows (`helpers.drawLabeledArrow(...)`, using `crossedOut: true` for slow/broken paths!), simple human-readable step flows, and big bold plain-English numbers (`helpers.drawCinemaStat` / `helpers.drawMetricPill`).\n"
+                        "- **ZERO MATH FORMULAS & ZERO DARK BOXES:** NEVER draw algebraic/matrix equations (`GEMM`, `Y = X × W`, Greek symbols, or `drawFormulaCard`) and NEVER fill dark boxes behind text or charts! Make every diagram instantly understandable to an everyday global viewer in 2 seconds."
                     ),
                     "plain_bagel_finance": (
-                        "CHANNEL VISUAL IDENTITY: **MacroCurve Finance (The Plain Bagel / Money & Macro / Whiteboard Finance)**.\n"
+                        "CHANNEL VISUAL IDENTITY: **MacroCurve Finance (The Plain Bagel / Humphrey Yang / Money & Macro)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance', u); }`.\n"
-                        "- Draw glowing animated compound curves, clean axis lines, tax-bracket waterfall bars, **background-free** bold dollar counters (`helpers.drawMetricPill` / `helpers.drawCinemaStat`), borderless side-by-side comparisons (`helpers.drawDiagramBox`), and transparent financial formulas (`helpers.drawFormulaCard`, e.g., `FV = PMT × ((1+r)^n - 1)/r`).\n"
-                        "- **ZERO DARK BOXES BEHIND CHARTS OR TEXT:** NEVER wrap charts, legends, or callouts in dark filled rectangular boxes (`ctx.fillStyle = 'rgba(10, 20, 40, 0.8)'`)! Plot luminous glowing curves, clean thin gridlines, and `helpers.drawNaturalText(...)` directly over the cinematic backdrop."
+                        "- Draw glowing animated compound curves, clean axis lines, side-by-side dollar bars, **background-free** bold dollar counters (`helpers.drawMetricPill` / `helpers.drawCinemaStat`), and clean relatable comparisons (`helpers.drawDiagramBox`, e.g., 'Alex: $148K' vs 'Sam: $152K').\n"
+                        "- **ZERO ALGEBRA FORMULAS & ZERO DARK BOXES:** NEVER draw textbook equations (`FV = PMT...`, `IRC §415(c)`, or `drawFormulaCard`) and NEVER wrap charts, legends, or callouts in dark filled rectangular boxes! Plot luminous curves and `helpers.drawNaturalText(...)` directly over the cinematic backdrop."
                     ),
                     "blue3brown_science": (
-                        "CHANNEL VISUAL IDENTITY: **VectorLab 3D (3Blue1Brown / Branch Education / Veritasium)**.\n"
+                        "CHANNEL VISUAL IDENTITY: **VectorLab 3D (Veritasium / Real Engineering / Jared Owen / Kurzgesagt)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.44 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science', u); }`.\n"
-                        "- Draw animated physics apparatus, electromagnetic waves, glowing vectors, zoom cutaways, **background-free** mathematical equations (`helpers.drawFormulaCard`, e.g., `S = (1/μ₀)(E × B)`), and borderless progressive callouts (`helpers.drawDiagramBox` / `helpers.drawBulletPanel` / `helpers.drawNaturalText`).\n"
-                        "- **ZERO DARK BOXES BEHIND TEXT OR EQUATIONS:** NEVER draw opaque dark rectangular containers behind text or graphs — let luminous lines and outlined text float cleanly over the 3D cutaway backdrop."
+                        "- Visualize the physical mechanism directly with animated cutaways, floating droplets, glowing motion arrows, everyday analogy visuals (e.g., leaky bucket, siphon pressure, scale bars), bold plain-English callouts (`helpers.drawCinemaStat` / `helpers.drawMetricPill` / `helpers.drawNaturalText`), and borderless comparisons (`helpers.drawDiagramBox`).\n"
+                        "- **STRICTLY ZERO MATH FORMULAS & ZERO DARK BOXES:** NEVER draw calculus, physics equations, Greek symbols, or `drawFormulaCard` (NO `M_max = Δm/(1-e^-kt)`, NO `Bo = ρgL²/σ`, NO `S = (1/μ₀)(E×B)`!). Show *how it feels visually* with plain human words and clean motion — NEVER a university blackboard!"
                     ),
                     "wendover_geo": (
-                        "CHANNEL VISUAL IDENTITY: **Meridian Brief (Wendover Productions / PolyMatter / RealLifeLore / Vox)**.\n"
+                        "CHANNEL VISUAL IDENTITY: **Meridian Brief (Wendover Productions / RealLifeLore / Vox)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.42 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
-                        "- **NO OPAQUE BOXES / NO `KEY FACTS` / NO `KEY TAKEAWAY` CARDS!** Meridian Brief is a cinematic documentary channel, NOT a bullet-point tutorial! NEVER call `helpers.drawBulletPanel` or dark boxed `KEY TAKEAWAY` / `KEY FACTS` cards here — reserve those for STEM explainer channels!\n"
-                        "- Instead, let the **FULL-BLEED Real Natural Earth Vector Map** (`helpers.drawWorldMapStage(ctx, 44, 36, 1832, 948, routes, pins, progress, t, 'wendover_geo', { region, highlightCountries, highlightStates, zoomFrom: 1.0, zoomTo: 1.16 })`) OR the **FULL-BLEED Nano Banana artwork** fill 85–95% of the frame, and overlay **BIG, BOLD, BACKGROUND-FREE documentary typography** with `helpers.drawCinemaStat(ctx, x, y, '$15.8 BILLION', '0 MILES OF TRACK', '#f59e0b', progress, 'left')` + `helpers.drawNaturalText(...)` + sleek glowing animated arrows/bars directly over clean margins!"
+                        "- **NO OPAQUE BOXES / NO FORMULAS / NO `KEY FACTS` CARDS!** Meridian Brief is a cinematic documentary channel, NOT a bullet-point tutorial! NEVER call `helpers.drawBulletPanel`, `helpers.drawFormulaCard`, or dark boxed containers.\n"
+                        "- Let the **FULL-BLEED Real Natural Earth Vector Map** (`helpers.drawWorldMapStage(ctx, 44, 36, 1832, 948, routes, pins, progress, t, 'wendover_geo', { region, highlightCountries, highlightStates, zoomFrom: 1.0, zoomTo: 1.16 })`) OR the **FULL-BLEED Nano Banana artwork** fill 85–95% of the frame, and overlay **BIG, BOLD, BACKGROUND-FREE documentary typography** with `helpers.drawCinemaStat(ctx, x, y, '14 DAYS FASTER', 'ASIA TO EUROPE SHORTCUT', '#f59e0b', progress, 'left')` + `helpers.drawNaturalText(...)` + sleek glowing animated arrows/bars!"
                     ),
                 }
                 js_prompt = (
                     f"Write a crash-proof JavaScript function body for `function(spec, helpers)` that returns a smooth, cinematic "
                     f"HTML5 Canvas 2D + Three.js Hybrid renderer `function(ctx, W, H, t, u) {{ ... }}` (where `t` is seconds and `u` is 0..1 progress).\n\n"
                     f"{theme_guides.get(ch_theme, theme_guides['bytebytego_tech'])}\n\n"
-                    f"CRITICAL CINEMA LAYOUT & QUALITY RULES (ZERO ARTIFICIAL SLIDE HEADERS!):\n"
+                    f"CRITICAL CINEMA LAYOUT & GLOBAL CLARITY RULES (ZERO FORMULAS, ZERO SLIDE HEADERS!):\n"
                     f"1. ALWAYS scale cleanly from virtual 1920×1080 inside your returned function:\n"
                     f"   `ctx.save(); ctx.scale(W / 1920, H / 1080); ... your 1920x1080 drawing ...; ctx.restore();`\n"
                     f"2. **NO ARTIFICIAL SCENE NAMES OR SLIDE NUMBERS:** NEVER draw `SCENE 01`, `01`, `05`, chapter numbers, or PowerPoint top title banners across the top of the frame! Start visuals right from `y=60` to `y=985` (leaving `y=1000..1080` clear for subtitles) so every shot looks like a real documentary or animated explainer — NOT a slide deck!\n"
-                    f"3. NEVER START BLANK & ZERO DARK TEXT BOXES: Draw the Flow/Nano Banana backdrop (`helpers.drawNanoBananaBackdrop` + `helpers.drawThreeParallaxLayer` if `helpers.hasBackdrop`, else `helpers.drawChannelBackdrop`) AND primary visual by `u = 0.04`. STRICTLY NEVER draw opaque/translucent dark background boxes (`ctx.fillRect` or dark filled `drawRoundedRect`) behind text, labels, charts, or equations — render all text naturally over the visuals using `helpers.drawNaturalText(ctx, text, x, y, color, maxWidth)` or the built-in borderless helpers!\n"
-                    f"4. BALANCED CLEAN COMPOSITION: For horizontal flow rows use at most 3 wide boxes (`w=440`, `x=80, 740, 1400`); place `drawFormulaCard` ALONE centered on its own bottom row; NEVER draw arrows behind or across text panels; NEVER overlap badges on top of numbers!\n"
-                    f"5. ADDITIVE CLAUSE-SYNCED MOTION: Build maps, routes, charts, counters, arrows, and callouts progressively across `u = 0.04 -> 0.85` using `helpers.prog(u, a, b)`. Keep routes/pulses/camera zoom moving smoothly with `t` and `u`.\n"
-                    f"6. ZERO ROBLOX CHARACTERS, ZERO HUMANS, ZERO FACES.\n"
-                    f"7. Schedule 4-6 crisp SFX cues at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` "
-                    f"(allowed sfxName: 'whoosh', 'pop', 'switch_snap', 'spark_burst', 'stamp_slam', 'tick', 'chime', 'power_bloom', 'hum_swell').\n\n"
+                    f"3. **STRICTLY ZERO MATH FORMULAS, ZERO TECHNICAL JARGON & ZERO STIFF TOPIC POPUPS:** NEVER call `drawFormulaCard` or `drawCodeCard`, NEVER render algebraic/calculus/matrix/Greek equations (`M_max = ...`, `Δm`, `e^`, `ρ`, `σ`, `∫`, `GEMM`, `FV = PMT...`, `IRC §...`), NEVER pop up programming code (`function ...`, `API`, `JSON`, `SQL`), NEVER pop up academic/industry jargon (`Deep Learning`, `Backpropagation`, `Softmax`, `Weights`, `Vectors`, `Embeddings`, `Latent Space`, `Context Window`, `HBM`, `SRAM`, `TTFT`, `TPOT`, `FICA`, `IRMAA`, `RMD`, `TEU`, `Ullage`, `Cavitation`, `Static Fact Shelf`, `Fixed Lookup Table`), and NEVER pop up stiff chapter/topic names as headers! Use ONLY crisp 2–4 word everyday human labels (`3-YEAR-OLD: 1 SECOND`, `SPOTS CLUES`, `TRIES AGAIN`, `LEAKY BUCKET`, `14 DAYS FASTER`) that any everyday viewer in the US, Europe, or Asia gets instantly!\n"
+                    f"4. NEVER START BLANK & ZERO DARK TEXT BOXES: Draw the Flow/Nano Banana backdrop (`helpers.drawNanoBananaBackdrop` + `helpers.drawThreeParallaxLayer` if `helpers.hasBackdrop`, else `helpers.drawChannelBackdrop`) AND primary visual by `u = 0.04`. STRICTLY NEVER draw opaque/translucent dark background boxes (`ctx.fillRect` or dark filled `drawRoundedRect`) behind text, labels, or charts — render all text naturally over the visuals using `helpers.drawNaturalText(ctx, text, x, y, color, maxWidth)` or the built-in borderless helpers!\n"
+                    f"5. BALANCED CLEAN COMPOSITION: For horizontal flow rows use at most 3 wide boxes (`w=440`, `x=80, 740, 1400`); NEVER draw arrows behind or across text panels; NEVER overlap badges on top of numbers!\n"
+                    f"6. ADDITIVE CLAUSE-SYNCED MOTION: Build maps, routes, charts, counters, arrows, and callouts progressively across `u = 0.04 -> 0.85` using `helpers.prog(u, a, b)`. Keep routes/pulses/camera zoom moving smoothly with `t` and `u`.\n"
+                    f"7. ZERO ROBLOX CHARACTERS, ZERO HUMANS, ZERO FACES.\n"
+                    f"8. Schedule 2-3 subtle, crisp SFX cues at the top of the factory using `helpers.emitSfx(uPos, sfxName, gain, true)` with gentle gain `0.25-0.42` "
+                    f"(allowed sfxName: 'whoosh', 'pop', 'switch_snap', 'stamp_slam', 'tick', 'chime', 'power_bloom' — NEVER 'hum_swell' or 'spark_burst').\n\n"
                     f"BUILT-IN CRASH-PROOF HELPERS:\n"
                     f"- `helpers.clamp(v, a, b)`, `helpers.lerp(a, b, t)`, `helpers.prog(u, a, b)`, `helpers.easeOutCubic(x)`, `helpers.easeInOutCubic(x)`, `helpers.easeOutBack(x)`\n"
                     f"- `helpers.hasBackdrop` (boolean), `helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, {{ scrim: 0.44, zoomFrom: 1.02, zoomTo: 1.11 }})`, `helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u)`\n"
@@ -1136,11 +1138,10 @@ def plan_threejs_scene_blueprint(
                     f"  -> `pins`: `[{{ city: 'Fresno', label: 'CENTRAL VALLEY', col: '#f59e0b' }}]`\n"
                     f"- `helpers.drawDiagramBox(ctx, x, y, w, h, title, ['line1', 'line2'], accentColor, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawLabeledArrow(ctx, x1, y1, x2, y2, 'LABEL', color, progress, t, '{ch_theme}', {{ curveOffset: 0, crossedOut: false }})`\n"
-                    f"- `helpers.drawFormulaCard(ctx, cx, cy, 'A + B = C', 'short caption', color, progress, '{ch_theme}')`\n"
-                    f"- `helpers.drawCodeCard(ctx, x, y, w, h, 'TITLE', ['line 1', 'line 2'], activeIdx, progress, '{ch_theme}')`\n"
+                    f"- `helpers.drawCodeCard(ctx, x, y, w, h, 'TITLE', ['step 1', 'step 2'], activeIdx, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawBulletPanel(ctx, x, y, w, h, 'HEADING', ['pt 1', 'pt 2', 'pt 3'], color, progress, '{ch_theme}')`\n"
                     f"- `helpers.drawMetricPill(ctx, cx, cy, '$1,000,000', 'LABEL', color, progress, '{ch_theme}')`\n"
-                    f"- `helpers.drawCinemaStat(ctx, x, y, 'BIG BOLD STAT', 'short documentary caption', accentColor, progress, 'left'|'right')` *(BIG bold background-free Vox/Wendover text with drop-shadow & accent bar — ZERO box background!)*\n"
+                    f"- `helpers.drawCinemaStat(ctx, x, y, 'BIG BOLD STAT', 'short plain-English caption', accentColor, progress, 'left'|'right')` *(BIG bold background-free Vox/Wendover text with drop-shadow & accent bar — ZERO box background!)*\n"
                     f"- `helpers.drawNaturalText(ctx, 'CRISP LABEL', x, y, '#ffffff', maxWidth)` *(100% transparent background-free cinema text with dark stroke & soft shadow — use for all custom chart/diagram labels!)*\n"
                     f"- `helpers.drawRoundedRect(...)`, `helpers.drawGlowCircle(...)`, `helpers.drawFlowCurve(...)`, `helpers.drawParticleBurst(...)`, `helpers.drawStampBadge(...)`\n\n"
                     f"SCENE CONTENT TO VISUALIZE:\n"

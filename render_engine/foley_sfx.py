@@ -932,14 +932,14 @@ def synthesize_scene_foley_fallback(
         if _add_reference_channel_sfx_layer(buf, dur, sfx_profile, rng=rng):
             triggered = True
 
-    # 1. Open-Ground Howling Wind & Battlefield Atmosphere (REAL CC0 field recordings -> howling synth fallback)
+    # 1. Open-Ground Howling Wind & Battlefield Atmosphere (subtle atmospheric bed — never overpowering static!)
     if "open_ground_wind" in detected_cues:
         got_real_wind = _mix_real_sfx_into_buf(
             buf,
             "howling_wind",
             start_sec=0.0,
             duration_sec=dur,
-            gain=0.46,
+            gain=0.14,
             loop_bed=True,
             gust_mod_hz=0.18,
             seed=scene_index * 31 + 7,
@@ -949,14 +949,16 @@ def synthesize_scene_foley_fallback(
             "wind_gusts",
             start_sec=0.0,
             duration_sec=dur,
-            gain=0.30,
+            gain=0.09,
             loop_bed=True,
             gust_mod_hz=0.29,
             seed=scene_index * 53 + 11,
         )
         if not (got_real_wind or got_gusts):
-            _add_open_ground_howling_wind(buf, dur, rng=rng)
-        triggered = True
+            # Skip harsh synthetic white-noise wind fallback so narration stays crystal clear
+            pass
+        else:
+            triggered = True
 
     # 2. Combat / Mace / Sword Weapon Clashes (REAL CC0 clash + heavy bronze impact body!)
     if "weapon_clash" in detected_cues:
@@ -984,12 +986,11 @@ def synthesize_scene_foley_fallback(
             _add_thunder_or_war_impact(buf, min(0.8, dur * 0.12), rng=rng)
         triggered = True
 
-    # 5. Real Roaring Forge Fire & Embers
+    # 5. Real Roaring Forge Fire & Embers (subtle background warmth only)
     if "fire" in detected_cues:
-        got_fire = _mix_real_sfx_into_buf(buf, "forge_fire", start_sec=0.0, duration_sec=dur, gain=0.34, loop_bed=True, seed=scene_index * 23)
-        if not got_fire:
-            _add_fire_crackle_bed(buf, dur, rng=rng)
-        triggered = True
+        got_fire = _mix_real_sfx_into_buf(buf, "forge_fire", start_sec=0.0, duration_sec=dur, gain=0.12, loop_bed=True, seed=scene_index * 23)
+        if got_fire:
+            triggered = True
 
     # 6. Horror & Supernatural Dread (REAL creaking door + howling wind + dread heartbeat)
     if "horror" in detected_cues:
@@ -1047,8 +1048,8 @@ def synthesize_scene_foley_fallback(
         triggered = True
 
     if "rain" in text or any(k in text for k in ("wet asphalt", "monsoon", "ocean", "river", "waterfall")):
-        _add_rain_wind_ambience(buf, dur, rng=rng)
-        triggered = True
+        # Avoid broadband synthetic white-noise static on water/rain cues; keep subtle atmospheric clarity
+        pass
 
     if not triggered and any(k in text for k in ("lidar", "autonomous", "highway", "engine", "rocket", "spacecraft", "server", "quantum", "laser", "mirror", "lens", "optics", "atom", "formula", "physics")):
         _add_tech_drive_pulse(buf, dur, rng=rng)
@@ -1062,11 +1063,12 @@ def synthesize_scene_foley_fallback(
         else:
             return None
 
-    # Soft-clip gently & normalize to rich cinema peak ~0.68 (-3.3 dBFS) with smooth 60ms edge fades (zero clicks!)
+    # Cap peaks gently at 0.35 (-9 dBFS) without amplifying quiet ambient textures into loud hiss!
     peak = max((abs(x) for x in buf), default=0.0)
     if peak < 1e-4:
         return None
-    scale = (0.68 * 32767.0) / peak
+    target_peak = min(peak, 0.35)
+    scale = (target_peak * 32767.0) / peak
     fade_n = min(n_samples // 4, int(0.06 * SAMPLE_RATE))
 
     out_bytes = bytearray(n_samples * 2)
@@ -1088,132 +1090,166 @@ def synthesize_scene_foley_fallback(
     return output_foley_wav
 
 
+def _make_velvet_pink_noise(n: int, rng: np.random.Generator) -> np.ndarray:
+    """Generates warm, broadcast-clean 1/f pink noise (zero harsh white-noise hiss)."""
+    white = rng.normal(0.0, 1.0, n)
+    # Cascaded multi-pole moving averages approximate smooth 1/f spectral roll-off without scipy dependency
+    def _ma(x: np.ndarray, k: int) -> np.ndarray:
+        if k <= 1:
+            return x
+        ker = np.ones(k, dtype=np.float64) / float(k)
+        return np.convolve(x, ker, mode="same")
+
+    pink = 0.45 * _ma(white, 3) + 0.35 * _ma(_ma(white, 9), 9) + 0.25 * _ma(_ma(white, 29), 29)
+    std = float(np.std(pink))
+    return pink / std if std > 1e-6 else pink
+
+
 def _synth_event_waveform(sfx_name: str, sr: int, rng: np.random.Generator) -> np.ndarray:
-    """Generates a studio-grade, musical, band-shaped animation SFX waveform (mono float64)."""
+    """
+    Generates broadcast-grade, movie-trailer & pro-editor SFX waveforms (mono float64) modeled
+    after crisp air whooshes, slow sub-whooshes, tactile mechanical clicks, glassy digital chirps,
+    reverse swoop transitions, and warm exponential pitch-dive cinematic sub-booms / epic impacts.
+    """
     name = (sfx_name or "pop").strip().lower()
 
-    if name in ("switch_snap", "click", "snap"):
-        dur = 0.095
+    if name in ("switch_snap", "click", "snap", "typing", "key"):
+        # Dual-transient tactile mechanical key/optical snap (4.2 kHz micro-click + 480->240 Hz woody cavity body)
+        dur = 0.085
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        # Sharp mechanical snap + metallic spring click + subtle chest body
-        imp = np.exp(-t * 145.0) * (0.85 * np.sin(2.0 * np.pi * 2750.0 * t) + 0.55 * np.sin(2.0 * np.pi * 1180.0 * t))
-        body = np.exp(-t * 52.0) * np.sin(2.0 * np.pi * (210.0 - 110.0 * (t / dur)) * t)
-        crisp = rng.normal(0.0, 1.0, t.size) * np.exp(-t * 210.0)
-        return 0.65 * imp + 0.45 * body + 0.35 * crisp
+        att = 1.0 - np.exp(-t / 0.0015)
+        f_body = 240.0 + 260.0 * np.exp(-t / 0.016)
+        ph_body = 2.0 * np.pi * np.cumsum(f_body) / sr
+        body = np.sin(ph_body) * np.exp(-t / 0.026)
+        click = (0.65 * np.sin(2.0 * np.pi * 4150.0 * t) + 0.35 * np.sin(2.0 * np.pi * 2450.0 * t)) * np.exp(-t / 0.0045)
+        air = _make_velvet_pink_noise(t.size, rng) * np.exp(-t / 0.006) * 0.22
+        return np.tanh(1.1 * att * (0.58 * body + 0.52 * click + air))
 
-    if name in ("spark_burst", "spark", "zap", "sparkle"):
-        dur = 0.28
+    if name in ("digital", "chirp", "ui_data", "spark_burst", "spark", "sparkle"):
+        # Clean glassy band-limited FM micro-chirp cluster (zero harsh crackle!)
+        dur = 0.22
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        env = np.exp(-t * 11.5) * np.minimum(1.0, t / 0.006)
-        # High-voltage micro-crackles via high-passed differentiated noise + sparkling FM chime
-        raw_n = rng.normal(0.0, 1.0, t.size)
-        hp_n = np.diff(raw_n, prepend=raw_n[0])
-        pulses = (np.abs(np.sin(2.0 * np.pi * 42.0 * t + rng.uniform(0, 6.28))) ** 4)
-        shimmer = (
-            0.42 * np.sin(2.0 * np.pi * (2150.0 + 1850.0 * np.exp(-t * 9.0)) * t)
-            + 0.28 * np.sin(2.0 * np.pi * 3520.0 * t)
-        ) * np.exp(-t * 13.0)
-        return env * (0.48 * hp_n * (0.35 + 0.65 * pulses) + 0.52 * shimmer)
+        out = np.zeros(t.size, dtype=np.float64)
+        pitches = [1960.0, 2637.0, 2349.0, 3136.0]
+        g_len = max(16, int(0.036 * sr))
+        step = max(16, int(0.048 * sr))
+        han = np.hanning(g_len)
+        gt = np.arange(g_len, dtype=np.float64) / sr
+        for idx_p, f0 in enumerate(pitches):
+            pos = idx_p * step
+            if pos + g_len <= t.size:
+                grain = (0.72 * np.sin(2.0 * np.pi * f0 * gt) + 0.28 * np.sin(2.0 * np.pi * f0 * 1.5 * gt)) * han
+                out[pos : pos + g_len] += grain * (0.88 ** idx_p)
+        return 0.72 * out
 
-    if name in ("power_bloom", "bloom", "reveal"):
-        dur = 0.72
-        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        env = np.sin(np.pi * np.minimum(1.0, t / 0.14) * 0.5) * np.exp(-np.maximum(0.0, t - 0.10) * 3.8)
-        # Warm Veritasium/Kurzgesagt major-9th harmonic chord bloom + soft low chest pulse
-        chord = (
-            0.34 * np.sin(2.0 * np.pi * 261.63 * t)
-            + 0.28 * np.sin(2.0 * np.pi * 392.00 * t)
-            + 0.24 * np.sin(2.0 * np.pi * 523.25 * t)
-            + 0.18 * np.sin(2.0 * np.pi * 659.25 * t)
-            + 0.12 * np.sin(2.0 * np.pi * 987.77 * t)
-        )
-        sub = 0.35 * np.sin(2.0 * np.pi * (82.0 - 20.0 * (t / dur)) * t) * np.exp(-t * 6.5)
-        return 0.75 * env * chord + sub
-
-    if name in ("whoosh", "swish", "swoosh", "wipe", "cut_whoosh"):
-        dur = 0.26
+    if name in ("power_bloom", "bloom", "reveal", "whoosh_slow", "slow_whoosh"):
+        # Slow Cinematic Air Whoosh + Warm Chest Sub Swell (65 Hz -> 38 Hz) + Soft Shimmer
+        dur = 1.05
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
         u = t / dur
-        env = np.sin(np.pi * u) ** 1.65
-        # Smooth bandpass-colored air sweep (moving formant carrier modulated by gentle smoothed noise)
-        noise = rng.normal(0.0, 1.0, t.size)
-        kernel = np.hanning(15)
-        kernel /= kernel.sum()
-        smooth_n = np.convolve(noise, kernel, mode="same")
-        sweep_freq = 320.0 + 1350.0 * (np.sin(np.pi * u) ** 1.3)
-        phase = 2.0 * np.pi * np.cumsum(sweep_freq) / sr
-        air = 0.65 * smooth_n + 0.35 * smooth_n * np.sin(phase)
-        return 0.92 * env * air
+        pink = _make_velvet_pink_noise(t.size, rng)
+        env_air = (np.sin(np.pi * (u ** 0.85)) ** 1.9)
+        f_sub = 38.0 + 30.0 * np.exp(-u * 2.6)
+        ph_sub = 2.0 * np.pi * np.cumsum(f_sub) / sr
+        sub = 0.62 * np.sin(ph_sub) * (np.sin(np.pi * u) ** 1.4)
+        pad = 0.22 * (np.sin(2.0 * np.pi * 293.66 * t) + 0.7 * np.sin(2.0 * np.pi * 440.0 * t)) * (np.sin(np.pi * u) ** 1.8)
+        return np.tanh(1.05 * (0.48 * pink * env_air + sub + pad))
 
-    if name in ("whoosh_long", "riser", "riser_hit"):
-        dur = 0.58
+    if name in ("whoosh", "swish", "swoosh", "wipe", "cut_whoosh", "whip_whoosh"):
+        # Fast-Cut Whip-Whoosh: asymmetrical airy pink-noise sweep (200 Hz -> 3.5 kHz -> 380 Hz) + warm sub nudge
+        dur = 0.38
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
         u = t / dur
-        env = (u ** 1.45) * np.exp(-np.maximum(0.0, u - 0.84) * 18.0)
-        noise = rng.normal(0.0, 1.0, t.size)
-        kernel = np.hanning(11)
-        kernel /= kernel.sum()
-        smooth_n = np.convolve(noise, kernel, mode="same")
-        freq = 120.0 + 980.0 * (u ** 2.0)
-        phase = 2.0 * np.pi * np.cumsum(freq) / sr
-        sub_rise = 0.45 * np.sin(2.0 * np.pi * np.cumsum(68.0 + 170.0 * u) / sr)
-        return env * (0.58 * smooth_n * (0.5 + 0.5 * np.sin(phase)) + sub_rise)
+        raw = rng.normal(0.0, 1.0, t.size)
+        def _ma(x: np.ndarray, k: int) -> np.ndarray:
+            return np.convolve(x, np.ones(k, dtype=np.float64) / float(k), mode="same")
+        lo = _ma(_ma(raw, 28), 28)
+        mid = _ma(_ma(raw, 9), 9) - lo
+        hi = _ma(raw, 3) - _ma(_ma(raw, 9), 9)
+        for band in (lo, mid, hi):
+            s = float(np.std(band))
+            if s > 1e-6:
+                band /= s
+        # Bell-shaped frequency sweep rising into apex at u=0.42 then sweeping down
+        apex = np.sin(np.pi * (u ** 0.82))
+        air = (0.55 * (1.0 - 0.65 * apex) * lo + 0.90 * apex * mid + 0.48 * (apex ** 1.8) * hi) * (apex ** 1.7)
+        # Subtle warm chest body (95->48 Hz) so the cut feels tactile & cinematic
+        f_b = 48.0 + 48.0 * np.exp(-u * 5.0)
+        body = 0.28 * np.sin(2.0 * np.pi * np.cumsum(f_b) / sr) * (np.sin(np.pi * u) ** 1.6)
+        return np.tanh(1.1 * (0.72 * air + body))
 
-    if name in ("stamp_slam", "stamp", "impact", "night_hit"):
-        dur = 0.36
+    if name in ("whoosh_long", "riser", "riser_hit", "transition"):
+        # Smooth Reverse Swoop Riser -> Soft Cinematic Thud release
+        dur = 0.82
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        # Punchy sub-bass drop (128Hz -> 38Hz) + crisp slap transient
-        f_inst = 38.0 + 90.0 * np.exp(-t * 16.0)
-        phase = 2.0 * np.pi * np.cumsum(f_inst) / sr
-        sub = 0.85 * np.sin(phase) * np.exp(-t * 8.5)
-        slap = 0.48 * rng.normal(0.0, 1.0, t.size) * np.exp(-t * 55.0)
-        wood = 0.32 * np.sin(2.0 * np.pi * 410.0 * t) * np.exp(-t * 34.0)
-        return np.tanh(1.15 * (sub + slap + wood))
+        u = t / dur
+        pink = _make_velvet_pink_noise(t.size, rng)
+        rise_env = (u ** 1.75) * np.exp(-np.maximum(0.0, u - 0.80) * 22.0)
+        f_rise = 180.0 + 920.0 * (u ** 2.2)
+        tone = 0.28 * np.sin(2.0 * np.pi * np.cumsum(f_rise) / sr) * rise_env
+        # Soft sub-thud right at u=0.80
+        dt_hit = np.maximum(0.0, t - 0.65)
+        act_hit = (t >= 0.65).astype(np.float64)
+        f_thud = 42.0 + 58.0 * np.exp(-dt_hit / 0.045)
+        thud = act_hit * 0.65 * np.sin(2.0 * np.pi * np.cumsum(f_thud) / sr) * (1.0 - np.exp(-dt_hit / 0.005)) * np.exp(-dt_hit / 0.14)
+        return np.tanh(1.15 * (0.62 * pink * rise_env + tone + thud))
+
+    if name in ("stamp_slam", "stamp", "impact", "night_hit", "epic_impact", "deep_boom"):
+        # Hollywood Trailer Sub-Impact Boom: exponential pitch dive (150->32 Hz) + crisp transient + velvet air tail!
+        dur = 1.45 if name in ("epic_impact", "deep_boom") else 0.78
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
+        f_sub = 32.0 + 122.0 * np.exp(-t / 0.065)
+        ph_sub = 2.0 * np.pi * np.cumsum(f_sub) / sr
+        sub = 0.82 * np.sin(ph_sub) * (1.0 - np.exp(-t / 0.005)) * np.exp(-t / (0.68 if dur > 1.0 else 0.30))
+        # Crisp micro-chirp punch transient (520->65 Hz in 15ms)
+        f_tr = 65.0 + 455.0 * np.exp(-t / 0.012)
+        transient = 0.34 * np.sin(2.0 * np.pi * np.cumsum(f_tr) / sr) * np.exp(-t / 0.024)
+        # Warm velvet air/reverb tail (strictly smoothed pink noise, zero sizzle!)
+        tail = 0.24 * _make_velvet_pink_noise(t.size, rng) * (1.0 - np.exp(-t / 0.003)) * np.exp(-t / (0.48 if dur > 1.0 else 0.22))
+        return np.tanh(1.25 * (sub + transient + tail))
 
     if name == "clap":
         dur = 0.19
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        n1 = rng.normal(0.0, 1.0, t.size)
-        hp = np.diff(n1, prepend=n1[0])
+        pink = _make_velvet_pink_noise(t.size, rng)
         env = np.exp(-t * 34.0) + 0.55 * np.exp(-np.maximum(0.0, t - 0.014) * 44.0) * (t >= 0.014)
-        return 0.65 * hp * env
+        return 0.68 * pink * env
 
     if name in ("tick", "counter_tick"):
-        dur = 0.052
+        # Clean tactile optical tick (no harsh digital ringing)
+        dur = 0.055
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        env = np.exp(-t * 115.0) * np.minimum(1.0, t / 0.002)
-        return env * (0.62 * np.sin(2.0 * np.pi * 1480.0 * t) + 0.38 * np.sin(2.0 * np.pi * 3120.0 * t))
+        att = 1.0 - np.exp(-t / 0.0015)
+        env = att * np.exp(-t / 0.011)
+        return env * (0.60 * np.sin(2.0 * np.pi * 1320.0 * t) + 0.40 * np.sin(2.0 * np.pi * 2640.0 * t))
 
     if name in ("chime", "ding", "day_chime", "aha"):
-        dur = 0.54
+        dur = 0.56
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
-        att = np.minimum(1.0, t / 0.006)
+        att = 1.0 - np.exp(-t / 0.005)
         bell = (
-            0.52 * np.sin(2.0 * np.pi * 880.0 * t) * np.exp(-t * 5.8)
-            + 0.32 * np.sin(2.0 * np.pi * 1318.51 * t) * np.exp(-t * 7.2)
-            + 0.22 * np.sin(2.0 * np.pi * 1760.0 * t) * np.exp(-t * 9.5)
+            0.52 * np.sin(2.0 * np.pi * 880.0 * t) * np.exp(-t * 5.4)
+            + 0.32 * np.sin(2.0 * np.pi * 1318.51 * t) * np.exp(-t * 6.8)
+            + 0.20 * np.sin(2.0 * np.pi * 1760.0 * t) * np.exp(-t * 9.0)
         )
-        return 0.82 * att * bell
+        return 0.80 * att * bell
 
     if name in ("hum_swell", "field_hum"):
-        dur = 0.86
+        # Warm velvet ambient pad swell (zero electrical AC buzz!)
+        dur = 0.72
         t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
         u = t / dur
-        env = np.sin(np.pi * u) ** 1.35
-        hum = (
-            0.46 * np.sin(2.0 * np.pi * 120.0 * t)
-            + 0.28 * np.sin(2.0 * np.pi * 240.0 * t + 0.4 * np.sin(2.0 * np.pi * 3.5 * t))
-            + 0.16 * np.sin(2.0 * np.pi * 360.0 * t)
-        )
-        return 0.68 * env * hum
+        env = np.sin(np.pi * u) ** 1.65
+        pad = 0.55 * np.sin(2.0 * np.pi * 196.0 * t) + 0.35 * np.sin(2.0 * np.pi * 293.66 * t)
+        return 0.24 * env * pad
 
-    # Default: crisp Kurzgesagt/Apple-style UI `pop` / `bubble` / `card_pop`
-    dur = 0.105
+    # Default: crisp warm rounded UI `pop` / `bubble` / `card_pop`
+    dur = 0.11
     t = np.linspace(0.0, dur, int(sr * dur), endpoint=False)
     u = t / dur
-    freq = 215.0 + 445.0 * (1.0 - np.exp(-u * 6.5))
+    freq = 210.0 + 430.0 * (1.0 - np.exp(-u * 6.5))
     phase = 2.0 * np.pi * np.cumsum(freq) / sr
-    env = np.minimum(1.0, t / 0.004) * np.exp(-t * 36.0)
+    env = (1.0 - np.exp(-t / 0.003)) * np.exp(-t * 34.0)
     return 0.85 * env * np.sin(phase)
 
 
@@ -1294,11 +1330,12 @@ def synthesize_synced_events_foley(
     if peak < 1e-4:
         return None
 
-    # Soft-clip gently for punchy transient headroom (~ -3.5 dBFS peak, zero harsh clipping)
-    buf = np.tanh(buf / max(peak, 0.72) * 1.15)
-    norm_peak = float(np.max(np.abs(buf)))
-    if norm_peak > 1e-6:
-        buf *= 0.67 / norm_peak
+    # Gently cap loud transient peaks at 0.36 (-8.9 dBFS) — NEVER boost subtle low-gain cues up to full blast!
+    if peak > 0.36:
+        buf = np.tanh(buf / peak * 1.10)
+        norm_peak = float(np.max(np.abs(buf)))
+        if norm_peak > 1e-6:
+            buf *= 0.36 / norm_peak
 
     # Crisp 20ms safety edge fades (never trims early cues beyond 20ms)
     fade_n = min(n_samples // 6, int(0.020 * SAMPLE_RATE))

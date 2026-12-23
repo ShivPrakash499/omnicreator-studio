@@ -704,9 +704,9 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "pakhawaj rhythm, and sweeping emotional strings, majestic bhakti atmosphere, strictly instrumental, no vocals"
     ),
     "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)": (
-        "Heroic Indian mythological epic cinema score at 92 BPM, resonant sacred shankh horn swells, thunderous deep "
-        "pakhawaj and orchestral taiko war drums, dramatic soaring strings, bold low brass motifs, and intense ancient "
-        "battlefield grandeur, strictly instrumental, no vocals"
+        "Intense epic Indian cinematic war-drum action score at 122 BPM in D minor, thunderous dhol and taiko "
+        "tribal battle drums, deep punchy sub-bass kicks, crisp wooden rim clicks, resonant metallic battle hits, "
+        "haunting high-register overtone flute motif and dramatic cinematic tension, strictly instrumental, no vocals"
     ),
     "🌿 Calm Spiritual Meditation & Healing (Soft Flute, Singing Bowls & Pads)": (
         "Serene spiritual meditation soundtrack at 62 BPM, airy gentle bansuri flute phrases, warm crystalline Tibetan "
@@ -729,28 +729,28 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "eerie supernatural suspense atmosphere, strictly instrumental, no vocals"
     ),
     "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)": (
-        "Bright, upbeat, pleasant major-key modern tech explainer groove at 116 BPM, sunlit Rhodes electric piano "
-        "chords, sparkling clean synth plucks, light cheerful acoustic hi-hat and warm groovy bassline, "
-        "optimistic energetic and pleasant atmosphere with crisp sunlit harmony, strictly instrumental, no vocals"
+        "High-energy upbeat stomp-and-clap rhythmic groove at 120 BPM in E minor, deep punchy stomping kick drum, "
+        "tight acoustic snare, layered syncopated handclaps, crisp tambourine accents, gritty groovy electric bass riff "
+        "and confident modern commercial presentation swagger, upbeat and driving, strictly instrumental, no vocals"
     ),
     "🔬 Curious Science & Piano Wonder (3Blue1Brown / Veritasium Style)": (
-        "Bright, joyful major-key science discovery soundtrack at 112 BPM, sparkling acoustic grand piano arpeggios, "
-        "cheerful warm marimba, sunlit plucked strings, and radiant uplifting harmonic swells, "
-        "pleasant curious aha-moment ambience with sunny optimistic warmth, strictly instrumental, no vocals"
+        "Playful, clever, lighthearted instrumental groove at 116 BPM in C major, bright sparkling glockenspiel "
+        "and celesta ostinato, clean syncopated funk rhythm guitar chops, bouncy walking electric bassline, "
+        "crisp hand claps, finger snaps, tight acoustic drums and subtle witty string accents, strictly instrumental, no vocals"
     ),
     "🗺️ Geopolitics & Business Essay (Wendover / PolyMatter Editorial Pulse)": (
-        "Bright, crisp, pleasant major-key modern travel and business documentary score at 114 BPM, "
-        "lively upbeat marimba, warm sunny acoustic guitar strums, buoyant pizzicato strings, and light cheerful "
-        "percussive rhythm, engaging optimistic editorial flow with crisp sunlit curiosity and momentum, strictly instrumental, no vocals"
+        "Epic cinematic dark hybrid orchestral documentary score at 72 BPM in D minor, deep resonant sub-bass "
+        "impacts, dramatic low brass horn swells, sleek pulsing analog synth textures, subtle atmospheric risers "
+        "and gripping high-production world-affairs tension, strictly instrumental, no vocals"
     ),
     "🚀 Sci-Fi & Future Tech (Blade Runner Synth, Arpeggio & Deep Bass)": (
         "Bright, inspiring futuristic innovation soundtrack at 114 BPM, radiant major-key warm analog synth pads, "
         "uplifting crystalline arpeggios, crisp upbeat modern pulse, optimistic forward-looking atmosphere, strictly instrumental, no vocals"
     ),
     "💼 Executive Finance & Documentary (Sleek Piano, Strings & Modern Pulse)": (
-        "Warm, bright, pleasant major-key modern finance and wealth explainer soundtrack at 110 BPM, "
-        "sunny acoustic guitar fingerpicking, crisp cheerful grand piano chords, light brushed drums, and "
-        "uplifting confident strings, friendly optimistic and pleasant mood with warm sunlit clarity, strictly instrumental, no vocals"
+        "Urgent, authoritative corporate financial news broadcast theme at 128 BPM in D minor, driving four-on-the-floor "
+        "electronic pulse, crisp claps, rapid sixteenth-note arpeggiated tech lead synths, pulsing analog bassline "
+        "and sharp staccato orchestral-synth brass hits, strictly instrumental, no vocals"
     ),
     "🎩 1920s Gritty Crime & Noir Blues (Dark Guitar, Low Cello & Stomp)": (
         "Brooding 1920s industrial gang crime drama score at 82 BPM, gravelly dark baritone guitar riff, deep resonant "

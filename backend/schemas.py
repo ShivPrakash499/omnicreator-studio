@@ -110,6 +110,10 @@ class Agent1Output(BaseModel):
         default="DEEP DIVE",
         description="Compact topic/niche badge label for thumbnail corner.",
     )
+    thumbnail_bottom_hook: str = Field(
+        default="",
+        description="Punchy 3-6 word high-CTR curiosity kicker for the thumbnail bottom strip (NEVER repeat the formal YouTube title!).",
+    )
     thumbnail_graphic_concept: str = Field(
         default="Glowing futuristic holographic infographic and 3D icons symbolizing the video topic",
         description="Concrete visual objects/diagrams drawn opposite @jwalashiva on the thumbnail.",
