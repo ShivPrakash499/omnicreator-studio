@@ -523,6 +523,32 @@ def _build_clean_scene_prompt(
     )
 
 
+def _resolve_flow_char_ref_name(char_entry: Dict[str, Any], available_names: Sequence[str]) -> Optional[str]:
+    """
+    Resiliently matches a parsed character card to Google Flow's stored character name
+    (handles `@` prefixes, casing differences, punctuation, or legacy role-prefixed Flow names).
+    """
+    avail_clean = [str(n).strip() for n in (available_names or []) if str(n).strip()]
+    if not avail_clean:
+        return None
+    target_name = str(char_entry.get("name") or "").strip()
+    target_low = target_name.lstrip("@").strip().lower()
+    target_slug = re.sub(r"[^a-z0-9]+", "", target_low)
+    for n in avail_clean:
+        nl = n.lstrip("@").strip().lower()
+        if nl == target_low or (target_slug and re.sub(r"[^a-z0-9]+", "", nl) == target_slug):
+            return n
+    toks = [str(t).lower().strip() for t in (char_entry.get("tokens") or []) if len(str(t).strip()) >= 5]
+    if toks:
+        hits = [
+            n for n in avail_clean
+            if any(re.search(rf"\b{re.escape(tok)}\b", n.lstrip("@").lower()) for tok in toks)
+        ]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
 def build_flow_mcp_scene_payloads(
     *,
     agent1: Agent1Output,
@@ -541,10 +567,12 @@ def build_flow_mcp_scene_payloads(
     Converts OmniCreator scenes into schema-valid `flow-mcp` `/api/generate` scene objects.
     Returns `(selected_scene_indices, scene_payloads)` in exact 1-to-1 order.
     """
-    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
-    avail_lookup = {
-        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
-    }
+    chars = parse_characters_from_bible(
+        agent1.character_bible,
+        agent1.character_anchor_prompt,
+        cinema_preset=cinema_preset,
+        niche=agent2.niche,
+    )
     wanted_set = set(int(i) for i in scene_indices) if scene_indices is not None else None
     is_omni = "omni" in (video_model or "").lower()
     clamped_dur = max(3, min(15, int(duration_sec))) if is_omni else 8
@@ -566,14 +594,14 @@ def build_flow_mcp_scene_payloads(
             aspect_label="16:9 widescreen",
         )
         scene_chars = detect_scene_characters(
-            sc.visual_prompt_veo_omni,
+            f"{sc.visual_prompt_veo_omni or ''} {sc.on_screen_callout or ''}",
             chars,
             features_main_character=bool(sc.features_main_character),
         )
         refs: List[str] = []
         for ch in scene_chars[:3]:
-            exact_name = avail_lookup.get(ch["name"].strip().lower())
-            if exact_name:
+            exact_name = _resolve_flow_char_ref_name(ch, available_character_names or ())
+            if exact_name and f"asset:{exact_name}" not in refs:
                 refs.append(f"asset:{exact_name}")
 
         item: Dict[str, Any] = {
@@ -618,10 +646,12 @@ def build_flow_mcp_short_payloads(
     available_character_names: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Builds 2 native 9:16 vertical Hook Short video scenes (8s each) matching Step 2 Tab 5."""
-    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
-    avail_lookup = {
-        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
-    }
+    chars = parse_characters_from_bible(
+        agent1.character_bible,
+        agent1.character_anchor_prompt,
+        cinema_preset=cinema_preset,
+        niche=agent2.niche,
+    )
     is_omni = "omni" in (video_model or "").lower()
 
     picks = list(agent2.scenes[:2])
@@ -642,14 +672,14 @@ def build_flow_mcp_short_payloads(
             aspect_label="9:16 vertical portrait centered in the middle third",
         )
         scene_chars = detect_scene_characters(
-            sc.visual_prompt_veo_omni,
+            f"{sc.visual_prompt_veo_omni or ''} {sc.on_screen_callout or ''}",
             chars,
             features_main_character=bool(sc.features_main_character),
         )
         refs: List[str] = []
         for ch in scene_chars[:3]:
-            exact_name = avail_lookup.get(ch["name"].strip().lower())
-            if exact_name:
+            exact_name = _resolve_flow_char_ref_name(ch, available_character_names or ())
+            if exact_name and f"asset:{exact_name}" not in refs:
                 refs.append(f"asset:{exact_name}")
 
         item: Dict[str, Any] = {
@@ -691,10 +721,12 @@ def build_flow_mcp_zero_credit_image_payloads(
     Converts OmniCreator scenes into 0-credit Nano Banana `type='image'` payloads for
     Google Flow (`max_credits=0`), returning `(selected_scene_indices, scene_payloads)`.
     """
-    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
-    avail_lookup = {
-        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
-    }
+    chars = parse_characters_from_bible(
+        agent1.character_bible,
+        agent1.character_anchor_prompt,
+        cinema_preset=cinema_preset,
+        niche=agent2.niche,
+    )
     wanted_set = set(int(i) for i in scene_indices) if scene_indices is not None else None
     aspect_lbl = "16:9 widescreen" if aspect_ratio == "16:9" else "9:16 vertical portrait"
 
@@ -727,14 +759,14 @@ def build_flow_mcp_zero_credit_image_payloads(
         )
 
         scene_chars = detect_scene_characters(
-            sc.visual_prompt_veo_omni,
+            f"{sc.visual_prompt_veo_omni or ''} {sc.on_screen_callout or ''}",
             chars,
             features_main_character=bool(sc.features_main_character),
         )
         refs: List[str] = []
         for ch in scene_chars[:3]:
-            exact_name = avail_lookup.get(ch["name"].strip().lower())
-            if exact_name:
+            exact_name = _resolve_flow_char_ref_name(ch, available_character_names or ())
+            if exact_name and f"asset:{exact_name}" not in refs:
                 refs.append(f"asset:{exact_name}")
 
         item: Dict[str, Any] = {
@@ -772,15 +804,12 @@ def build_flow_mcp_thumbnail_payloads(
 ) -> List[Dict[str, Any]]:
     """Builds 2 thumbnail image payloads: [16:9 Long Video, 9:16 YouTube Shorts], anchored to the real video visuals."""
     prof = get_niche_profile(agent1.niche)
-    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
-    avail_lookup = {
-        n.strip().lower(): n.strip() for n in (available_character_names or []) if str(n).strip()
-    }
-    refs = [
-        f"asset:{avail_lookup[c['name'].strip().lower()]}"
-        for c in chars[:3]
-        if c["name"].strip().lower() in avail_lookup
-    ]
+    chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt, niche=agent1.niche)
+    refs: List[str] = []
+    for c in chars[:3]:
+        exact_n = _resolve_flow_char_ref_name(c, available_character_names or ())
+        if exact_n and f"asset:{exact_n}" not in refs:
+            refs.append(f"asset:{exact_n}")
     if video_reference_image_path is not None:
         vref_p = Path(video_reference_image_path)
         if vref_p.exists() and vref_p.stat().st_size > 4096:
@@ -1106,7 +1135,12 @@ def run_flow_mcp_pipeline(
     # PHASE 1: Sync Characters from `character_bible`
     # ------------------------------------------------------------------
     existing_char_names: List[str] = []
-    parsed_chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    parsed_chars = parse_characters_from_bible(
+        agent1.character_bible,
+        agent1.character_anchor_prompt,
+        cinema_preset=cinema_preset,
+        niche=agent2.niche,
+    )
     if sync_characters and parsed_chars:
         _report(8, "Checking existing characters in Google Flow...")
         try:
@@ -1201,13 +1235,12 @@ def run_flow_mcp_pipeline(
                         logger.warning("Flow Agent Memory sync skipped: %s", mem_exc)
 
                 chunk_sz = max(1, min(8, int(batch_size)))
-                avail_lookup = {
-                    n.strip().lower(): n.strip() for n in existing_char_names if str(n).strip()
-                }
                 char_refs: List[Dict[str, str]] = []
+                seen_cr: set = set()
                 for ch in parsed_chars[:6]:
-                    exact_n = avail_lookup.get(ch["name"].strip().lower())
-                    if exact_n:
+                    exact_n = _resolve_flow_char_ref_name(ch, existing_char_names)
+                    if exact_n and exact_n not in seen_cr:
+                        seen_cr.add(exact_n)
                         char_refs.append({"image": f"asset:{exact_n}", "name": exact_n})
 
                 total_target = len(sel_indices)
@@ -1565,7 +1598,12 @@ def run_flow_zero_credit_images_pipeline(
         mcp.ensure_project_open(title=agent2.topic[:60])
 
     existing_char_names: List[str] = []
-    parsed_chars = parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
+    parsed_chars = parse_characters_from_bible(
+        agent1.character_bible,
+        agent1.character_anchor_prompt,
+        cinema_preset=cinema_preset,
+        niche=agent2.niche,
+    )
     if sync_characters and parsed_chars:
         _report(8, "Checking existing characters in Google Flow (0 credits)...")
         try:
@@ -1621,11 +1659,12 @@ def run_flow_zero_credit_images_pipeline(
             available_character_names=existing_char_names,
         )
 
-        avail_lookup = {n.strip().lower(): n.strip() for n in existing_char_names if str(n).strip()}
         char_refs: List[Dict[str, str]] = []
+        seen_cr_z: set = set()
         for ch in parsed_chars[:6]:
-            exact_n = avail_lookup.get(ch["name"].strip().lower())
-            if exact_n:
+            exact_n = _resolve_flow_char_ref_name(ch, existing_char_names)
+            if exact_n and exact_n not in seen_cr_z:
+                seen_cr_z.add(exact_n)
                 char_refs.append({"image": f"asset:{exact_n}", "name": exact_n})
 
         if image_generation_mode == "agent_bulk_images" and not reference_previous:
@@ -1900,11 +1939,11 @@ def run_flow_hybrid_cinema_pipeline(
             existing_char_names = []
         summary["characters_existing"] = list(existing_char_names)
         existing_low = {n.lower() for n in existing_char_names}
-        for c_i, ch in enumerate(parsed_chars[:4], start=1):
+        for c_i, ch in enumerate(parsed_chars[:6], start=1):
             c_name = ch["name"].strip()
-            if c_name.lower() in existing_low:
+            if _resolve_flow_char_ref_name(ch, existing_char_names) or c_name.lower() in existing_low:
                 continue
-            _report(7 + int((c_i / max(1, len(parsed_chars[:4]))) * 7), f"Locking 0-credit Flow Character '{c_name}'...")
+            _report(7 + int((c_i / max(1, len(parsed_chars[:6]))) * 7), f"Locking 0-credit Flow Character '{c_name}'...")
             try:
                 mcp.character(
                     name=c_name,

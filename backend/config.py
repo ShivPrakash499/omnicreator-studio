@@ -1104,6 +1104,129 @@ def build_cinematic_video_prompt(
     return " ".join(parts)
 
 
+_NON_CHARACTER_HEADER_WORDS = {
+    "locked look", "main character", "primary protagonist", "primary character",
+    "primary deity", "secondary deity", "secondary narrator", "primary narrator",
+    "secondary character", "secondary protagonist", "main protagonist",
+    "supporting character", "supporting protagonist", "deuteragonist",
+    "antagonist", "protagonist", "lead", "lead character", "lead protagonist",
+    "villain", "hero", "narrator", "attire", "wardrobe", "costume", "clothing",
+    "outfit", "props", "prop", "signature props", "signature prop", "weapon",
+    "weapons", "accessories", "accessory", "jewelry", "jewellery", "hair",
+    "hairstyle", "face", "facial", "skin", "eyes", "beard", "tilak", "markings",
+    "forehead marking", "forehead markings", "forehead mark", "forehead marks",
+    "appearance", "physical", "build", "voice", "personality", "role", "color",
+    "colors", "palette", "lighting", "setting", "style", "note", "notes", "rule",
+    "rules", "policy", "pg-13", "aura", "powers", "expression", "details",
+    "background", "environment", "mood", "camera", "framing", "action",
+    "scenery", "location", "era", "period", "age", "body",
+}
+
+_ROLE_HEADERS_SET = {
+    "primary protagonist", "primary character", "primary deity", "primary narrator",
+    "secondary character", "secondary protagonist", "secondary deity", "secondary narrator",
+    "main protagonist", "main character", "supporting character", "supporting protagonist",
+    "deuteragonist", "antagonist", "lead", "lead character", "lead protagonist",
+    "protagonist", "villain", "hero",
+}
+
+_ROLE_LABEL_PREFIX_RE = re.compile(
+    r"^(?:primary\s+protagonist|primary\s+character|primary\s+deity|primary\s+narrator|primary|"
+    r"secondary\s+protagonist|secondary\s+character|secondary\s+deity|secondary\s+narrator|secondary|"
+    r"main\s+protagonist|main\s+character|supporting\s+protagonist|supporting\s+character|supporting|"
+    r"deuteragonist|antagonist|lead\s+protagonist|lead\s+character|lead|protagonist|villain|hero)"
+    r"(?:\s+\d+)?\s*(?:[-–—:]\s*|\s+(?=[A-Z]))",
+    flags=re.IGNORECASE,
+)
+
+_ROLE_WRAPPER_PAREN_RE = re.compile(
+    r"^(?:primary\s+protagonist|primary\s+character|primary\s+deity|primary\s+narrator|primary|"
+    r"secondary\s+protagonist|secondary\s+character|secondary\s+deity|secondary\s+narrator|secondary|"
+    r"main\s+protagonist|main\s+character|supporting\s+protagonist|supporting\s+character|supporting|"
+    r"deuteragonist|antagonist|lead\s+protagonist|lead\s+character|lead|protagonist|villain|hero)"
+    r"(?:\s+\d+)?\s*\(\s*([^)]+?)\s*\)$",
+    flags=re.IGNORECASE,
+)
+
+_ROLE_PAREN_RE = re.compile(
+    r"\s*\(\s*(?:primary(?:\s+[A-Za-z ]{1,28})?|secondary(?:\s+[A-Za-z ]{1,28})?|"
+    r"main(?:\s+(?:protagonist|character))?|supporting(?:\s+(?:protagonist|character))?|"
+    r"deuteragonist|antagonist|protagonist|lead(?:\s+(?:protagonist|character))?|villain|hero|"
+    r"(?:historical\s+)?visual\s+anchor)\s*\)\s*",
+    flags=re.IGNORECASE,
+)
+
+_CHAR_ALIAS_PAIRS: Dict[str, Tuple[str, ...]] = {
+    "bheem": ("bhima", "bhim", "bheema"),
+    "bhima": ("bheem", "bhim", "bheema"),
+    "duryodhana": ("duryodhan", "suyodhana", "suyodhan"),
+    "duryodhan": ("duryodhana", "suyodhana"),
+    "krishna": ("krishn", "vasudeva", "madhava", "govinda"),
+    "arjuna": ("arjun", "partha"),
+    "arjun": ("arjuna", "partha"),
+    "karna": ("karn", "radheya"),
+    "hanuman": ("hanumana", "bajrangbali"),
+    "ravana": ("ravan", "dashanan"),
+    "rama": ("ram", "shriram"),
+    "shiva": ("mahadev", "mahadeva", "neelkanth", "shankar"),
+    "mahadev": ("shiva", "mahadeva", "neelkanth"),
+    "ganga": ("gange",),
+    "brahma": ("brahm",),
+    "indra": ("devraj", "devaraj"),
+    "ashwatthama": ("ashwathama", "ashwatthaman"),
+    "bhagiratha": ("bhagirath",),
+    "kapil": ("kapila",),
+}
+
+
+def _clean_parsed_character_name(raw_name: str) -> str:
+    """Strips numbering, role prefixes (`Primary Protagonist -`), wrappers (`PROTAGONIST 1 (Bhima)`), role tags `(Primary)`, and `in disguise`."""
+    name = (raw_name or "").strip()
+    name = re.sub(r"^(?:\d+[\.\)]\s*|[-•*]\s*)+", "", name).strip()
+    wm = _ROLE_WRAPPER_PAREN_RE.match(name)
+    if wm:
+        name = wm.group(1).strip()
+    for _ in range(2):
+        new_n = _ROLE_LABEL_PREFIX_RE.sub("", name).strip()
+        if new_n and new_n != name:
+            name = new_n
+        else:
+            break
+    name = _ROLE_PAREN_RE.sub(" ", name).strip()
+    name = re.sub(r"\s+in\s+disguise\b|\s+disguised\b", "", name, flags=re.IGNORECASE).strip()
+    name = re.sub(r"\s+", " ", name).strip(" -–—:,.")
+    return name
+
+
+def _is_non_character_header(raw_header: str) -> bool:
+    norm = re.sub(r"^(?:\d+[\.\)]\s*|[-•*]\s*)+", "", (raw_header or "").strip()).strip().lower()
+    norm = re.sub(r"\s+", " ", norm)
+    return (not norm) or (norm in _NON_CHARACTER_HEADER_WORDS)
+
+
+def _expand_character_tokens(tokens: List[str]) -> List[str]:
+    """Adds common transliteration and stem variants so Vertex and Flow MCP match scenes identically."""
+    out: List[str] = []
+    seen: set = set()
+
+    def _add(tok: str) -> None:
+        tl = tok.lower().strip()
+        if len(tl) >= 3 and tl not in seen:
+            seen.add(tl)
+            out.append(tl)
+
+    for tok in tokens:
+        tl = tok.lower().strip()
+        _add(tl)
+        for al in _CHAR_ALIAS_PAIRS.get(tl, ()):
+            _add(al)
+        if tl.endswith("ik") and len(tl) >= 7:
+            _add(tl[:-2])
+        if tl.endswith("a") and len(tl) >= 6:
+            _add(tl[:-1])
+    return out
+
+
 def parse_characters_from_bible(
     character_bible: str,
     character_anchor_prompt: str = "",
@@ -1115,6 +1238,12 @@ def parse_characters_from_bible(
     "Ashwatthama: 34-year-old... Shri Krishna: 32-year-old...") into structured
     character cards with `@Tag`, description, detection tokens, and a dedicated
     studio reference portrait prompt for Google Flow's `Characters` library.
+
+    Resilient to real LLM formatting quirks: strips numbering (`1. `), role labels
+    (`Primary Protagonist: Shri Krishna —`, `Primary Protagonist - Lord Hanuman:`),
+    wrappers (`PROTAGONIST 1 (Bhima):`), parenthetical role markers (`(Primary)`,
+    `(Secondary)`), and ignores mid-description attribute headers (`Attire:`,
+    `Forehead marking:`, `Signature Props:`, etc.).
     """
     clean_bible = (character_bible or "").strip()
     clean_anchor = (character_anchor_prompt or "").strip()
@@ -1126,27 +1255,57 @@ def parse_characters_from_bible(
         "ancient", "hero", "main", "character", "lord", "king", "prince", "baba",
         "shri", "sri", "bhagwan", "maharaj", "sage", "saint", "goddess", "devi",
         "locked", "look", "note", "portrait", "studio", "photorealistic",
+        "primary", "secondary", "supporting", "protagonist", "antagonist",
+        "deuteragonist", "villain", "lead", "disguise", "disguised", "role",
+        "attire", "wardrobe", "costume", "outfit", "props", "visual", "anchor",
     }
     raw_entries: List[Tuple[str, str]] = []
 
     if clean_bible:
-        # Match "Name: description..." segments (handles single or multiple characters cleanly)
-        hdr_re = re.compile(r"(?:^|(?<=\.\s)|(?<=\n))([A-Z][A-Za-z0-9'\-\(\) ]{1,36}?):\s+")
+        # Match "Name: description..." segments (supports optional `1. ` / `2. ` numbering)
+        hdr_re = re.compile(
+            r"(?:^|(?<=\.\s)|(?<=\n)|(?<=;\s))(?:\d+[\.\)]\s*)?([A-Z][A-Za-z0-9'\-\(\) ]{1,54}?):\s+"
+        )
         matches = list(hdr_re.finditer(clean_bible))
-        valid_matches = [
-            m for m in matches
-            if m.group(1).strip().lower() not in ("locked look", "main character", "note", "style", "setting")
-        ]
-        if valid_matches:
-            for idx, m in enumerate(valid_matches):
-                c_name = m.group(1).strip()
-                desc_start = m.end()
-                desc_end = valid_matches[idx + 1].start() if idx + 1 < len(valid_matches) else len(clean_bible)
+        resolved_spans: List[Tuple[str, int, int]] = []
+        for m in matches:
+            raw_hdr = m.group(1).strip()
+            cleaned_hdr = _clean_parsed_character_name(raw_hdr)
+            if _is_non_character_header(raw_hdr) or _is_non_character_header(cleaned_hdr):
+                # Handle "Primary Protagonist: Shri Krishna — 28-year-old..." or "Primary Deity: Lord Vishnu (...),"
+                hdr_low = re.sub(r"^(?:\d+[\.\)]\s*)+", "", raw_hdr).strip().lower()
+                if hdr_low in _ROLE_HEADERS_SET:
+                    after = clean_bible[m.end() : m.end() + 90]
+                    sub_m = re.match(
+                        r"([A-Z][A-Za-z'\.\-]+(?:\s+(?:[A-Z][A-Za-z'\.\-]+|of|in|disguise)){0,4})"
+                        r"(?:\s*\([^)]{1,72}\))?\s*(?:—|–|-|,|:|\.)\s*",
+                        after,
+                    )
+                    if sub_m:
+                        cand_name = _clean_parsed_character_name(sub_m.group(1))
+                        if cand_name and not _is_non_character_header(cand_name):
+                            resolved_spans.append((cand_name, m.start(), m.end() + sub_m.end()))
+                continue
+            resolved_spans.append((cleaned_hdr, m.start(), m.end()))
+
+        if resolved_spans:
+            merged_by_low: Dict[str, List[str]] = {}
+            order_names: List[str] = []
+            for idx, (c_name, _hdr_st, desc_start) in enumerate(resolved_spans):
+                desc_end = resolved_spans[idx + 1][1] if idx + 1 < len(resolved_spans) else len(clean_bible)
                 c_desc = clean_bible[desc_start:desc_end].strip().rstrip(".")
-                if c_desc:
-                    raw_entries.append((c_name, c_desc))
+                if not c_desc:
+                    continue
+                low_k = c_name.lower()
+                if low_k not in merged_by_low:
+                    merged_by_low[low_k] = [c_desc]
+                    order_names.append(c_name)
+                else:
+                    merged_by_low[low_k].append(c_desc)
+            for c_name in order_names:
+                raw_entries.append((c_name, " ".join(merged_by_low[c_name.lower()])))
         else:
-            lead = re.split(r"[:\-\(\n,.]", clean_bible[:80])[0].strip()
+            lead = _clean_parsed_character_name(re.split(r"[:\-\(\n,.]", clean_bible[:80])[0])
             fallback_name = lead if (2 <= len(lead) <= 32 and re.match(r"^[A-Za-z]", lead)) else "MainCharacter"
             raw_entries.append((fallback_name, clean_bible.rstrip(".")))
     elif clean_anchor:
@@ -1160,14 +1319,13 @@ def parse_characters_from_bible(
         tokens: List[str] = []
         short_stop = {"the", "and", "for", "man", "boy", "old", "new", "sir", "one", "two", "her", "his", "she", "him"}
         full_norm = re.sub(r"\s+", " ", re.sub(r"\([^)]*\)", "", c_name)).strip().lower()
-        if full_norm and len(full_norm) >= 3 and full_norm not in short_stop:
+        if full_norm and len(full_norm) >= 3 and full_norm not in short_stop and full_norm not in _NON_CHARACTER_HEADER_WORDS:
             tokens.append(full_norm)
         for w in re.findall(r"[A-Za-z]{3,}", c_name):
             wl = w.lower()
             if wl not in stop_w and wl not in short_stop and wl not in tokens:
                 tokens.append(wl)
-                if wl.endswith("ik") and len(wl) >= 7:
-                    tokens.append(wl[:-2])
+        tokens = _expand_character_tokens(tokens)
 
         # Use clean_anchor for single-character projects if provided; otherwise build a crisp per-character portrait prompt
         if len(raw_entries) == 1 and clean_anchor:

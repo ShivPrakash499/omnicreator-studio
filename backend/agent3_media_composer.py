@@ -869,7 +869,7 @@ def resolve_and_ensure_cast_portraits(
     resolved_cast: List[Dict[str, Any]] = []
     lead_anchor_file = renders_dir / "character_anchor.png"
 
-    for idx, ch in enumerate(parsed_cast[:4]):
+    for idx, ch in enumerate(parsed_cast[:6]):
         ch = _enrich_cast_tokens(dict(ch))
         c_name = ch["name"]
         c_slug = sanitize_slug(c_name) or f"character_{idx + 1}"
@@ -891,12 +891,35 @@ def resolve_and_ensure_cast_portraits(
             cand_s = series_cast_dir / f"{c_slug}.png"
             if cand_s.exists() and cand_s.stat().st_size > 8192:
                 chosen_path = cand_s
+            else:
+                # Reuse legacy prefixed Series portraits (e.g. primary_protagonist_lord_hanuman.png)
+                for legacy_p in sorted(series_cast_dir.glob("*.png")):
+                    if legacy_p.stat().st_size <= 8192:
+                        continue
+                    stem_low = legacy_p.stem.lower()
+                    if c_slug in stem_low or any(
+                        tok in stem_low for tok in ch.get("tokens", []) if len(tok) >= 5
+                    ):
+                        chosen_path = legacy_p
+                        break
 
         # Priority 2: Project-local cached portrait
         if chosen_path is None and not regenerate_existing:
             if local_png.exists() and local_png.stat().st_size > 8192:
                 chosen_path = local_png
-            elif idx == 0 and lead_anchor_file.exists() and lead_anchor_file.stat().st_size > 8192:
+            elif cast_dir.exists():
+                for legacy_lp in sorted(cast_dir.glob("*.png")):
+                    if legacy_lp.stat().st_size <= 8192:
+                        continue
+                    lstem = legacy_lp.stem.lower()
+                    if lstem in ("attire", "wardrobe", "primary_protagonist", "secondary_character"):
+                        continue
+                    if c_slug in lstem or any(
+                        tok in lstem for tok in ch.get("tokens", []) if len(tok) >= 5
+                    ):
+                        chosen_path = legacy_lp
+                        break
+            if chosen_path is None and idx == 0 and lead_anchor_file.exists() and lead_anchor_file.stat().st_size > 8192:
                 chosen_path = lead_anchor_file
 
         # Priority 3: Generate fresh locked cast portrait ONCE via 0-credit Flow or Nano Banana
@@ -1183,29 +1206,38 @@ def generate_scene_keyframe_image(
     raw_img_models = list(get_nano_banana_model_chain(nano_banana_tier))
 
     if v_creds is not None and v_proj:
-        # Up to 3 full waves across all Nano Banana tiers so transient Vertex 429 per-minute bursts
-        # NEVER abort a 45-scene video on Scene 07 or Scene 20!
+        # Up to 3 full waves across Nano Banana tiers so transient Vertex 429 bursts
+        # NEVER abort a 45-scene video AND NEVER silently strip Character Lock!
+        non_lite_models = [m for m in raw_img_models if "flash-lite" not in m.lower()]
+        explicit_safety_empties = 0
         for wave in range(1, 4):
+            # When Character Lock is active, keep waves 1-2 on high-consistency Nano Banana models
+            # (never degrading immediately to flash-lite on the first parallel 429 spike!).
+            wave_pool = (
+                non_lite_models
+                if (has_char_ref and wave < 3 and non_lite_models)
+                else raw_img_models
+            )
             with _IMG_MODEL_429_LOCK:
                 _now_m = _time.monotonic()
-                healthy_models = [m for m in raw_img_models if _now_m >= _IMG_MODEL_429_UNTIL.get(m, 0.0)]
-                cooled_models = [m for m in raw_img_models if _now_m < _IMG_MODEL_429_UNTIL.get(m, 0.0)]
+                healthy_models = [m for m in wave_pool if _now_m >= _IMG_MODEL_429_UNTIL.get(m, 0.0)]
+                cooled_models = [m for m in wave_pool if _now_m < _IMG_MODEL_429_UNTIL.get(m, 0.0)]
             if not healthy_models and wave > 1:
                 with _IMG_MODEL_429_LOCK:
-                    earliest = min((_IMG_MODEL_429_UNTIL.get(m, 0.0) for m in raw_img_models), default=0.0)
-                wait_s = max(12.0, min(35.0, (earliest - _time.monotonic()) + 2.0))
+                    earliest = min((_IMG_MODEL_429_UNTIL.get(m, 0.0) for m in wave_pool), default=0.0)
+                wait_s = max(10.0, min(28.0, (earliest - _time.monotonic()) + 2.0))
                 logger.info(
-                    "Scene %d: all Nano Banana tiers cooling down (wave %d/3) — pausing %.1fs for Vertex RPM bucket refill...",
+                    "Scene %d: Nano Banana tier(s) cooling down (wave %d/3) — pausing %.1fs for Vertex RPM bucket refill...",
                     scene.scene_index, wave, wait_s,
                 )
                 _time.sleep(wait_s)
-                gemini_img_models = list(raw_img_models)
+                gemini_img_models = list(wave_pool)
             else:
                 gemini_img_models = healthy_models + cooled_models
 
             wave_hit_429 = False
             wave_hit_empty = False
-            # On wave 3 after empty/safety blocks, soften wording to majestic devotional/editorial art
+            # On wave 3 after repeated safety/empty blocks (NEVER pure 429 bursts!), soften wording to safe art
             soft_safe_prompt = (
                 f"Epic hand-inked graphic novel & cinema key art ({ar_label}) symbolizing '{topic}' ({niche}), "
                 f"dramatic golden twilight sky, sacred volumetric sunbeams, ancient sandstone architecture, "
@@ -1215,15 +1247,20 @@ def generate_scene_keyframe_image(
                 else f"Atmospheric {ar_label} theatrical documentary still representing '{topic}' ({niche}), "
                      f"sweeping golden-hour lighting, shallow depth of field, strictly PG-13, ZERO text, ZERO cameras."
             )
+            drop_ref_for_safety_wave = bool(
+                has_char_ref and wave == 3 and explicit_safety_empties >= 2 and not wave_hit_429
+            )
 
             for m_idx, m_kf in enumerate(gemini_img_models):
-                try_char_ref = has_char_ref and (wave < 3)
+                # CRITICAL: Keep Character Lock ON across ALL waves/retries unless repeated empty safety blocks
+                # explicitly forced the last-resort wave-3 safety rewrite!
+                try_char_ref = has_char_ref and not drop_ref_for_safety_wave
                 has_next_tier = m_idx < (len(gemini_img_models) - 1)
                 for attempt in range(1, 3):
                     try:
-                        _pace_vertex_image_call(1.15)
+                        _pace_vertex_image_call(2.0 if has_char_ref else 1.15)
                         client = get_genai_client(config.gemini_api_key, location="global")
-                        if wave == 3 and wave_hit_empty and not wave_hit_429:
+                        if drop_ref_for_safety_wave and wave_hit_empty:
                             kf_contents: Any = soft_safe_prompt
                         elif try_char_ref and active_refs:
                             kf_contents = [
@@ -1250,14 +1287,26 @@ def generate_scene_keyframe_image(
                                     if len(raw_bytes) > 8192:
                                         output_png.write_bytes(raw_bytes)
                                         _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
-                                        ref_suffix = f",ref_lock={len(active_refs)}" if try_char_ref else ""
+                                        if try_char_ref:
+                                            ref_suffix = f",ref_lock={len(active_refs)}"
+                                        elif has_char_ref:
+                                            logger.warning(
+                                                "Scene %d (%s): Character Lock DROPPED after %d safety/empty blocks.",
+                                                scene.scene_index, m_kf, explicit_safety_empties,
+                                            )
+                                            ref_suffix = ",ref_lock_dropped=safety"
+                                        else:
+                                            ref_suffix = ""
                                         return output_png, f"vertex_keyframe({m_kf}{ref_suffix})"
-                        # Empty response (e.g. ref-image safety filter) -> retry once text-only
+                        # Empty response -> KEEP Character Lock active and try the next model before ever dropping refs!
                         last_err = f"{m_kf} returned empty image"
                         wave_hit_empty = True
                         if try_char_ref:
-                            try_char_ref = False
-                            continue
+                            explicit_safety_empties += 1
+                            logger.warning(
+                                "Scene %d (%s) returned empty image with ref_lock (%d); trying next model WITH Character Lock intact.",
+                                scene.scene_index, m_kf, explicit_safety_empties,
+                            )
                         break
                     except BudgetLimitExceededError:
                         raise
@@ -1267,32 +1316,43 @@ def generate_scene_keyframe_image(
                         if any(t in err_low for t in ("429", "resource_exhausted", "503", "timeout", "unavailable")):
                             wave_hit_429 = True
                             with _IMG_MODEL_429_LOCK:
-                                _IMG_MODEL_429_UNTIL[m_kf] = _time.monotonic() + 30.0
+                                _IMG_MODEL_429_UNTIL[m_kf] = _time.monotonic() + (18.0 if has_char_ref else 30.0)
                             if has_next_tier:
-                                logger.info("Scene %d (%s) hit 429/503; failing over immediately to next Nano Banana tier.", scene.scene_index, m_kf)
+                                logger.info("Scene %d (%s) hit 429/503; failing over to next Nano Banana tier WITH Character Lock.", scene.scene_index, m_kf)
                                 break
                             if attempt < 2:
                                 _time.sleep(8.0)
                                 continue
                             break
-                        if try_char_ref and attempt < 2:
-                            logger.info("Scene %d keyframe (%s) retrying text-only after error: %s", scene.scene_index, m_kf, kf_exc)
-                            try_char_ref = False
+                        if any(t in err_low for t in ("safety", "blocked", "prohibited", "policy", "filter")):
+                            wave_hit_empty = True
+                            explicit_safety_empties += 1
+                            logger.warning(
+                                "Scene %d keyframe (%s) hit safety block with ref_lock (%d); trying next model WITH Character Lock.",
+                                scene.scene_index, m_kf, explicit_safety_empties,
+                            )
+                            break
+                        # Transient non-429 error (network/parse/500): NEVER silently drop Character Lock!
+                        if attempt < 2:
+                            logger.info("Scene %d keyframe (%s) transient error — retrying WITH Character Lock intact: %s", scene.scene_index, m_kf, kf_exc)
+                            _time.sleep(2.5)
                             continue
                         logger.info("Scene %d keyframe (%s) skipped: %s", scene.scene_index, m_kf, kf_exc)
                         break
 
             # If wave 1/2 failed due to rate limit OR safety-filter empty output, sleep cleanly and try next wave!
             if wave < 3 and (wave_hit_429 or wave_hit_empty):
-                backoff_s = (16.0 * wave) if wave_hit_429 else 2.5
+                backoff_s = (12.0 * wave) if wave_hit_429 else 2.5
                 logger.info(
-                    "Scene %d wave %d/3 exhausted (%s); retrying wave %d/3 after %.1fs...",
-                    scene.scene_index, wave, "429 burst" if wave_hit_429 else "safety soft-rewrite", wave + 1, backoff_s,
+                    "Scene %d wave %d/3 exhausted (%s); retrying wave %d/3 after %.1fs (ref_lock=%s)...",
+                    scene.scene_index,
+                    wave,
+                    "429 burst" if wave_hit_429 else "safety/empty",
+                    wave + 1,
+                    backoff_s,
+                    "kept" if not (wave == 2 and explicit_safety_empties >= 2 and not wave_hit_429) else "soft-safe",
                 )
                 _time.sleep(backoff_s)
-                if wave == 2 and wave_hit_empty:
-                    # Force soft safe rewrite on wave 3
-                    wave_hit_429 = False
                 continue
             break
     else:
@@ -1459,10 +1519,10 @@ def run_agent3_keyframe_preview_batch(
             return sc.scene_index, f"failed:{sc_exc}"
 
     done_cnt = 0
-    # Run with clean pacing (2 workers gated by _pace_vertex_image_call) to avoid 429 bursts
-    eff_parallel = max(1, min(6, int(parallel_workers or 4)))
-    voice_workers = max(2, min(6, eff_parallel + 1)) if eff_parallel >= 2 else 1
-    with ThreadPoolExecutor(max_workers=voice_workers) as pool:
+    # Bound concurrent Vertex image workers cleanly (2 when character-locked) to prevent 429 storms & model drift!
+    eff_parallel = max(1, min(6, int(parallel_workers or 2)))
+    preview_workers = max(1, min(2 if cast_entries else 3, eff_parallel))
+    with ThreadPoolExecutor(max_workers=preview_workers) as pool:
         futs = [pool.submit(_gen_one, sc) for sc in scenes]
         for fut in as_completed(futs):
             s_idx, tag = fut.result()
@@ -1506,6 +1566,10 @@ def regenerate_single_scene_frame(
     scene_index: int,
     *,
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
+    series_cast_portraits: Optional[Dict[str, str]] = None,
+    series_lead_portrait_path: Optional[str] = None,
+    nano_banana_tier: str = "highest",
+    flow_mcp_url: str = "",
     cost_limit_usd: Optional[float] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
@@ -1527,7 +1591,11 @@ def regenerate_single_scene_frame(
         agent1,
         agent2,
         renders_dir,
+        series_cast_portraits=series_cast_portraits,
+        series_lead_portrait_path=series_lead_portrait_path,
         cinema_preset=cinema_preset,
+        nano_banana_tier=nano_banana_tier,
+        flow_mcp_url=flow_mcp_url,
         regenerate_existing=False,
         project_id=project_id,
         cost_limit_usd=cost_limit_usd,
@@ -1562,6 +1630,8 @@ def regenerate_single_scene_frame(
         character_bible=effective_bible,
         use_character_anchor=use_char,
         cast_reference_items=matched_cast,
+        nano_banana_tier=nano_banana_tier,
+        flow_mcp_url=flow_mcp_url,
         project_id=project_id,
         cost_limit_usd=cost_limit_usd,
         config=cfg,
@@ -3222,11 +3292,20 @@ def run_agent3_media_pipeline(
     # Parallel visual normalization/generation bounded safely by eff_parallel & _FFMPEG_ENCODE_LOCK semaphore
     gc.collect()
     if needs_ai_visuals and render_quality in ("ai_keyframes_kenburns", "hybrid_cinema", "full_omni_video"):
-        # Cap concurrent AI image API threads to 3 so Vertex RPM never slams into a wall on Scene 07!
-        vis_workers = max(1, min(3, eff_parallel))
+        # Cap character-locked AI image threads to 2 (3 otherwise) so Vertex RPM stays inside top-tier
+        # Nano Banana models instead of 429-thrashing down to flash-lite and drifting character faces!
+        vis_workers = max(1, min(2 if cast_entries else 3, eff_parallel))
     else:
         vis_workers = max(2, min(6, eff_parallel + 2)) if _DEFAULT_FFMPEG_CONCURRENCY > 1 else (1 if (reuse_existing_clips or using_sewn_master) else 2)
     engine_counts: Dict[str, int] = {}
+    expected_lock_scenes: set = set()
+    if cast_entries:
+        for _sc in scenes:
+            _mc = match_scene_cast_references(_sc, cast_entries, has_explicit_flags=has_explicit_char_flags)
+            if _mc or (character_anchor_bytes and _scene_mentions_character(_sc, character_keywords, has_explicit_flags=has_explicit_char_flags)):
+                expected_lock_scenes.add(_sc.scene_index)
+    locked_ok_cnt = 0
+    dropped_lock_scenes: List[int] = []
     with ThreadPoolExecutor(max_workers=vis_workers) as pool:
         futs = [pool.submit(_render_vis, sc) for sc in scenes]
         done_v = 0
@@ -3234,9 +3313,22 @@ def run_agent3_media_pipeline(
             s_idx, vp, src = fut.result()
             visual_results[s_idx] = (vp, src)
             engine_counts[src] = engine_counts.get(src, 0) + 1
+            if s_idx in expected_lock_scenes:
+                if "ref_lock_dropped" in src:
+                    dropped_lock_scenes.append(s_idx)
+                elif any(t in src for t in ("ref_lock=", "verified_keyframe", "cached_", "flow_hero", "flow_0cr", "i2v")):
+                    locked_ok_cnt += 1
             done_v += 1
             pct = int((done_v / float(total_scenes)) * 100)
-            summary_str = ", ".join(f"{cnt}x {eng}" for eng, cnt in engine_counts.items())
+            lock_suffix = ""
+            if done_v == total_scenes and expected_lock_scenes:
+                lock_suffix = f" · Character lock: {locked_ok_cnt}/{len(expected_lock_scenes)}"
+                if dropped_lock_scenes:
+                    logger.warning(
+                        "Character lock dropped on scene(s) %s for project %s",
+                        sorted(dropped_lock_scenes), project_id,
+                    )
+                    lock_suffix += f" ({len(dropped_lock_scenes)} dropped)"
             database.upsert_job(
                 job_id=f"{project_id}_visuals_16x9",
                 project_id=project_id,
@@ -3245,7 +3337,7 @@ def run_agent3_media_pipeline(
                 label=stage_defs[2][1],
                 status="running" if done_v < total_scenes else "completed",
                 progress_pct=pct,
-                message=f"Scene {done_v}/{total_scenes} ready ({pct}%)" if done_v < total_scenes else f"{total_scenes} scenes ready",
+                message=f"Scene {done_v}/{total_scenes} ready ({pct}%)" if done_v < total_scenes else f"{total_scenes} scenes ready{lock_suffix}",
             )
 
     # Upgrade any $0 offline fallback thumbnail with a real mid-scene hero frame from Stage 3!
