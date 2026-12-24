@@ -1903,7 +1903,7 @@ def run_flow_hybrid_cinema_pipeline(
     create_new_flow_project: bool = False,
     sync_characters: bool = True,
     hero_scene_indices: Optional[Sequence[int]] = None,
-    hero_video_model: str = "Omni 1.2 Flash",
+    hero_video_model: str = "Veo 3.1 - Lite",
     hero_resolution: str = "720p",
     hero_duration_sec: int = 8,
     hero_max_credits: int = 30,
@@ -1917,8 +1917,9 @@ def run_flow_hybrid_cinema_pipeline(
     Highest-Quality Hybrid Cinema Pipeline powered by Google AI Ultra's included Google Flow MCP:
       1. Auto-opens or reuses a Google Flow project (`ensure_project_open`) — never stalls on `inProject=False`.
       2. Syncs recurring characters via 0-credit `flow_character` for 100% locked faces, crowns, armor & outfits.
-      3. Generates **Hero Motion Video Clips** (`Omni 1.2 Flash` 720p upscaled FREE to 1080p, or `Veo 3.1 - Lite`)
-         for the highest-retention scenes (Opening Hook + Climax by default).
+      3. Generates **Hero Motion Video Clips** (`Veo 3.1 - Lite` by default for lowest Flow credit burn — 50%
+         cheaper on Ultra — or `Omni 1.2 Flash` when native synchronized audio/Foley motion is required,
+         upscaled FREE to 1080p) for the highest-retention scenes (Opening Hook + Climax by default).
       4. Generates **0-credit 2K Nano Banana artwork** (`download_quality='upscaled'`, `max_credits=0`) with
          character lock for all remaining scenes (`concurrency=3`).
       5. Generates **0-credit 2K 16:9 + 9:16 YouTube Thumbnails** using locked characters.

@@ -2566,6 +2566,7 @@ def run_agent3_media_pipeline(
     custom_thumbnail_9x16_path: Optional[str] = None,
     tts_engine_preference: str = "auto",
     use_lyria_bgm: Optional[bool] = None,
+    reuse_channel_bgm_pool: bool = True,
     zero_cost_auto_stock_missing: bool = False,
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
@@ -3535,18 +3536,23 @@ def run_agent3_media_pipeline(
         }
         for sc in scenes
     ]
-    generate_niche_bgm_stem(
-        bgm_stem_path,
-        topic=agent1.topic,
-        niche=agent1.niche,
-        bgm_style_reference=agent1.bgm_style_reference,
-        duration_sec=total_actual_duration,
-        bgm_preset=bgm_preset,
-        custom_bgm_path=Path(custom_bgm_path) if custom_bgm_path else None,
-        scene_timeline=scene_audio_timeline,
-        config=cfg,
-        use_lyria_api=effective_use_lyria,
-    )
+    proj_rec_bgm = database.get_project(project_id) if project_id else None
+    bgm_channel_id = str((proj_rec_bgm or {}).get("target_channel_id") or "").strip()
+    bgm_kwargs: Dict[str, Any] = {
+        "topic": agent1.topic,
+        "niche": agent1.niche,
+        "bgm_style_reference": agent1.bgm_style_reference,
+        "duration_sec": total_actual_duration,
+        "bgm_preset": bgm_preset,
+        "custom_bgm_path": Path(custom_bgm_path) if custom_bgm_path else None,
+        "scene_timeline": scene_audio_timeline,
+        "config": cfg,
+        "use_lyria_api": effective_use_lyria,
+    }
+    if bgm_channel_id:
+        bgm_kwargs["channel_id"] = bgm_channel_id
+        bgm_kwargs["reuse_channel_bgm_pool"] = bool(reuse_channel_bgm_pool)
+    generate_niche_bgm_stem(bgm_stem_path, **bgm_kwargs)
     bgm_engine_note = (
         bgm_stem_path.with_suffix(".engine.txt").read_text(encoding="utf-8").strip()
         if bgm_stem_path.with_suffix(".engine.txt").exists()

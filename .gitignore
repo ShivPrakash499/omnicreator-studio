@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.env.*
 .streamlit/secrets.toml
 .venv/
 venv/
@@ -12,12 +13,14 @@ output/
 storage/*.db
 storage/*.db-journal
 storage/*.db-wal
+storage/*.db-shm
 storage/*.log
 storage/projects/
 storage/sfx_cache/
 storage/channel_branding/
 storage/channel_cast/
 storage/channel_intros/
+storage/channel_bgm/
 renders_demo/
 threejs_studio/node_modules/
 threejs_studio/.cache/

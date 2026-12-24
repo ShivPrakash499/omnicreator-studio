@@ -12,7 +12,7 @@ steps:
       - '--image=gcr.io/$PROJECT_ID/omnicreator-studio:latest'
       - '--region=asia-south1'
       - '--platform=managed'
-      - '--allow-unauthenticated'
+      - '--no-allow-unauthenticated'
       - '--memory=2Gi'
       - '--cpu=2'
       - '--port=8080'

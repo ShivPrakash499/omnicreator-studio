@@ -928,7 +928,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_fh = sub.add_parser("flow-hybrid")
     p_fh.add_argument("--project-id", required=True)
     p_fh.add_argument("--hero-scenes", default="auto", help="auto | none | hook,climax | 1,5,12")
-    p_fh.add_argument("--hero-model", default="Omni 1.2 Flash")
+    p_fh.add_argument(
+        "--hero-model",
+        default="Veo 3.1 - Lite",
+        help="Default: 'Veo 3.1 - Lite' (lowest Flow credit cost). Use 'Omni 1.2 Flash' for shots needing native synced audio.",
+    )
     p_fh.add_argument("--hero-resolution", default="720p", choices=["360p", "720p"])
     p_fh.add_argument("--hero-duration", type=int, default=8)
     p_fh.add_argument("--hero-max-credits", type=int, default=30)

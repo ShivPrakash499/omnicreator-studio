@@ -21,12 +21,14 @@ import json
 import logging
 import math
 import re
+import shutil
 import struct
 import subprocess
+import time
 import urllib.request
 import wave
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import imageio_ffmpeg
 import numpy as np
@@ -1570,6 +1572,96 @@ def _sanitize_lyria_prompt(raw_prompt: str, niche: str = "", bgm_preset: str = "
     return cleaned[:460], generic_fb
 
 
+def _sanitize_bgm_pool_key(value: str, fallback: str = "default") -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", (value or "").strip()).strip("_").lower()
+    return (cleaned[:48] or fallback)
+
+
+def resolve_channel_bgm_pool_dir(
+    pool_root: Path,
+    *,
+    channel_id: str,
+    bgm_preset: str,
+    niche: str = "",
+) -> Path:
+    """
+    Returns the deterministic per-channel + per-BGM-preset directory inside `storage/channel_bgm/`
+    so each channel builds a signature reusable Lyria soundtrack library without cross-contaminating
+    different moods (e.g., Epic War Drums vs. Soft Devotional Flute on DharmaGatha).
+    """
+    ch_slug = _sanitize_bgm_pool_key(channel_id or niche, fallback="channel_default")
+    preset_key = (bgm_preset or DEFAULT_BGM_PRESET).strip()
+    if preset_key == DEFAULT_BGM_PRESET and niche:
+        preset_slug = _sanitize_bgm_pool_key(f"auto_{niche}", fallback="auto_bgm")
+    else:
+        preset_slug = _sanitize_bgm_pool_key(preset_key, fallback="default_bgm")
+    return Path(pool_root) / ch_slug / preset_slug
+
+
+def list_channel_bgm_pool_tracks(bucket_dir: Path) -> List[Path]:
+    """Lists valid reusable WAV soundtrack loops stored in a channel's BGM pool directory."""
+    bdir = Path(bucket_dir)
+    if not bdir.exists() or not bdir.is_dir():
+        return []
+    tracks: List[Path] = []
+    for p in sorted(bdir.glob("*.wav")):
+        if p.name.startswith(".") or p.name.endswith(".tmp.wav"):
+            continue
+        try:
+            if p.stat().st_size > 16384:
+                tracks.append(p)
+        except OSError:
+            continue
+    return tracks
+
+
+def _select_channel_bgm_pool_track(tracks: Sequence[Path], *, topic: str = "") -> Path:
+    """Deterministically picks a track from the channel pool so episodes rotate smoothly while re-renders stay stable."""
+    if len(tracks) == 1:
+        return tracks[0]
+    seed = (topic or "default_episode").strip().lower().encode("utf-8", errors="ignore")
+    idx = int(hashlib.sha1(seed).hexdigest()[:8], 16) % len(tracks)
+    return tracks[idx]
+
+
+def _save_track_to_channel_bgm_pool(
+    src_wav: Path,
+    bucket_dir: Path,
+    *,
+    max_pool_tracks: int = 3,
+    meta: Optional[Dict[str, Any]] = None,
+) -> Optional[Path]:
+    """Saves a newly generated Lyria master loop into the channel's reusable pool (up to `max_pool_tracks`)."""
+    if not src_wav.exists() or src_wav.stat().st_size <= 16384:
+        return None
+    bdir = Path(bucket_dir)
+    bdir.mkdir(parents=True, exist_ok=True)
+    existing = list_channel_bgm_pool_tracks(bdir)
+    if len(existing) >= max(1, int(max_pool_tracks)):
+        return None
+    next_idx = 1
+    while (bdir / f"track_{next_idx:02d}.wav").exists() and next_idx <= max(1, int(max_pool_tracks)) + 10:
+        next_idx += 1
+    dest = bdir / f"track_{next_idx:02d}.wav"
+    tmp_dest = bdir / f".track_{next_idx:02d}.tmp.wav"
+    try:
+        shutil.copy2(src_wav, tmp_dest)
+        tmp_dest.replace(dest)
+        if meta is not None:
+            meta_out = dict(meta)
+            meta_out.setdefault("created_ts", int(time.time()))
+            meta_out["track_file"] = dest.name
+            dest.with_suffix(".meta.json").write_text(
+                json.dumps(meta_out, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        return dest
+    except Exception as exc:
+        logger.info("Could not save Lyria track into channel BGM pool (%s)", exc)
+        tmp_dest.unlink(missing_ok=True)
+        return None
+
+
 def generate_niche_bgm_stem(
     output_wav_path: Path,
     *,
@@ -1582,12 +1674,18 @@ def generate_niche_bgm_stem(
     scene_timeline: Optional[List[Dict[str, Any]]] = None,
     config: Optional[OmniStudioConfig] = None,
     use_lyria_api: bool = True,
+    channel_id: str = "",
+    reuse_channel_bgm_pool: bool = True,
+    channel_bgm_pool_root: Optional[Path] = None,
+    max_pool_tracks: int = 3,
 ) -> Path:
     """
     Composes or adapts Hollywood-mastered instrumental background score tailored to the script:
     - Priority 0: User's own uploaded `.mp3`/`.wav` BGM track (Hollywood Bass/Treble EQ + normalized!)
-    - Priority 1 (Vertex AI ADC): Google Vertex AI `lyria-002` (2 crossfaded stems + Hollywood EQ!)
-    - Priority 2 (AI Studio Key): `lyria-3.5` + Hollywood EQ!
+    - Priority 0.5: Per-Channel Reusable Lyria BGM Pool (`storage/channel_bgm/<channel>/<preset>/`)
+      — $0 API cost, ~0.4s render, deterministic rotation across approved channel tracks!
+    - Priority 1 (Vertex AI ADC): Google Vertex AI `lyria-002` (2 crossfaded stems + cached into channel pool + Hollywood EQ!)
+    - Priority 2 (AI Studio Key): `lyria-3.5` (cached into channel pool + Hollywood EQ!)
     - Priority 3 ($0 Hollywood Procedural Film Score): Multi-layer NumPy cinema score synced to
       `scene_timeline` (sub-bass, brass swells, spiccato ostinato, taiko drums, crisp treble ticks,
       and scene-cut risers/impacts) + Hollywood Bass/Treble EQ mastering!
@@ -1601,11 +1699,22 @@ def generate_niche_bgm_stem(
     custom_path_obj = Path(custom_bgm_path) if custom_bgm_path else None
     using_custom = bool(custom_path_obj and custom_path_obj.exists())
 
+    pool_bucket_dir: Optional[Path] = None
+    if use_lyria_api and not using_custom and ((channel_id or "").strip() or channel_bgm_pool_root is not None):
+        pool_root = Path(channel_bgm_pool_root) if channel_bgm_pool_root is not None else (cfg.projects_dir.parent / "channel_bgm")
+        pool_bucket_dir = resolve_channel_bgm_pool_dir(
+            pool_root,
+            channel_id=(channel_id or "").strip(),
+            bgm_preset=bgm_preset,
+            niche=niche,
+        )
+
     tl_tag = f"|tl:{len(scene_timeline or [])}"
+    pool_tag = f"|pool:{pool_bucket_dir.parent.name}/{pool_bucket_dir.name}:r{int(bool(reuse_channel_bgm_pool))}" if pool_bucket_dir else ""
     sig_seed = (
         f"v6_ref_score_bgm|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
         if using_custom and custom_path_obj is not None
-        else f"v6_ref_score_bgm|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}"
+        else f"v6_ref_score_bgm|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}{pool_tag}"
     )
     sig_hash = hashlib.sha1(sig_seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
 
@@ -1638,6 +1747,44 @@ def generate_niche_bgm_stem(
                 return output_wav_path
         except Exception as exc:
             logger.info("Custom uploaded BGM conversion failed (%s); falling back to AI composer.", exc)
+
+    # 0.5. Priority 0.5: Per-Channel Reusable Lyria BGM Pool ($0 API cost, signature channel sound!)
+    if reuse_channel_bgm_pool and pool_bucket_dir is not None:
+        pool_tracks = list_channel_bgm_pool_tracks(pool_bucket_dir)
+        if pool_tracks:
+            chosen_track = _select_channel_bgm_pool_track(pool_tracks, topic=topic)
+            raw_pool_long = output_wav_path.with_suffix(".pool_long.wav")
+            try:
+                subprocess.run(
+                    [
+                        ffmpeg_exe, "-y",
+                        "-stream_loop", "-1", "-i", str(chosen_track),
+                        "-t", f"{duration_sec + 6.0:.2f}",
+                        "-af", "afade=t=in:st=0:d=0.9",
+                        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                        str(raw_pool_long),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                _apply_hollywood_eq_master(raw_pool_long, output_wav_path, mode="bgm", target_i=-12.5)
+                raw_pool_long.unlink(missing_ok=True)
+                if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
+                    engine_meta_path.write_text(
+                        f"cached_channel_lyria_pool({chosen_track.name}) [sig:{sig_hash}] | pool={pool_bucket_dir.parent.name}/{pool_bucket_dir.name}",
+                        encoding="utf-8",
+                    )
+                    logger.info(
+                        "Reused cached channel Lyria BGM track %s/%s/%s ($0 API cost)",
+                        pool_bucket_dir.parent.name,
+                        pool_bucket_dir.name,
+                        chosen_track.name,
+                    )
+                    return output_wav_path
+            except Exception as exc:
+                raw_pool_long.unlink(missing_ok=True)
+                logger.info("Cached channel Lyria pool reuse failed (%s); regenerating via Lyria.", exc)
 
     # Use explicit selected preset prompt if chosen; otherwise smart AI composition matched to topic + niche
     if preset_prompt and preset_prompt != "__CUSTOM_UPLOAD__":
@@ -1716,6 +1863,23 @@ def generate_niche_bgm_stem(
                 else:
                     _convert_any_audio_to_wav24k(stem_files[0], stitched_loop)
 
+                # Cache this clean 2-stem Lyria master loop into the per-channel BGM pool for $0 reuse on future episodes!
+                saved_pool_p = None
+                if pool_bucket_dir is not None:
+                    saved_pool_p = _save_track_to_channel_bgm_pool(
+                        stitched_loop,
+                        pool_bucket_dir,
+                        max_pool_tracks=max_pool_tracks,
+                        meta={
+                            "channel_id": (channel_id or "").strip(),
+                            "bgm_preset": bgm_preset,
+                            "niche": niche,
+                            "engine": f"vertex_lyria({VERTEX_LYRIA_MODEL})",
+                            "prompt": used_prompt[:240],
+                            "seed_topic": topic[:140],
+                        },
+                    )
+
                 # Seamlessly loop to full video duration + normalize to -13.0 dBFS so orchestral scores hit with weight!
                 raw_long = output_wav_path.with_suffix(".lyria_long.wav")
                 subprocess.run(
@@ -1735,8 +1899,9 @@ def generate_niche_bgm_stem(
                 for p in stem_files + [stitched_loop, raw_long]:
                     p.unlink(missing_ok=True)
                 if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
+                    pool_note = f" | cached:{saved_pool_p.name}" if saved_pool_p else ""
                     engine_meta_path.write_text(
-                        f"vertex_lyria({VERTEX_LYRIA_MODEL}) [sig:{sig_hash}] | {used_prompt[:140]}",
+                        f"vertex_lyria({VERTEX_LYRIA_MODEL}) [sig:{sig_hash}]{pool_note} | {used_prompt[:140]}",
                         encoding="utf-8",
                     )
                     return output_wav_path
@@ -1763,6 +1928,28 @@ def generate_niche_bgm_stem(
                 )
                 tmp_stem = output_wav_path.with_suffix(".lyria.raw")
                 tmp_stem.write_bytes(raw_bytes)
+                saved_pool_35 = None
+                if pool_bucket_dir is not None:
+                    wav_pool_tmp = output_wav_path.with_suffix(".lyria35_pool.wav")
+                    try:
+                        _convert_any_audio_to_wav24k(tmp_stem, wav_pool_tmp)
+                        saved_pool_35 = _save_track_to_channel_bgm_pool(
+                            wav_pool_tmp,
+                            pool_bucket_dir,
+                            max_pool_tracks=max_pool_tracks,
+                            meta={
+                                "channel_id": (channel_id or "").strip(),
+                                "bgm_preset": bgm_preset,
+                                "niche": niche,
+                                "engine": "ai_studio_lyria(lyria-3.5)",
+                                "prompt": music_prompt[:240],
+                                "seed_topic": topic[:140],
+                            },
+                        )
+                    except Exception:
+                        pass
+                    finally:
+                        wav_pool_tmp.unlink(missing_ok=True)
                 raw_long = output_wav_path.with_suffix(".lyria35_long.wav")
                 subprocess.run(
                     [
@@ -1780,7 +1967,8 @@ def generate_niche_bgm_stem(
                 tmp_stem.unlink(missing_ok=True)
                 raw_long.unlink(missing_ok=True)
                 if output_wav_path.exists() and output_wav_path.stat().st_size > 4096:
-                    engine_meta_path.write_text(f"ai_studio_lyria(lyria-3.5) [sig:{sig_hash}]", encoding="utf-8")
+                    pool_note = f" | cached:{saved_pool_35.name}" if saved_pool_35 else ""
+                    engine_meta_path.write_text(f"ai_studio_lyria(lyria-3.5) [sig:{sig_hash}]{pool_note}", encoding="utf-8")
                     return output_wav_path
         except Exception as exc:
             logger.info("Lyria 3.5 BGM stem fell back to warm harmonic orchestral bed: %s", exc)

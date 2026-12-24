@@ -163,9 +163,10 @@ class BackgroundWorkerManager:
             if existing is not None and not existing.done():
                 return False
 
-            # Hard pre-flight budget check: refuse to launch new paid jobs if daily budget is already exhausted
-            if float(estimated_cost_usd or 0.0) > 0.0:
-                self.check_daily_budget(next_cost_usd=0.0, cost_limit_usd=cost_limit_usd)
+            # Hard pre-flight budget check: refuse to launch new paid jobs if today's spend + estimate exceeds limit
+            est_cost = max(0.0, float(estimated_cost_usd or 0.0))
+            if est_cost > 0.0:
+                self.check_daily_budget(next_cost_usd=est_cost, cost_limit_usd=cost_limit_usd)
 
             if persist_job and (project_id or "").strip():
                 self.db.upsert_job(

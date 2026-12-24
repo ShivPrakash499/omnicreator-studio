@@ -17,9 +17,10 @@ import importlib as _importlib
 import json
 import os
 import sys as _sys
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Ensure macOS Python.org builds always have a valid CA bundle for GCS & Google OAuth
 if not os.environ.get("SSL_CERT_FILE"):
@@ -1021,10 +1022,99 @@ def _load_project_into_session(project_id: str) -> None:
 
 
 # ==============================================================================
-# STUDIO PIN LOCK SCREEN (HIGH-CONTRAST 3D THEME GATE)
+# STUDIO PIN / PASSPHRASE LOCK SCREEN (HARDENED — ZERO COMMITTED HASHES)
 # ==============================================================================
 _PIN_SALT = "omni_studio_pin_v1:"
-_DEFAULT_PIN_SHA256 = "f03dabdfb92e77221be8899d6488b0ea8bd80f4110e2a41fff46dc297dac854e"
+_PIN_MAX_ATTEMPTS = 5
+_PIN_BASE_LOCKOUT_SEC = 60.0
+
+
+@st.cache_resource
+def _get_pin_lockout_store() -> Tuple[threading.Lock, Dict[str, Any]]:
+    """Process-wide lockout state shared across all Streamlit reruns and browser sessions."""
+    return (
+        threading.Lock(),
+        {
+            "failures": 0,
+            "lockout_until": 0.0,
+            "lockout_level": 0,
+        },
+    )
+
+
+def _is_remote_cloud_runtime() -> bool:
+    return bool(
+        os.getenv("K_SERVICE", "").strip()
+        or os.getenv("CLOUD_RUN_JOB", "").strip()
+        or os.getenv("OMNI_REQUIRE_PIN", "").strip().lower() in ("1", "true", "yes")
+    )
+
+
+def _is_studio_pin_configured() -> bool:
+    return bool(
+        os.getenv("STUDIO_LOCK_PIN", "").strip()
+        or os.getenv("STUDIO_LOCK_PIN_SHA256", "").strip()
+    )
+
+
+def _pin_lockout_remaining_sec(now: Optional[float] = None) -> float:
+    ts = time.monotonic() if now is None else float(now)
+    lock, state = _get_pin_lockout_store()
+    with lock:
+        rem = float(state.get("lockout_until", 0.0)) - ts
+        return max(0.0, rem)
+
+
+def _record_pin_failure(now: Optional[float] = None) -> Tuple[int, float]:
+    """Records a failed unlock attempt; locks out with escalating cooldown after `_PIN_MAX_ATTEMPTS`."""
+    ts = time.monotonic() if now is None else float(now)
+    lock, state = _get_pin_lockout_store()
+    with lock:
+        fails = int(state.get("failures", 0)) + 1
+        state["failures"] = fails
+        if fails >= _PIN_MAX_ATTEMPTS:
+            level = min(3, int(state.get("lockout_level", 0)) + 1)
+            cooldown = _PIN_BASE_LOCKOUT_SEC * (3 ** (level - 1))  # 60s -> 180s -> 540s
+            state["lockout_level"] = level
+            state["lockout_until"] = ts + cooldown
+            state["failures"] = 0
+            return fails, cooldown
+        return fails, 0.0
+
+
+def _reset_pin_failures() -> None:
+    lock, state = _get_pin_lockout_store()
+    with lock:
+        state["failures"] = 0
+        state["lockout_until"] = 0.0
+        state["lockout_level"] = 0
+
+
+def _save_local_studio_pin_to_secrets(pin_value: str) -> Path:
+    """Persists a locally chosen passphrase to `.streamlit/secrets.toml` (gitignored & dockerignored, chmod 600)."""
+    secrets_path = Path(__file__).resolve().parent / ".streamlit" / "secrets.toml"
+    secrets_path.parent.mkdir(parents=True, exist_ok=True)
+    escaped = pin_value.replace("\\", "\\\\").replace('"', '\\"')
+    new_line = f'STUDIO_LOCK_PIN = "{escaped}"'
+    existing = secrets_path.read_text(encoding="utf-8") if secrets_path.exists() else ""
+    lines = existing.splitlines()
+    replaced = False
+    out_lines: List[str] = []
+    for ln in lines:
+        if ln.strip().startswith("STUDIO_LOCK_PIN") and "=" in ln:
+            out_lines.append(new_line)
+            replaced = True
+        else:
+            out_lines.append(ln)
+    if not replaced:
+        out_lines.append(new_line)
+    secrets_path.write_text("\n".join(out_lines).rstrip() + "\n", encoding="utf-8")
+    try:
+        os.chmod(secrets_path, 0o600)
+    except Exception:
+        pass
+    os.environ["STUDIO_LOCK_PIN"] = pin_value
+    return secrets_path
 
 
 def _verify_studio_pin(entered_pin: str) -> bool:
@@ -1034,8 +1124,11 @@ def _verify_studio_pin(entered_pin: str) -> bool:
     override_pin = os.getenv("STUDIO_LOCK_PIN", "").strip()
     if override_pin:
         return hmac.compare_digest(candidate, override_pin)
-    digest = hashlib.sha256(f"{_PIN_SALT}{candidate}".encode("utf-8")).hexdigest()
-    return hmac.compare_digest(digest, _DEFAULT_PIN_SHA256)
+    configured_sha256 = os.getenv("STUDIO_LOCK_PIN_SHA256", "").strip().lower()
+    if configured_sha256:
+        digest = hashlib.sha256(f"{_PIN_SALT}{candidate}".encode("utf-8")).hexdigest().lower()
+        return hmac.compare_digest(digest, configured_sha256)
+    return False
 
 
 def _enforce_studio_pin_lock() -> None:
@@ -1051,8 +1144,8 @@ def _enforce_studio_pin_lock() -> None:
         }
         div[data-testid="stTextInput"] input {
             text-align: center !important;
-            font-size: 1.45rem !important;
-            letter-spacing: 0.55rem !important;
+            font-size: 1.25rem !important;
+            letter-spacing: 0.2rem !important;
             font-weight: 700 !important;
             padding: 0.65rem 1rem !important;
             background: #090F1E !important;
@@ -1073,31 +1166,86 @@ def _enforce_studio_pin_lock() -> None:
             <div class="omni-lock-hero">
                 <div class="omni-lock-emblem">🔐</div>
                 <h2>OMNI STUDIO</h2>
-                <p>Private Creator Workspace · Enter your PIN to unlock</p>
+                <p>Private Creator Workspace · Enter your passphrase or PIN to unlock</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
+
+        if not _is_studio_pin_configured():
+            if _is_remote_cloud_runtime():
+                st.error(
+                    "🔒 Studio lock is not configured (`STUDIO_LOCK_PIN` / `STUDIO_LOCK_PIN_SHA256` missing). "
+                    "Set it in Cloud Run Secret Manager / environment variables before accessing remotely."
+                )
+                st.stop()
+
+            st.info(
+                "First-time local setup: set a Studio passphrase below (saved only to `.streamlit/secrets.toml`, "
+                "excluded from Git & Docker), or continue directly on localhost."
+            )
+            with st.form("omni_local_pin_setup_form", clear_on_submit=False):
+                new_pin = st.text_input(
+                    "Create Studio Passphrase",
+                    type="password",
+                    max_chars=64,
+                    placeholder="Choose a 6–64 character passphrase",
+                    key="omni_local_pin_create",
+                )
+                setup_btn = st.form_submit_button("🔐 Save Passphrase & Unlock", use_container_width=True)
+                if setup_btn:
+                    cleaned_new = (new_pin or "").strip()
+                    if len(cleaned_new) < 6:
+                        st.error("Please choose a passphrase of at least 6 characters.")
+                    else:
+                        _save_local_studio_pin_to_secrets(cleaned_new)
+                        _reset_pin_failures()
+                        st.session_state["omni_studio_unlocked"] = True
+                        st.session_state.pop("omni_pin_error", None)
+                        st.rerun()
+
+            if st.button("💻 Continue on Localhost (No PIN)", use_container_width=True, key="omni_local_dev_bypass"):
+                st.session_state["omni_studio_unlocked"] = True
+                st.rerun()
+            st.stop()
+
+        rem_lock = _pin_lockout_remaining_sec()
+        if rem_lock > 0.0:
+            st.error(f"⏳ Too many failed attempts. Try again in {int(round(rem_lock))}s.")
+            st.stop()
+
         with st.form("omni_pin_lock_form", clear_on_submit=False):
             pin_val = st.text_input(
                 "Studio PIN",
                 type="password",
-                max_chars=8,
-                placeholder="• • • •",
+                max_chars=64,
+                placeholder="Enter passphrase or PIN",
                 label_visibility="collapsed",
                 key="omni_pin_input",
             )
             submitted = st.form_submit_button("🔓 Unlock Studio", use_container_width=True)
             if submitted:
                 if _verify_studio_pin(pin_val):
+                    _reset_pin_failures()
                     st.session_state["omni_studio_unlocked"] = True
                     st.session_state.pop("omni_pin_error", None)
                     st.rerun()
                 else:
-                    st.session_state["omni_pin_error"] = True
+                    fails, cooldown = _record_pin_failure()
+                    time.sleep(0.35)
+                    if cooldown > 0.0:
+                        st.session_state["omni_pin_error"] = (
+                            f"Too many failed attempts. Locked for {int(round(cooldown))}s."
+                        )
+                    else:
+                        left = max(0, _PIN_MAX_ATTEMPTS - fails)
+                        st.session_state["omni_pin_error"] = (
+                            f"Incorrect passphrase/PIN ({left} attempt{'s' if left != 1 else ''} left before cooldown)."
+                        )
 
-        if st.session_state.get("omni_pin_error"):
-            st.error("❌ Incorrect PIN. Please try again.")
+        err_msg = st.session_state.get("omni_pin_error")
+        if err_msg:
+            st.error(f"❌ {err_msg if isinstance(err_msg, str) else 'Incorrect PIN. Please try again.'}")
 
     st.stop()
 
