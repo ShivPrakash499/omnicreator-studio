@@ -119,6 +119,34 @@ class ChannelVisualFormatTests(unittest.TestCase):
         self.assertNotIn("#1b4f91", p)
         self.assertNotIn("blueprint mat", p)
 
+    def test_high_ctr_thumbnail_split_mode_and_clean_default_overlay(self) -> None:
+        from PIL import Image
+        from render_engine.thumbnail_studio import _apply_high_ctr_typography_overlay, _split_headline_sides
+
+        self.assertEqual(_split_headline_sides("STATIC → AI ART"), ("STATIC", "AI ART", "→"))
+        self.assertEqual(_split_headline_sides("day 1 -> genius"), ("DAY 1", "GENIUS", "→"))
+        self.assertEqual(_split_headline_sides("Roth vs 401k"), ("ROTH", "401K", "VS"))
+        self.assertIsNone(_split_headline_sides("WHY AI LIES"))
+
+        bg = Image.new("RGB", (1280, 720), (30, 40, 60))
+        out_split = _apply_high_ctr_typography_overlay(
+            bg, headline="STATIC → AI ART", badge_label="30 PASSES", topic="AI Art", niche="AI & Future Tech", aspect_ratio="16:9"
+        )
+        self.assertEqual(out_split.size, (1920, 1080))
+        # Ensure top-left pink badge fill (220,28,52) is NOT drawn by default
+        px_badge_area = out_split.getpixel((110, 82))
+        self.assertFalse(px_badge_area[0] > 190 and px_badge_area[1] < 60 and px_badge_area[2] < 80, f"Unexpected pink badge pixel: {px_badge_area}")
+
+        out_vert = _apply_high_ctr_typography_overlay(
+            bg, headline="WHY AI LIES", badge_label="3 FIXES", topic="AI Hallucinations", niche="AI & Future Tech", aspect_ratio="9:16"
+        )
+        self.assertEqual(out_vert.size, (1080, 1920))
+
+    def test_stage2_thumbnails_prefer_vertex_when_gemini_key_present(self) -> None:
+        src = Path("backend/agent3_media_composer.py").read_text(encoding="utf-8")
+        self.assertIn("thumb_prefer_flow = bool(is_zero_cost_mode and not cfg.has_valid_gemini_key)", src)
+        self.assertIn("prefer_flow_local=thumb_prefer_flow", src)
+
 
 if __name__ == "__main__":
     unittest.main()

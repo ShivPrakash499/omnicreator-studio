@@ -315,6 +315,45 @@ def _craft_high_ctr_bottom_kicker(
     return kicker
 
 
+def _draw_bold_outlined_text(
+    canvas: Image.Image,
+    xy: Tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    *,
+    fill_rgba: Tuple[int, int, int, int] = (255, 255, 255, 255),
+    stroke_width: int = 8,
+    stroke_rgba: Tuple[int, int, int, int] = (6, 10, 18, 242),
+    shadow_offset: int = 6,
+) -> None:
+    """Draws ultra-clean, mobile-readable bold outlined YouTube thumbnail text with ZERO box background."""
+    d = ImageDraw.Draw(canvas, "RGBA")
+    x, y = xy
+    if shadow_offset > 0:
+        d.text((x, y + shadow_offset), text, font=font, fill=(0, 0, 0, 165))
+    try:
+        d.text((x, y), text, font=font, fill=fill_rgba, stroke_width=stroke_width, stroke_fill=stroke_rgba)
+    except TypeError:
+        for ox in range(-stroke_width, stroke_width + 1, 2):
+            for oy in range(-stroke_width, stroke_width + 1, 2):
+                if ox or oy:
+                    d.text((x + ox, y + oy), text, font=font, fill=stroke_rgba)
+        d.text((x, y), text, font=font, fill=fill_rgba)
+
+
+def _split_headline_sides(headline: str) -> Optional[Tuple[str, str, str]]:
+    """Detects split-screen headlines like 'STATIC -> AI ART', 'DAY 1 → GENIUS', or 'ROTH vs 401K'."""
+    raw = (headline or "").strip()
+    if not raw or _contains_devanagari(raw):
+        return None
+    for sep, arrow in (("→", "→"), ("->", "→"), (" VS ", "VS"), (" vs ", "VS"), (" Vs ", "VS")):
+        if sep in raw:
+            parts = [p.strip().upper() for p in raw.split(sep, 1)]
+            if len(parts) == 2 and parts[0] and parts[1] and len(parts[0]) <= 14 and len(parts[1]) <= 14:
+                return parts[0], parts[1], arrow
+    return None
+
+
 def _apply_high_ctr_typography_overlay(
     bg_img: Image.Image,
     *,
@@ -327,13 +366,16 @@ def _apply_high_ctr_typography_overlay(
     include_creator_avatar: bool = False,
     creator_side: str = "left",
     aspect_ratio: str = "16:9",
+    show_badge: bool = False,
+    show_bottom_hook: bool = False,
 ) -> Image.Image:
     """
-    Overlays crisp, auto-fitted neon-highlighted typography, badge pill, and topic strap.
-    - `16:9` (1920x1080): Left-half or opposite-avatar editorial split layout.
-    - `9:16` (1080x1920): Native vertical YouTube Shorts poster layout (centered badge + huge
-      punchy headline in upper safe zone y=110..520, clean dramatic artwork in center, subtle
-      topic strap safely above YouTube's bottom 320px Shorts UI overlay!).
+    Overlays crisp, mobile-legible high-CTR typography directly over the artwork:
+    - Clean default (`show_badge=False`, `show_bottom_hook=False`): ZERO pink jargon badges,
+      ZERO purple bottom pills — just bold 2–4 word outlined typography (or automatic 50/50
+      split labels for `LEFT → RIGHT` / `A vs B` headlines!).
+    - `16:9` (1920x1080): Split-label mode or crisp left/right editorial outlined headline.
+    - `9:16` (1080x1920): Native vertical Shorts poster with huge centered headline in upper safe zone.
     """
     is_vert = str(aspect_ratio or "16:9").strip() == "9:16"
     w, h = (1080, 1920) if is_vert else (1920, 1080)
@@ -343,245 +385,169 @@ def _apply_high_ctr_typography_overlay(
     sec_rgb = _hex_to_rgb(prof["secondary_hex"])
 
     if is_vert:
-        # Top-down & gentle bottom dark scrim so text pops effortlessly on mobile Shorts feeds!
         scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         s_draw = ImageDraw.Draw(scrim, "RGBA")
-        top_scrim_h = int(h * 0.27)
+        top_scrim_h = int(h * 0.25)
         for y in range(top_scrim_h):
-            a = int(205 * (1.0 - (y / float(top_scrim_h)) ** 1.35))
-            s_draw.line([(0, y), (w, y)], fill=(5, 8, 16, a))
-        bot_scrim_y = int(h * 0.72)
-        for y in range(bot_scrim_y, h):
-            ratio = (y - bot_scrim_y) / float(max(1, h - bot_scrim_y))
-            a = int(175 * (ratio ** 1.2))
+            a = int(155 * (1.0 - (y / float(top_scrim_h)) ** 1.35))
             s_draw.line([(0, y), (w, y)], fill=(5, 8, 16, a))
         canvas = Image.alpha_composite(canvas, scrim)
         draw = ImageDraw.Draw(canvas, "RGBA")
+        max_text_w = w - 120
+        y_l1 = 132
 
-        max_text_w = w - 120  # 960px safe width inside 1080px canvas
+        if show_badge and (badge_label or "").strip():
+            niche_short = niche.split("&")[0].strip().upper()
+            badge_text = f"{niche_short}  •  {badge_label.upper()}" if not _contains_devanagari(badge_label) else badge_label.strip()
+            f_badge = _load_bold_font(34, text=badge_text)
+            while draw.textbbox((0, 0), badge_text, font=f_badge)[2] > max_text_w - 80 and len(badge_text) > 8:
+                badge_text = badge_text[:-1].rstrip()
+            b_box = draw.textbbox((0, 0), badge_text, font=f_badge)
+            bw = (b_box[2] - b_box[0]) + 56
+            bh = max(64, (b_box[3] - b_box[1]) + 28)
+            bx1 = max(54, (w - bw) // 2)
+            by1 = 108
+            draw.rounded_rectangle([bx1, by1, min(w - 54, bx1 + bw), by1 + bh], radius=16, fill=(220, 28, 52, 242), outline=(*sec_rgb, 255), width=4)
+            draw.text((bx1 + max(20, (bw - (b_box[2] - b_box[0])) // 2) - b_box[0], by1 + (bh - (b_box[3] - b_box[1])) // 2 - b_box[1]), badge_text, fill=(255, 255, 255, 255), font=f_badge)
+            y_l1 = by1 + bh + 30
 
-        # Centered top crimson/accent badge pill (safely below top status bar)
-        niche_short = niche.split("&")[0].strip().upper()
-        badge_text = f"{niche_short}  •  {badge_label.upper()}" if not _contains_devanagari(badge_label) else badge_label.strip()
-        f_badge = _load_bold_font(34, text=badge_text)
-        while draw.textbbox((0, 0), badge_text, font=f_badge)[2] > max_text_w - 80 and len(badge_text) > 8:
-            badge_text = badge_text[:-1].rstrip()
-        b_box = draw.textbbox((0, 0), badge_text, font=f_badge)
-        bw = (b_box[2] - b_box[0]) + 56
-        bh = max(64, (b_box[3] - b_box[1]) + 28)
-        bx1 = max(54, (w - bw) // 2)
-        by1 = 112
-        draw.rounded_rectangle(
-            [bx1, by1, min(w - 54, bx1 + bw), by1 + bh],
-            radius=16,
-            fill=(220, 28, 52, 242),
-            outline=(*sec_rgb, 255),
-            width=4,
-        )
-        b_tx = bx1 + max(20, (bw - (b_box[2] - b_box[0])) // 2) - b_box[0]
-        b_ty = by1 + (bh - (b_box[3] - b_box[1])) // 2 - b_box[1]
-        draw.text((b_tx, b_ty), badge_text, fill=(255, 255, 255, 255), font=f_badge)
-
-        # Split headline into 2 balanced centered punchy lines
-        words = [w_tok for w_tok in headline.strip().split() if w_tok][:6]
+        words = [w_tok for w_tok in headline.strip().split() if w_tok][:5]
         if not _contains_devanagari(headline):
             words = [w_tok.upper() for w_tok in words]
         if len(words) <= 1:
-            line1 = words[0] if words else "HIDDEN TRUTH!"
-            line2 = ""
+            line1, line2 = (words[0] if words else "HOW IT WORKS"), ""
         elif len(words) == 2:
             line1, line2 = words[0], words[1]
         else:
             mid = (len(words) + 1) // 2
-            line1 = " ".join(words[:mid])
-            line2 = " ".join(words[mid:])
+            line1, line2 = " ".join(words[:mid]), " ".join(words[mid:])
 
-        def _fit_v_font(text_line: str, start_sz: int = 116, min_sz: int = 52) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+        def _fit_v_font(text_line: str, start_sz: int = 128, min_sz: int = 56) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
             sz = start_sz
             while sz > min_sz:
                 fnt = _load_bold_font(sz, text=text_line)
-                tw = draw.textbbox((0, 0), text_line, font=fnt)[2]
-                if tw <= max_text_w:
+                if draw.textbbox((0, 0), text_line, font=fnt)[2] <= max_text_w:
                     return fnt
                 sz -= 6
             return _load_bold_font(min_sz, text=text_line)
 
-        f_line1 = _fit_v_font(line1, 118)
+        f_line1 = _fit_v_font(line1, 132)
         l1_box = draw.textbbox((0, 0), line1, font=f_line1)
-        l1_w = l1_box[2] - l1_box[0]
-        l1_h = l1_box[3] - l1_box[1]
-        y_l1 = by1 + bh + 30
-        canvas = _draw_glowing_text(
-            canvas,
-            (max(54, (w - l1_w) // 2), y_l1),
-            line1,
-            f_line1,
-            fill_rgba=(255, 236, 40, 255),
-            glow_rgb=sec_rgb,
-            glow_radius=14,
-        )
+        l1_w, l1_h = l1_box[2] - l1_box[0], l1_box[3] - l1_box[1]
+        _draw_bold_outlined_text(canvas, (max(54, (w - l1_w) // 2), y_l1), line1, f_line1, fill_rgba=(255, 255, 255, 255), stroke_width=10)
         if line2:
-            f_line2 = _fit_v_font(line2, 108)
+            f_line2 = _fit_v_font(line2, 122)
             l2_box = draw.textbbox((0, 0), line2, font=f_line2)
             l2_w = l2_box[2] - l2_box[0]
-            canvas = _draw_glowing_text(
-                canvas,
-                (max(54, (w - l2_w) // 2), y_l1 + l1_h + 26),
-                line2,
-                f_line2,
-                fill_rgba=(255, 255, 255, 255),
-                glow_rgb=acc_rgb,
-                glow_radius=14,
-            )
+            _draw_bold_outlined_text(canvas, (max(54, (w - l2_w) // 2), y_l1 + l1_h + 26), line2, f_line2, fill_rgba=(255, 224, 52, 255), stroke_width=10)
 
-        # Punchy high-CTR bottom curiosity kicker parked safely above YouTube Shorts UI (`y = 1510..1588`)
-        draw2 = ImageDraw.Draw(canvas, "RGBA")
-        strap_y = h - 385
-        strap_txt = _craft_high_ctr_bottom_kicker(topic, headline, niche, bottom_hook=bottom_hook, config=config)
-        max_pill_w = w - 120
-        f_strap = _fit_v_font(strap_txt, 40, 24)
-        while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > max_pill_w - 64:
-            strap_txt = strap_txt[:-4].rstrip() + "..."
-        st_box = draw2.textbbox((0, 0), strap_txt, font=f_strap)
-        st_w = st_box[2] - st_box[0]
-        st_h = st_box[3] - st_box[1]
-        pill_w = min(max_pill_w, st_w + 72)
-        strap_x1 = max(60, (w - pill_w) // 2)
-        strap_x2 = strap_x1 + pill_w
-        draw2.rounded_rectangle(
-            [strap_x1, strap_y, strap_x2, strap_y + 82],
-            radius=18,
-            fill=(10, 16, 30, 236),
-            outline=(*sec_rgb, 245),
-            width=4,
-        )
-        draw2.rounded_rectangle(
-            [strap_x1 + 10, strap_y + 14, strap_x1 + 18, strap_y + 68],
-            radius=4,
-            fill=(*sec_rgb, 255),
-        )
-        st_tx = strap_x1 + max(32, (pill_w - st_w) // 2) - st_box[0]
-        st_ty = strap_y + (82 - st_h) // 2 - st_box[1]
-        draw2.text((st_tx, st_ty), strap_txt, fill=(255, 255, 255, 255), font=f_strap)
+        if show_bottom_hook:
+            draw2 = ImageDraw.Draw(canvas, "RGBA")
+            strap_txt = _craft_high_ctr_bottom_kicker(topic, headline, niche, bottom_hook=bottom_hook, config=config)
+            f_strap = _fit_v_font(strap_txt, 44, 26)
+            st_box = draw2.textbbox((0, 0), strap_txt, font=f_strap)
+            st_w = st_box[2] - st_box[0]
+            _draw_bold_outlined_text(canvas, (max(54, (w - st_w) // 2), h - 380), strap_txt, f_strap, fill_rgba=(255, 224, 52, 255), stroke_width=6)
         return canvas
 
-    # Soft directional gradient scrim behind typography side for effortless mobile readability
+    # --- 16:9 SPLIT-SCREEN MODE (e.g. "STATIC → AI ART", "DAY 1 → GENIUS", "ROTH vs 401K") ---
+    split_parts = _split_headline_sides(headline)
+    if split_parts and not include_creator_avatar:
+        left_lbl, right_lbl, mid_tok = split_parts
+        draw_sp = ImageDraw.Draw(canvas, "RGBA")
+
+        def _fit_split(txt: str, max_w: int = 760, start_sz: int = 136, min_sz: int = 64) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+            sz = start_sz
+            while sz > min_sz:
+                fnt = _load_bold_font(sz, text=txt)
+                if draw_sp.textbbox((0, 0), txt, font=fnt)[2] <= max_w:
+                    return fnt
+                sz -= 6
+            return _load_bold_font(min_sz, text=txt)
+
+        f_l = _fit_split(left_lbl)
+        f_r = _fit_split(right_lbl)
+        r_w = draw_sp.textbbox((0, 0), right_lbl, font=f_r)[2]
+        # Generous safe padding so letters stay cleanly away from subject faces/heads
+        _draw_bold_outlined_text(canvas, (64, 46), left_lbl, f_l, fill_rgba=(255, 255, 255, 255), stroke_width=12)
+        _draw_bold_outlined_text(canvas, (max(w // 2 + 44, w - r_w - 64), 46), right_lbl, f_r, fill_rgba=(56, 224, 255, 255), stroke_width=12)
+        f_mid = _load_bold_font(150 if mid_tok == "→" else 112, text=mid_tok)
+        mb = draw_sp.textbbox((0, 0), mid_tok, font=f_mid)
+        mw, mh = mb[2] - mb[0], mb[3] - mb[1]
+        _draw_bold_outlined_text(
+            canvas,
+            ((w - mw) // 2, (h - mh) // 2 - 20),
+            mid_tok,
+            f_mid,
+            fill_rgba=(255, 214, 28, 255),
+            stroke_width=10,
+        )
+        return canvas
+
+    # --- 16:9 STANDARD CLEAN MODE (NO pink badge, NO purple pill — just bold outlined 2–4 words!) ---
     scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     s_draw = ImageDraw.Draw(scrim, "RGBA")
     if not include_creator_avatar or creator_side == "right":
-        # Scrim on left side
-        for x in range(int(w * 0.56)):
-            a = int(175 * (1.0 - (x / float(w * 0.56)) ** 1.5))
+        for x in range(int(w * 0.48)):
+            a = int(125 * (1.0 - (x / float(w * 0.48)) ** 1.5))
             s_draw.line([(x, 0), (x, h)], fill=(5, 8, 16, a))
-        text_x = 68
-        max_text_w = int(w * 0.50) - 68
+        text_x = 76
+        max_text_w = int(w * 0.48) - 76
     else:
-        # Scrim on upper-right side opposite left-hand creator
-        for x in range(int(w * 0.44), w):
-            ratio = (x - int(w * 0.44)) / float(w - int(w * 0.44))
-            a = int(160 * (ratio ** 0.7))
+        for x in range(int(w * 0.46), w):
+            ratio = (x - int(w * 0.46)) / float(w - int(w * 0.46))
+            a = int(125 * (ratio ** 0.7))
             s_draw.line([(x, 0), (x, int(h * 0.56))], fill=(5, 8, 16, a))
-        text_x = int(w * 0.48)
-        max_text_w = w - text_x - 56
+        text_x = int(w * 0.49)
+        max_text_w = w - text_x - 60
     canvas = Image.alpha_composite(canvas, scrim)
     draw = ImageDraw.Draw(canvas, "RGBA")
+    y_l1 = 156
 
-    # Top topic/niche badge pill
-    niche_short = niche.split("&")[0].strip().upper()
-    badge_text = f"{niche_short}  •  {badge_label.upper()}" if not _contains_devanagari(badge_label) else badge_label.strip()
-    f_badge = _load_bold_font(36, text=badge_text)
-    while draw.textbbox((0, 0), badge_text, font=f_badge)[2] > max_text_w - 60 and len(badge_text) > 8:
-        badge_text = badge_text[:-1].rstrip()
-    b_box = draw.textbbox((0, 0), badge_text, font=f_badge)
-    bw = (b_box[2] - b_box[0]) + 54
-    bh = (b_box[3] - b_box[1]) + 28
-    draw.rounded_rectangle(
-        [text_x, 56, min(w - 44, text_x + bw), 56 + max(64, bh)],
-        radius=16,
-        fill=(220, 28, 52, 242),
-        outline=(*sec_rgb, 255),
-        width=4,
-    )
-    draw.text((text_x + 26, 68), badge_text, fill=(255, 255, 255, 255), font=f_badge)
+    if show_badge and (badge_label or "").strip():
+        niche_short = niche.split("&")[0].strip().upper()
+        badge_text = f"{niche_short}  •  {badge_label.upper()}" if not _contains_devanagari(badge_label) else badge_label.strip()
+        f_badge = _load_bold_font(36, text=badge_text)
+        while draw.textbbox((0, 0), badge_text, font=f_badge)[2] > max_text_w - 60 and len(badge_text) > 8:
+            badge_text = badge_text[:-1].rstrip()
+        b_box = draw.textbbox((0, 0), badge_text, font=f_badge)
+        bw = (b_box[2] - b_box[0]) + 54
+        bh = (b_box[3] - b_box[1]) + 28
+        draw.rounded_rectangle([text_x, 56, min(w - 44, text_x + bw), 56 + max(64, bh)], radius=16, fill=(220, 28, 52, 242), outline=(*sec_rgb, 255), width=4)
+        draw.text((text_x + 26, 68), badge_text, fill=(255, 255, 255, 255), font=f_badge)
+        y_l1 = 154
 
-    # Split headline into 2 balanced punchy lines & auto-fit font strictly inside max_text_w
     words = [w_tok for w_tok in headline.strip().split() if w_tok][:5]
     if not _contains_devanagari(headline):
         words = [w_tok.upper() for w_tok in words]
     if len(words) <= 1:
-        line1 = words[0] if words else "HIDDEN TRUTH!"
-        line2 = ""
+        line1, line2 = (words[0] if words else "HOW IT WORKS"), ""
     elif len(words) == 2:
         line1, line2 = words[0], words[1]
     else:
         mid = (len(words) + 1) // 2
-        line1 = " ".join(words[:mid])
-        line2 = " ".join(words[mid:])
+        line1, line2 = " ".join(words[:mid]), " ".join(words[mid:])
 
-    def _fit_font(text_line: str, start_sz: int = 128, min_sz: int = 58) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    def _fit_font(text_line: str, start_sz: int = 164, min_sz: int = 64) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         sz = start_sz
         while sz > min_sz:
             fnt = _load_bold_font(sz, text=text_line)
-            tw = draw.textbbox((0, 0), text_line, font=fnt)[2]
-            if tw <= max_text_w:
+            if draw.textbbox((0, 0), text_line, font=fnt)[2] <= max_text_w:
                 return fnt
             sz -= 6
         return _load_bold_font(min_sz, text=text_line)
 
-    f_line1 = _fit_font(line1, 132)
-    y_l1 = 152
-    canvas = _draw_glowing_text(
-        canvas,
-        (text_x, y_l1),
-        line1,
-        f_line1,
-        fill_rgba=(255, 236, 40, 255),
-        glow_rgb=sec_rgb,
-        glow_radius=14,
-    )
+    f_line1 = _fit_font(line1, 168)
+    l1_h = draw.textbbox((0, 0), line1, font=f_line1)[3]
+    _draw_bold_outlined_text(canvas, (text_x, y_l1), line1, f_line1, fill_rgba=(255, 255, 255, 255), stroke_width=13)
     if line2:
-        f_line2 = _fit_font(line2, 122)
-        l1_h = draw.textbbox((0, 0), line1, font=f_line1)[3]
-        canvas = _draw_glowing_text(
-            canvas,
-            (text_x, y_l1 + l1_h + 24),
-            line2,
-            f_line2,
-            fill_rgba=(255, 255, 255, 255),
-            glow_rgb=acc_rgb,
-            glow_radius=14,
-        )
+        f_line2 = _fit_font(line2, 168)
+        _draw_bold_outlined_text(canvas, (text_x, y_l1 + l1_h + 24), line2, f_line2, fill_rgba=(255, 224, 52, 255), stroke_width=13)
 
-    # High-CTR bottom curiosity kicker pill (tightly fitted, bold casual hook — NEVER formal title!)
-    draw2 = ImageDraw.Draw(canvas, "RGBA")
-    strap_y = h - 134
-    strap_txt = _craft_high_ctr_bottom_kicker(topic, headline, niche, bottom_hook=bottom_hook, config=config)
-    strap_max_w = max(260, min(w - 64, text_x + max_text_w + 80) - text_x - 68)
-    f_strap = _fit_font(strap_txt, 42, 24)
-    while len(strap_txt) > 12 and draw2.textbbox((0, 0), strap_txt, font=f_strap)[2] > strap_max_w:
-        strap_txt = strap_txt[:-4].rstrip() + "..."
-    st_box = draw2.textbbox((0, 0), strap_txt, font=f_strap)
-    st_w = st_box[2] - st_box[0]
-    st_h = st_box[3] - st_box[1]
-    pill_h = max(78, st_h + 34)
-    pill_right = min(w - 44, text_x + st_w + 76)
-    draw2.rounded_rectangle(
-        [text_x, strap_y, pill_right, strap_y + pill_h],
-        radius=18,
-        fill=(10, 16, 30, 236),
-        outline=(*sec_rgb, 248),
-        width=4,
-    )
-    # Bright glowing left accent bar inside pill for punchy visual hierarchy
-    draw2.rounded_rectangle(
-        [text_x + 12, strap_y + 14, text_x + 21, strap_y + pill_h - 14],
-        radius=4,
-        fill=(*sec_rgb, 255),
-    )
-    st_tx = text_x + 36 - st_box[0]
-    st_ty = strap_y + (pill_h - st_h) // 2 - st_box[1]
-    draw2.text((st_tx + 2, st_ty + 2), strap_txt, fill=(0, 0, 0, 190), font=f_strap)
-    draw2.text((st_tx, st_ty), strap_txt, fill=(255, 255, 255, 255), font=f_strap)
+    if show_bottom_hook:
+        strap_txt = _craft_high_ctr_bottom_kicker(topic, headline, niche, bottom_hook=bottom_hook, config=config)
+        f_strap = _fit_font(strap_txt, 54, 30)
+        _draw_bold_outlined_text(canvas, (text_x, h - 120), strap_txt, f_strap, fill_rgba=(255, 255, 255, 255), stroke_width=7)
     return canvas
 
 
@@ -1325,18 +1291,17 @@ def _call_ai_image_generation(
             )
         return None, ""
 
-    # Enforce zero foreign glyphs; preserve stylized art (comic/anime/3D cartoon) without forcing live-action photo!
+    # Enforce zero foreign glyphs; preserve stylized art AND crisp modern explainer photography cleanly!
     p_low = (prompt or "").lower()
     is_stylized_prompt = any(k in p_low for k in ("comic", "graphic novel", "anime", "cel-shaded", "3d stylized", "pixar", "little krishna"))
     if is_stylized_prompt:
         guarded_prompt = (
-            f"{prompt} Ultra-crisp vibrant theatrical poster artwork, dramatic rim lighting, zero flat wireframe grids. "
+            f"{prompt} Ultra-crisp vibrant theatrical poster artwork, clean clear lighting, zero flat wireframe grids. "
             f"NEVER render Chinese, Mandarin, Japanese, Korean, or gibberish symbols anywhere."
         )
     else:
         guarded_prompt = (
-            f"{prompt} Shot on ARRI Alexa 65 theatrical poster photography, sculpted volumetric rim lighting, "
-            f"rich shallow depth of field, zero flat 2D clipart or wireframe grids. "
+            f"{prompt} Ultra-crisp high-contrast commercial editorial visual, sharp focus, clean bright readability on mobile. "
             f"NEVER render Chinese, Mandarin, Japanese, Korean, or gibberish symbols anywhere."
         )
     prompt = guarded_prompt
@@ -1492,10 +1457,10 @@ def generate_high_ctr_thumbnail(
                         )
                     else:
                         prompt = (
-                            f"Create a breathtaking, dramatic 9:16 VERTICAL portrait cinematic photograph representing '{topic}' ({niche}). "
-                            f"Center the main dramatic glowing focal subject prominently across the middle and lower-center of the vertical frame: {graphic_concept}. "
-                            f"Visual style: {prof['visual_style']}. Keep the top 30% as deep dark dramatic atmospheric sky/bokeh with clean negative space. "
-                            f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere."
+                            f"Ultra-high-CTR clean 9:16 VERTICAL portrait YouTube Shorts cover directly depicting '{topic}' ({niche}). "
+                            f"LITERAL 0.3-SECOND MEANING: Show ONE crisp, bright, instantly recognizable focal subject centered cleanly: {graphic_concept}. "
+                            f"Keep the top 28% uncluttered for bold title text. "
+                            f"STRICTLY NO abstract metaphors (NO gavels, NO scales, NO burning books, NO floating cubes) and ZERO text, letters, or badges anywhere."
                         )
             elif has_hindi_script:
                 if is_comic_thumb:
@@ -1529,11 +1494,13 @@ def generate_high_ctr_thumbnail(
                     )
                 else:
                     prompt = (
-                        f"Create a breathtaking, dramatic 16:9 widescreen cinematic photograph representing '{topic}' ({niche}). "
-                        f"Place the main glowing visual focal subject prominently on the right half: {graphic_concept}. "
-                        f"Visual style: {prof['visual_style']}. Keep the left half as deep dark atmospheric bokeh "
-                        f"with subtle rim glow and minimal visual clutter. "
-                        f"STRICTLY PURE PHOTOGRAPHIC ARTWORK ONLY — zero letters, zero words, zero labels, zero captions anywhere in the frame."
+                        f"Ultra-high-CTR clean 16:9 widescreen YouTube explainer thumbnail photograph directly depicting '{topic}' ({niche}). "
+                        f"LITERAL 0.3-SECOND MEANING (CRITICAL): Show ONE instantly recognizable real-world subject, before/after 50/50 split transformation, "
+                        f"clean product/robot/machine, or clear visual contrast directly matching '{topic}': {graphic_concept}. "
+                        f"Bright crisp studio contrast, simple uncluttered background, sharp mobile readability. "
+                        f"STRICTLY NO abstract poetic metaphors (NO judge gavels, NO brass scales, NO burning books, NO floating stone cubes, "
+                        f"NO crowns, NO weird multi-animal hallucinations, NO glass panes in space). "
+                        f"STRICTLY PURE TEXTLESS ARTWORK — zero letters, zero words, zero badges, zero labels, zero captions anywhere in the frame."
                     )
             raw_bytes, eng = _call_ai_image_generation(
                 prompt=f"{continuity_prefix}{prompt}",

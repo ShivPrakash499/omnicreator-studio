@@ -3034,8 +3034,15 @@ def run_agent3_media_pipeline(
 
     zero_cost_backdrop: Optional[Path] = video_visual_ref if (is_zero_cost_mode and not (custom_t16 and custom_t16.exists())) else None
     scene1_vis_hint = (scenes[0].visual_prompt_veo_omni or "").strip()[:180] if scenes else ""
+    # Switch Stage 2 thumbnails OFF Google Flow's single-tab queue (~4.8 min!) onto fast
+    # Vertex Nano Banana 3 (~15-20s for both 16:9 + 9:16!) whenever cloud credentials exist.
+    thumb_prefer_flow = bool(is_zero_cost_mode and not cfg.has_valid_gemini_key)
+    is_stylized_ch = is_stylized_animation_preset(cinema_preset)
+    # Only anchor AI thumbnails to Scene 1's backdrop for stylized comic/mythic channels
+    # (prevents abstract Scene 1 backdrops from leaking bizarre metaphors onto US explainer thumbnails!).
+    thumb_ai_video_ref = video_visual_ref if (is_stylized_ch or thumb_prefer_flow) else None
     aligned_thumb_concept = (agent1.thumbnail_graphic_concept or "").strip()
-    if scene1_vis_hint and scene1_vis_hint.lower()[:40] not in aligned_thumb_concept.lower():
+    if is_stylized_ch and scene1_vis_hint and scene1_vis_hint.lower()[:40] not in aligned_thumb_concept.lower():
         aligned_thumb_concept = (
             f"{aligned_thumb_concept} (Directly aligned with opening video visual: {scene1_vis_hint})"
             if aligned_thumb_concept
@@ -3082,10 +3089,10 @@ def run_agent3_media_pipeline(
                 config=cfg,
                 use_ai_image_api=use_ai_thumbnail,
                 custom_backdrop_path=zero_cost_backdrop,
-                video_reference_image_path=video_visual_ref,
+                video_reference_image_path=thumb_ai_video_ref,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
-                prefer_flow_local=is_zero_cost_mode,
+                prefer_flow_local=thumb_prefer_flow,
                 cinema_preset=cinema_preset,
                 aspect_ratio="9:16",
             )
@@ -3127,10 +3134,10 @@ def run_agent3_media_pipeline(
                 config=cfg,
                 use_ai_image_api=use_ai_thumbnail,
                 custom_backdrop_path=zero_cost_backdrop,
-                video_reference_image_path=video_visual_ref,
+                video_reference_image_path=thumb_ai_video_ref,
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
-                prefer_flow_local=is_zero_cost_mode,
+                prefer_flow_local=thumb_prefer_flow,
                 cinema_preset=cinema_preset,
                 aspect_ratio="16:9",
             )
@@ -3164,10 +3171,10 @@ def run_agent3_media_pipeline(
                 config=cfg,
                 use_ai_image_api=use_ai_thumbnail,
                 custom_backdrop_path=t9_backdrop,
-                video_reference_image_path=(video_visual_ref or t9_backdrop),
+                video_reference_image_path=(thumb_ai_video_ref or t9_backdrop),
                 nano_banana_tier=nano_banana_tier,
                 flow_mcp_url=flow_mcp_url,
-                prefer_flow_local=is_zero_cost_mode,
+                prefer_flow_local=thumb_prefer_flow,
                 cinema_preset=cinema_preset,
                 aspect_ratio="9:16",
             )
