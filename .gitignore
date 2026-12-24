@@ -15,5 +15,9 @@ storage/*.db-wal
 storage/*.log
 storage/projects/
 storage/sfx_cache/
+storage/channel_branding/
+storage/channel_cast/
+storage/channel_intros/
+renders_demo/
 threejs_studio/node_modules/
 threejs_studio/.cache/

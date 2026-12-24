@@ -740,6 +740,8 @@ def generate_progressive_blueprint_chain(
                 prefer_flow_local=mcp_ok,
                 aspect_ratio=(aspect_ratio or "16:9"),
             )
+            if mcp_ok and _eng and "flow" not in str(_eng).lower():
+                mcp_ok = False
             if raw_bytes and len(raw_bytes) > 8192:
                 out_png.write_bytes(raw_bytes)
                 prev_png = out_png
@@ -1614,6 +1616,7 @@ def run_threejs_batch_pipeline(
     bd_aspect_ratio = "9:16" if int(height) > int(width) else "16:9"
     prefetcher: Optional[FlowBackdropBatchPrefetcher] = None
     progressive_ready: Dict[int, Path] = {}
+    bd_groups: List[Any] = []
     if nb_scenes and is_progressive_blueprint_theme(ch_theme_batch):
         chains = group_scenes_for_progressive_chains(nb_scenes, max_chain_len=3)
         summary["backdrop_plates_planned"] = len(nb_scenes)
