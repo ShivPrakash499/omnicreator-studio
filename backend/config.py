@@ -2667,3 +2667,63 @@ def format_timestamp(seconds: float) -> str:
     if hrs > 0:
         return f"{hrs:02d}:{mins:02d}:{secs:02d}"
     return f"{mins:02d}:{secs:02d}"
+
+
+# ==============================================================================
+# REVERENT DEITY HONORIFICS POST-PROCESSOR (Scripts, Narration, Captions, Dubs)
+# ==============================================================================
+_DEV_B = r"(?<![\u0900-\u097F])"
+_DEV_E = r"(?![\u0900-\u097F])"
+
+_DEITY_HONORIFIC_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    # --- English rules (case-sensitive on exact title case so 'RAM'/'ram' are never touched) ---
+    (re.compile(r"\b(Bal|Baal)\s+(?!Shri\s+|Shree\s+|Sri\s+)Krishna\b"), r"\1 Shri Krishna"),
+    (re.compile(r"(?<!Shri )(?<!Shree )(?<!Sri )(?<!Bhagwan )(?<!Lord )(?<!Bal )(?<!Baal )(?<!Little )(?<!Radha )\bKrishna\b(?!paksha|Paksha)"), "Shri Krishna"),
+    (re.compile(r"(?<!Shri )(?<!Shree )(?<!Sri )(?<!Lord )(?<!Bhagwan )\bBalarama\b"), "Shri Balarama"),
+    (re.compile(r"(?<!Maa )(?<!Mata )(?<!Maiya )\bYashoda\b(?! Maa| Maiya| Ji)"), "Maa Yashoda"),
+    (re.compile(r"(?<!Maa )(?<!Mata )(?<!Shri )(?<!Shree )(?<!Sri )\bRadha\b(?! Rani| Ji|-| Krishna| Shri)"), "Radha Rani"),
+    (re.compile(r"(?<!Shri )(?<!Shree )(?<!Sri )(?<!Lord )(?<!Bhagwan )(?<!Bal )(?<!Baal )\bHanuman\b(?! Ji| Chalisa| Jayanti)"), "Shri Hanuman"),
+    (re.compile(r"(?<!Bhagwan )(?<!Lord )(?<!Shri )(?<!Shree )(?<!Maha )\bShiva\b(?! Ji| ji|ling|ratri| Puran|puran)"), "Bhagwan Shiv"),
+    (re.compile(r"(?<!Bhagwan )(?<!Lord )(?<!Shri )(?<!Shree )(?<!Maha )\bVishnu\b(?! Puran|puran| Ji)"), "Bhagwan Vishnu"),
+    (re.compile(r"(?<!Lord )(?<!Bhagwan )(?<!Shri )(?<!Shree )\bBrahma\b(?! Ji| Vimohana|stra|nd|charya| Puran)"), "Lord Brahma"),
+    (re.compile(r"(?<!Lord )(?<!Devraj )(?<!Bhagwan )\bIndra\b(?! Dev| dev|prastha|dhanush|jal|loka| Ji)"), "Indra Dev"),
+    (re.compile(r"(?<!Shri )(?<!Shree )(?<!Sri )(?<!Lord )(?<!Bhagwan )\b(Ganesha|Ganesh)\b(?! Ji| Chaturthi| Utsav)"), "Shri Ganesh"),
+    (re.compile(r"(?<!Maa )(?<!Mata )(?<!Devi )(?<!Goddess )\bDurga\b(?! Maa| Puja| Ji)"), "Maa Durga"),
+    (re.compile(r"(?<!Maa )(?<!Mata )(?<!Devi )(?<!Goddess )\bLakshmi\b(?! Maa| Puja| Ji)"), "Maa Lakshmi"),
+    (re.compile(r"(?<!Maa )(?<!Mata )(?<!Devi )(?<!Goddess )\bSaraswati\b(?! Maa| Puja| Ji)"), "Maa Saraswati"),
+    (re.compile(r"(?<!Maa )(?<!Mata )(?<!Devi )\bSita\b(?! Ram| Maa| Mata| Ji)"), "Mata Sita"),
+    # --- Hindi / Devanagari rules (strict Devanagari boundaries prevent mangling रामायण, शिवलिंग, ब्रह्मांड, etc.) ---
+    (re.compile(rf"{_DEV_B}बाल\s+कृष्ण{_DEV_E}"), "बाल श्रीकृष्ण"),
+    (re.compile(rf"(?<!श्री )(?<!बाल )(?<!भगवान )(?<!प्रभु )(?<!राधा ){_DEV_B}कृष्ण{_DEV_E}"), "श्रीकृष्ण"),
+    (re.compile(rf"(?<!श्री ){_DEV_B}बलराम{_DEV_E}(?!\s+जी)"), "बलराम जी"),
+    (re.compile(rf"(?<!माँ )(?<!माता )(?<!मैया ){_DEV_B}यशोदा{_DEV_E}(?!\s+(?:मैया|माँ|जी))"), "माँ यशोदा"),
+    (re.compile(rf"(?<!श्री )(?<!माँ ){_DEV_B}राधा{_DEV_E}(?!\s+(?:रानी|जी|कृष्ण)|-)"), "राधा रानी"),
+    (re.compile(rf"(?<!श्री )(?<!बाल )(?<!भगवान ){_DEV_B}हनुमान{_DEV_E}(?!\s+(?:जी|चालीसा|जयंती))"), "हनुमान जी"),
+    (re.compile(rf"(?<!भगवान )(?<!श्री )(?<!प्रभु ){_DEV_B}शिव{_DEV_E}(?!\s+(?:जी|शंभू|पुराण))"), "भगवान शिव"),
+    (re.compile(rf"(?<!भगवान )(?<!श्री )(?<!प्रभु ){_DEV_B}विष्णु{_DEV_E}(?!\s+(?:जी|पुराण))"), "भगवान विष्णु"),
+    (re.compile(rf"(?<!भगवान )(?<!श्री )(?<!प्रभु ){_DEV_B}ब्रह्मा{_DEV_E}(?!\s+जी)"), "ब्रह्मा जी"),
+    (re.compile(rf"(?<!देवराज )(?<!भगवान ){_DEV_B}इंद्र{_DEV_E}(?!\s+(?:देव|जी))"), "इंद्र देव"),
+    (re.compile(rf"(?<!श्री )(?<!भगवान ){_DEV_B}गणेश{_DEV_E}(?!\s+(?:जी|चतुर्थी|उत्सव))"), "श्री गणेश जी"),
+    (re.compile(rf"(?<!माँ )(?<!माता )(?<!देवी ){_DEV_B}दुर्गा{_DEV_E}(?!\s+(?:माँ|पूजा|जी))"), "माँ दुर्गा"),
+    (re.compile(rf"(?<!श्री )(?<!प्रभु )(?<!भगवान )(?<!सीता )(?<!जय ){_DEV_B}राम{_DEV_E}(?!\s+(?:जी|राज्य))"), "प्रभु श्रीराम"),
+)
+
+_EN_RAM_RULE = re.compile(
+    r"(?<!Shri )(?<!Shree )(?<!Sri )(?<!Prabhu )(?<!Lord )(?<!Bhagwan )(?<!Bal )(?<!Baal )(?<!Parshu )(?<!Sita )(?<!Jai )(?<!Jay )\bRam\b(?! Ji|ayana|navami)"
+)
+
+
+def enforce_deity_honorifics(text: str, *, include_english_ram: bool = False) -> str:
+    """
+    Deterministically enforces respectful deity honorifics in English & Hindi/Devanagari
+    across scripts, TTS narration, ASS/SRT captions, and localized dubs.
+    Idempotent and safe around compound/tech words (RAM, Ramayana, रामायण, शिवलिंग, ब्रह्मांड).
+    """
+    out = str(text or "")
+    if not out:
+        return out
+    for pat, repl in _DEITY_HONORIFIC_RULES:
+        out = pat.sub(repl, out)
+    if include_english_ram:
+        out = _EN_RAM_RULE.sub("Shri Ram", out)
+    return out

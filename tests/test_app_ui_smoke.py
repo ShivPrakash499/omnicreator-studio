@@ -268,7 +268,7 @@ class AppUISmokeTests(unittest.TestCase):
             at.session_state["agent2_output"] = a2_d
             at.session_state["agent3_output"] = a3_d
 
-            for step in (1, 2, 3, 4):
+            for step in (1, 2, 3, 4, 5):
                 at.session_state["omni_step"] = step
                 at.run()
                 self.assertEqual(
@@ -279,10 +279,36 @@ class AppUISmokeTests(unittest.TestCase):
                 if step == 3:
                     chk_s3 = {c.key for c in at.checkbox if c.key}
                     self.assertIn("s3_cnb_use_avatar_proj_ui_smoke", chk_s3, "Missing Step 3 Use My Avatar checkbox")
+                if step == 4:
+                    # Confirm Thumbnail Regenerator & Step 5 Meta CTA button rendered cleanly on Step 4
+                    regen_btns = [b for b in at.button if (b.key or "").endswith("btn_regen_th_box_proj_ui_smoke")]
+                    self.assertTrue(regen_btns, "Thumbnail Regenerator button missing on Step 4")
+                    go_meta_btns = [b for b in at.button if b.key == "s4_go_step5_meta_proj_ui_smoke"]
+                    self.assertTrue(go_meta_btns, "Continue to Step 05 Meta button missing on Step 4")
 
-            # Confirm Thumbnail Regenerator rendered cleanly on Step 4
-            regen_btns = [b for b in at.button if (b.key or "").endswith("btn_regen_th_box_proj_ui_smoke")]
-            self.assertTrue(regen_btns, "Thumbnail Regenerator button missing on Step 4")
+            # Also smoke-test Step 5 WITH a connected Meta destination mapped to the channel
+            self.tmp_db.upsert_meta_destination(
+                dest_id="meta_smoke_1",
+                label="Test Smoke (@testsmoke)",
+                youtube_channel_id="UC_TEST_UI_SMOKE",
+                fb_page_id="1234567890",
+                fb_page_name="Test Smoke Page",
+                fb_page_access_token="TOK_SMOKE",
+                ig_user_id="178414000001",
+                ig_username="testsmoke",
+                ig_access_token="TOK_SMOKE",
+            )
+            at.session_state["omni_step"] = 5
+            at.run()
+            self.assertEqual(
+                len(at.exception),
+                0,
+                f"Step 5 (with Meta dest) raised exception: {[ (e.message, e.stack_trace) for e in at.exception ]}",
+            )
+            self.assertTrue(
+                any(b.key == "meta_btn_full_pack_proj_ui_smoke" for b in at.button),
+                "One-Click Full Meta Pack button missing on Step 5",
+            )
 
     def test_step1_language_switch_hinglish_to_english_refreshes_all_fields(self) -> None:
         mock_ch = [{"channel_id": "UC_TEST_UI_LANG", "channel_title": "Historic Channel", "source": "mock"}]

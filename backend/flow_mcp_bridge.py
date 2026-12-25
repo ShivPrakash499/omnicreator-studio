@@ -29,6 +29,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -42,6 +43,7 @@ from backend.config import (
     detect_scene_characters,
     format_flow_agent_memory_block,
     get_niche_profile,
+    is_comic_visual_preset,
     normalize_canonical_channel_id,
     parse_characters_from_bible,
     sanitize_policy_safe_visual_text,
@@ -515,13 +517,24 @@ def _build_clean_scene_prompt(
     visual_core = full_clean.split("Sound design:")[0].strip()
     visual_core = re.sub(r",?\s*no\s+dialogue", "", visual_core, flags=re.IGNORECASE).strip()
     ambient_cue = _clean_flow_ambient_sound_cue(sfx_c)
+    is_comic_mode = is_comic_visual_preset(cinema_preset)
+    style_guard = (
+        "STYLE GUARD: Clean full-bleed edge-to-edge 2D Amar Chitra Katha Indian comic book watercolor cartoon illustration, "
+        "crisp dark hand-inked outlines, luminous watercolor & gouache shading, expressive warm stylized faces, "
+        "rich timeless Vedic colors, ZERO comic panel borders, ZERO white margins, ZERO speech bubbles, ZERO text, "
+        "ZERO 3D Pixar/CGI render, ZERO live-action photo, PG-13, no film camera, no modern gear, no watermarks."
+        if is_comic_mode
+        else (
+            "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, no video or film camera, "
+            "no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+        )
+    )
     return (
         f"{visual_core} "
         f"Ambient sound: {ambient_cue}, subtle natural environmental ambience only (no music, no narration). "
         f"Execution: Single unbroken continuous {int(duration_sec)}-second {aspect_label} theatrical shot with "
         f"lived-in natural micro-motion. "
-        "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, no video or film camera, "
-        "no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+        f"{style_guard}"
     )
 
 
@@ -532,9 +545,9 @@ def _apply_channel_cast_locks_to_parsed_chars(
     project_id: str,
 ) -> List[Dict[str, Any]]:
     """
-    Reuses canonical character name & locked visual bible from the channel-wide
-    `channel_characters` vault so Flow MCP keeps the exact same character identity
-    across ALL videos on a channel (e.g., Shri Krishna across DharmaGatha!).
+    Prioritizes Series-level locked cast from `series.bible_data` FIRST (so e.g. 8-year-old
+    Shri Balarama in the Bal Krishna series is NEVER overwritten by DharmaGatha's 40-year-old
+    Mahabharata Balarama!), then falls back to the channel-wide `channel_characters` vault.
     """
     if db is None or not project_id or not parsed_chars:
         return parsed_chars
@@ -542,26 +555,88 @@ def _apply_channel_cast_locks_to_parsed_chars(
         proj_rec = db.get_project(project_id)
         if not proj_rec:
             return parsed_chars
+        series_id = str(proj_rec.get("series_id") or "").strip()
+        series_chars: List[Dict[str, Any]] = []
+        if series_id:
+            try:
+                srec = db.get_series(series_id)
+                sb = (srec or {}).get("bible_data") if isinstance(srec, dict) else None
+                if isinstance(sb, dict):
+                    series_chars = [c for c in (sb.get("characters") or []) if isinstance(c, dict)]
+            except Exception as _s_exc:
+                logger.debug("Could not load series cast for '%s': %s", series_id, _s_exc)
+
         canon_cid = normalize_canonical_channel_id(
             str(proj_rec.get("target_channel_id") or ""),
             str(proj_rec.get("target_channel_title") or ""),
         )
-        if not canon_cid:
-            return parsed_chars
         out: List[Dict[str, Any]] = []
         for ch in parsed_chars:
             ch_copy = dict(ch)
+            c_name_low = str(ch_copy.get("name") or "").strip().lower()
+            c_name_norm = re.sub(r"[^a-z0-9]+", "", c_name_low)
             c_slug = canonical_character_slug(str(ch_copy.get("name") or ""))
-            locked = db.find_channel_character(canon_cid, c_slug, list(ch_copy.get("tokens") or []))
-            if locked and (locked.get("visual_bible") or "").strip():
-                ch_copy["description"] = str(locked["visual_bible"]).strip()
+            c_toks = [str(t).lower().strip() for t in (ch_copy.get("tokens") or []) if len(str(t).strip()) >= 4]
+
+            # Priority 1: Match against Series Bible cast (exact/normalized first, then token overlap)
+            matched_series: Optional[Dict[str, Any]] = None
+            for sc_entry in series_chars:
+                sn_low = str(sc_entry.get("name") or "").strip().lower()
+                sn_norm = re.sub(r"[^a-z0-9]+", "", sn_low)
+                if sn_low == c_name_low or (c_name_norm and sn_norm == c_name_norm):
+                    matched_series = sc_entry
+                    break
+            if matched_series is None and series_chars:
+                best_sc = None
+                best_score = 0
+                for sc_entry in series_chars:
+                    sn_low = str(sc_entry.get("name") or "").strip().lower()
+                    sn_toks = {t for t in re.findall(r"[a-z]{4,}", sn_low) if t not in ("shri", "lord", "devi", "mata")}
+                    # Also keep toddler/vrindavan qualifiers distinct when present in both names
+                    score = sum(1 for tok in c_toks if tok in sn_toks)
+                    if "toddler" in c_name_low and "toddler" in sn_low:
+                        score += 3
+                    if "vrindavan" in c_name_low and "vrindavan" in sn_low:
+                        score += 3
+                    if score > best_score:
+                        best_score = score
+                        best_sc = sc_entry
+                if best_sc is not None and best_score >= 1:
+                    matched_series = best_sc
+
+            if matched_series is not None:
+                s_desc = str(matched_series.get("visual_description") or "").strip()
+                s_pp = str(matched_series.get("portrait_prompt") or "").strip()
+                s_path = str(matched_series.get("portrait_path") or "").strip()
+                if s_desc:
+                    ch_copy["description"] = s_desc
+                if s_path:
+                    ch_copy["locked_portrait_path"] = s_path
                 ch_copy["canonical_slug"] = c_slug
-                ch_copy["locked_portrait_path"] = str(locked.get("portrait_path") or "")
-                ch_copy["portrait_prompt"] = (
-                    f"{ch_copy['portrait_prompt'].split(':')[0]}: "
-                    f"{locked['character_name']}, {ch_copy['description']}. "
-                    "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
-                )
+                ch_copy["series_cast_locked"] = True
+                if s_pp:
+                    ch_copy["portrait_prompt"] = s_pp
+                elif s_desc:
+                    ch_copy["portrait_prompt"] = (
+                        f"{ch_copy['portrait_prompt'].split(':')[0]}: "
+                        f"{matched_series.get('name') or ch_copy.get('name')}, {s_desc}. "
+                        "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
+                    )
+                out.append(ch_copy)
+                continue
+
+            # Priority 2: Channel-wide vault fallback (for non-series characters)
+            if canon_cid:
+                locked = db.find_channel_character(canon_cid, c_slug, list(ch_copy.get("tokens") or []))
+                if locked and (locked.get("visual_bible") or "").strip():
+                    ch_copy["description"] = str(locked["visual_bible"]).strip()
+                    ch_copy["canonical_slug"] = c_slug
+                    ch_copy["locked_portrait_path"] = str(locked.get("portrait_path") or "")
+                    ch_copy["portrait_prompt"] = (
+                        f"{ch_copy['portrait_prompt'].split(':')[0]}: "
+                        f"{locked['character_name']}, {ch_copy['description']}. "
+                        "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
+                    )
             out.append(ch_copy)
         return out
     except Exception:
@@ -797,11 +872,20 @@ def build_flow_mcp_zero_credit_image_payloads(
         )
         visual_core = full_clean.split("Sound design:")[0].strip()
         visual_core = re.sub(r",?\s*no\s+dialogue", "", visual_core, flags=re.IGNORECASE).strip()
-        prompt_text = (
-            f"Single ultra-detailed {aspect_lbl} cinema still frame. {visual_core} "
-            "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, "
-            "no film camera, no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
-        )
+        if is_comic_visual_preset(cinema_preset):
+            prompt_text = (
+                f"Single ultra-detailed {aspect_lbl} full-bleed 2D illustration. {visual_core} "
+                "STYLE GUARD: Clean full-bleed edge-to-edge 2D Amar Chitra Katha Indian comic book watercolor cartoon illustration, "
+                "crisp dark hand-inked outlines, luminous watercolor & gouache shading, expressive warm stylized faces, "
+                "rich timeless Vedic colors, ZERO comic panel borders, ZERO white margins, ZERO speech bubbles, ZERO text, "
+                "ZERO 3D Pixar/CGI render, ZERO live-action photo, PG-13, no film camera, no modern gear, no watermarks."
+            )
+        else:
+            prompt_text = (
+                f"Single ultra-detailed {aspect_lbl} cinema still frame. {visual_core} "
+                "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, "
+                "no film camera, no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+            )
 
         scene_chars = detect_scene_characters(
             f"{sc.visual_prompt_veo_omni or ''} {sc.on_screen_callout or ''}",
@@ -1912,6 +1996,7 @@ def run_flow_hybrid_cinema_pipeline(
     concurrency: int = 3,
     skip_attached_scenes: bool = True,
     generate_thumbnails: bool = True,
+    full_hybrid_anim: bool = False,
 ) -> Dict[str, Any]:
     """
     Highest-Quality Hybrid Cinema Pipeline powered by Google AI Ultra's included Google Flow MCP:
@@ -1966,12 +2051,14 @@ def run_flow_hybrid_cinema_pipeline(
         "characters_created": [],
         "characters_existing": [],
         "hero_video_scenes": [],
+        "veo_lite_scenes": [],
         "image_scenes": [],
         "scenes_attached": [],
         "scenes_failed": [],
         "thumb_16x9_path": "",
         "thumb_9x16_path": "",
         "total_credits_used": 0,
+        "quota_state": None,
     }
 
     # 1. Sync 0-Credit Locked Characters (+ Channel-Wide Cast Lock Vault!)
@@ -2035,23 +2122,71 @@ def run_flow_hybrid_cinema_pipeline(
 
     pending_hero: List[int] = []
     pending_imgs: List[int] = []
-    for sc in agent2.scenes:
-        s_idx = int(sc.scene_index)
-        has_local = (
-            sc.asset_mode == "custom_upload"
-            and bool((sc.custom_asset_path or "").strip())
-            and Path(str(sc.custom_asset_path)).exists()
-            and Path(str(sc.custom_asset_path)).stat().st_size > 16384
-        )
-        if skip_attached_scenes and has_local:
-            continue
-        if s_idx in hero_set:
-            pending_hero.append(s_idx)
-        else:
-            pending_imgs.append(s_idx)
+    pending_veo_i2v: set[int] = set()
+    quota_state: Optional[Dict[str, Any]] = None
 
-    # 3. Generate Hero Motion Video Clips (True 1080p Upscaled Cinema!)
+    if full_hybrid_anim:
+        from backend.hybrid_video_router import (
+            animate_image_via_vertex_veo_lite,
+            decide_scene_animation_backend,
+            get_quota_guardrail_status,
+        )
+
+        quota_state = get_quota_guardrail_status(db, flow_url=mcp.base_url, query_flow_live=True)
+        summary["quota_state"] = quota_state
+        flow_cr_left = quota_state.get("flow_credits_remaining")
+        flow_floor = int(quota_state.get("flow_floor") or 1500)
+        for sc in agent2.scenes:
+            s_idx = int(sc.scene_index)
+            has_local = (
+                sc.asset_mode == "custom_upload"
+                and bool((sc.custom_asset_path or "").strip())
+                and Path(str(sc.custom_asset_path)).exists()
+                and Path(str(sc.custom_asset_path)).stat().st_size > 16384
+            )
+            if skip_attached_scenes and has_local:
+                continue
+            choice = decide_scene_animation_backend(sc, quota_state)
+            if choice == "flow_omni_360p":
+                if flow_cr_left is None or (flow_cr_left - 8) >= flow_floor:
+                    pending_hero.append(s_idx)
+                    if flow_cr_left is not None:
+                        flow_cr_left -= 8
+                elif quota_state.get("vertex_allowed"):
+                    pending_imgs.append(s_idx)
+                    pending_veo_i2v.add(s_idx)
+                else:
+                    pending_imgs.append(s_idx)
+            elif choice == "vertex_veo_lite":
+                pending_imgs.append(s_idx)
+                pending_veo_i2v.add(s_idx)
+            else:
+                pending_imgs.append(s_idx)
+        _report(
+            15,
+            f"Hybrid Router plan: {len(pending_hero)} Flow Omni 360p clip(s) + "
+            f"{len(pending_veo_i2v)} Vertex Veo 3.1 Lite 720p I2V clip(s) + "
+            f"{max(0, len(pending_imgs) - len(pending_veo_i2v))} 2K still fallback(s).",
+        )
+    else:
+        for sc in agent2.scenes:
+            s_idx = int(sc.scene_index)
+            has_local = (
+                sc.asset_mode == "custom_upload"
+                and bool((sc.custom_asset_path or "").strip())
+                and Path(str(sc.custom_asset_path)).exists()
+                and Path(str(sc.custom_asset_path)).stat().st_size > 16384
+            )
+            if skip_attached_scenes and has_local:
+                continue
+            if s_idx in hero_set:
+                pending_hero.append(s_idx)
+            else:
+                pending_imgs.append(s_idx)
+
+    # 3. Generate Hero Motion Video Clips (True 1080p/720p Upscaled Cinema!)
     if pending_hero:
+        eff_hero_max_cr = min(hero_max_credits, 15) if full_hybrid_anim else hero_max_credits
         h_indices, h_payloads = build_flow_mcp_scene_payloads(
             agent1=agent1,
             agent2=agent2,
@@ -2059,7 +2194,7 @@ def run_flow_hybrid_cinema_pipeline(
             video_model=hero_video_model,
             duration_sec=hero_duration_sec,
             resolution=hero_resolution,
-            max_credits=hero_max_credits,
+            max_credits=eff_hero_max_cr,
             download_quality=download_quality,
             chain_previous=False,
             scene_indices=pending_hero,
@@ -2109,8 +2244,10 @@ def run_flow_hybrid_cinema_pipeline(
         for fj in fin_h:
             s_idx = h_map.get(str(fj.get("id", "")))
             if fj.get("status") != "done" and s_idx is not None and s_idx not in summary["scenes_attached"]:
-                # Gracefully degrade any failed hero clip to a 0-credit 2K still so production never stalls!
+                # Gracefully degrade any failed hero clip to a 0-credit 2K still (+ optional Vertex I2V) so production never stalls!
                 pending_imgs.append(s_idx)
+                if full_hybrid_anim and quota_state and quota_state.get("vertex_allowed"):
+                    pending_veo_i2v.add(s_idx)
 
     # 4. Generate 0-Credit 2K Nano Banana Stills for Remaining Scenes
     pending_imgs = sorted(set(pending_imgs))
@@ -2168,6 +2305,85 @@ def run_flow_hybrid_cinema_pipeline(
             if fj.get("status") != "done" and s_idx is not None:
                 summary["scenes_failed"].append({"scene_index": s_idx, "error": fj.get("error") or fj.get("note") or ""})
 
+    # 4B. Full Hybrid Animation: Animate designated 2K Flow panels via Vertex AI Veo 3.1 Lite (720p silent I2V)
+    if full_hybrid_anim and pending_veo_i2v:
+        from backend.hybrid_video_router import animate_image_via_vertex_veo_lite
+
+        veo_targets: List[Tuple[int, Path, str, Path]] = []
+        for s_idx in sorted(pending_veo_i2v):
+            if s_idx in summary["hero_video_scenes"]:
+                continue
+            pos = scenes_by_idx.get(s_idx)
+            if pos is None:
+                continue
+            png_cand = custom_dir / f"scene_{s_idx:03d}_flow_img.png"
+            if not png_cand.exists() or png_cand.stat().st_size <= 16384:
+                continue
+            sc_dict = upd_a2["scenes"][pos]
+            raw_vp = str(sc_dict.get("visual_prompt_veo_omni") or "").strip()
+            cam_c = str(sc_dict.get("camera_and_lighting_cue") or "").strip()
+            anim_prompt = (
+                f"Smooth gentle 2D hand-inked Amar Chitra Katha watercolor cartoon animation bringing this exact "
+                f"full-bleed illustration to life with subtle character blinking, warm breathing, flowing silk, "
+                f"and drifting light. {raw_vp} {cam_c} "
+                "Keep identical character faces, proportions, outfits, colors, and crisp dark ink outlines edge-to-edge. "
+                "ZERO comic panel borders, ZERO white margins, ZERO speech bubbles, ZERO text, ZERO 3D CGI."
+                if is_comic_visual_preset(cinema_preset)
+                else f"Smooth cinematic animation bringing this exact frame to life. {raw_vp} {cam_c} ZERO text, ZERO watermarks."
+            )
+            out_mp4 = custom_dir / f"scene_{s_idx:03d}_veo_lite.mp4"
+            veo_targets.append((s_idx, png_cand, anim_prompt, out_mp4))
+
+        if veo_targets:
+            _report(86, f"Animating {len(veo_targets)} 2K panel(s) via Vertex AI Veo 3.1 Lite 720p I2V...")
+            _veo_lock = threading.Lock()
+            _veo_done = 0
+
+            def _run_veo_one(item: Tuple[int, Path, str, Path]) -> Tuple[int, Optional[Path], str]:
+                s_i, src_p, pr_txt, dst_m = item
+                try:
+                    res_p, backend_tag = animate_image_via_vertex_veo_lite(
+                        src_p,
+                        pr_txt,
+                        dst_m,
+                        project_id=project_id,
+                        duration_sec=8,
+                        aspect_ratio=flow_ar,
+                        resolution="720p",
+                        db=db,
+                    )
+                    return s_i, res_p, backend_tag
+                except Exception as exc:
+                    return s_i, None, str(exc)
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futs = [pool.submit(_run_veo_one, vt) for vt in veo_targets]
+                for fut in as_completed(futs):
+                    s_i, res_p, info_txt = fut.result()
+                    with _veo_lock:
+                        _veo_done += 1
+                        if res_p is not None and res_p.exists() and res_p.stat().st_size > 16384:
+                            pos = scenes_by_idx.get(s_i)
+                            if pos is not None:
+                                upd_a2["scenes"][pos]["custom_asset_path"] = str(res_p)
+                                upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
+                                if db is not None:
+                                    db.update_project_stage(project_id, agent2_data=upd_a2)
+                            if s_i not in summary["veo_lite_scenes"]:
+                                summary["veo_lite_scenes"].append(s_i)
+                            if s_i not in summary["scenes_attached"]:
+                                summary["scenes_attached"].append(s_i)
+                            logger.info("[FlowHybrid %s] Scene %02d upgraded via %s", project_id[:8], s_i, info_txt)
+                        else:
+                            logger.warning(
+                                "[FlowHybrid %s] Scene %02d Veo Lite I2V kept 2K PNG fallback: %s",
+                                project_id[:8], s_i, info_txt[:180],
+                            )
+                        _report(
+                            86 + int((_veo_done / max(1, len(veo_targets))) * 4),
+                            f"Vertex Veo Lite I2V ({_veo_done}/{len(veo_targets)})",
+                        )
+
     # 5. Generate 0-Credit 2K 16:9 + 9:16 Thumbnails (anchored to the actual video's generated 2K still!)
     if generate_thumbnails:
         hyb_video_ref: Optional[Path] = next(
@@ -2214,12 +2430,14 @@ def run_flow_hybrid_cinema_pipeline(
                 logger.warning("Flow Hybrid Cinema thumbnails fell back: %s", exc)
 
     summary["hero_video_scenes"] = sorted(summary["hero_video_scenes"])
+    summary["veo_lite_scenes"] = sorted(summary["veo_lite_scenes"])
     summary["image_scenes"] = sorted(summary["image_scenes"])
     summary["scenes_attached"] = sorted(summary["scenes_attached"])
     summary["updated_agent2"] = upd_a2
     _report(
         99,
         f"Flow Hybrid Cinema ready! {len(summary['hero_video_scenes'])} hero video(s) + "
+        f"{len(summary['veo_lite_scenes'])} Veo Lite I2V clip(s) + "
         f"{len(summary['image_scenes'])} 2K panel(s) attached ({summary['total_credits_used']} Flow cr).",
     )
     return summary

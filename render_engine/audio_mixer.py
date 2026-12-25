@@ -43,6 +43,7 @@ from backend.config import (
     VERTEX_LYRIA_MODEL,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    enforce_deity_honorifics,
     get_bgm_preset_prompt,
     get_genai_client,
     get_language_voice_profile,
@@ -424,6 +425,10 @@ def synthesize_scene_voiceover(
       for Opening Hook & Climax scenes to compel viewers to stay on the video!
     """
     cfg = config or OmniStudioConfig()
+    # Guarantee respectful deity honorifics in spoken narration even for legacy/edited scripts
+    _is_dev_lang = any(k in (language_tone or "").lower() for k in ("hindi", "devotion", "sanskrit", "myth"))
+    voiceover_text = enforce_deity_honorifics(voiceover_text, include_english_ram=_is_dev_lang)
+    ssml_voice_cues = enforce_deity_honorifics(ssml_voice_cues, include_english_ram=_is_dev_lang)
     eff_delivery = "hook_climax_hype" if str(delivery_mode or "").strip().lower() in ("hook_climax_hype", "hook", "climax", "hype", "marketing") else "standard"
     vprof = dict(get_language_voice_profile(language_tone))
     if voice_override and str(voice_override).strip():
@@ -851,7 +856,7 @@ def _infer_character_archetype(speaker_name: str, *, role_hint: str = "", charac
     # 1. Explicit child/boy speakers FIRST (NEVER match 'youthful' in adult character descriptions!)
     if any(
         k in spk_low
-        for k in ("little krishna", "bal krishna", "baal krishna", "bal hanuman", "baal hanuman", "child", "kid", "kanha", "कान्हा", "बाल कृष्ण", "बाल हनुमान")
+        for k in ("little krishna", "bal shri krishna", "baal shri krishna", "bal krishna", "baal krishna", "bal shri hanuman", "bal hanuman", "baal hanuman", "child", "kid", "kanha", "कान्हा", "बाल श्रीकृष्ण", "बाल श्री कृष्ण", "बाल कृष्ण", "बाल श्री हनुमान", "बाल हनुमान")
     ):
         return "youth"
 
@@ -1174,7 +1179,7 @@ def synthesize_multi_speaker_scene_voiceover(
         # Locked toddler Kanhaiya voice (User-approved Option 2: Achernar + coupled formant/pitch lift)
         is_toddler_krishna = any(
             tok in sl
-            for tok in ("bal krishna", "bal_krishna", "little krishna", "toddler krishna", "kanhaiya", "kanha", "बाल कृष्ण", "कन्हैया", "कान्हा", "नन्हे कृष्ण")
+            for tok in ("bal shri krishna", "baal shri krishna", "bal_shri_krishna", "bal krishna", "bal_krishna", "little krishna", "toddler krishna", "kanhaiya", "kanha", "बाल श्रीकृष्ण", "बाल श्री कृष्ण", "बाल कृष्ण", "कन्हैया", "कान्हा", "नन्हे कृष्ण")
         )
         v_override = "Achernar" if is_toddler_krishna else prof.get("gemini_voice")
         eq_override = (

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.config import TRANSCRIBE_MODEL, OmniStudioConfig, call_interaction_with_fallback, get_genai_client
+from backend.config import TRANSCRIBE_MODEL, OmniStudioConfig, call_interaction_with_fallback, enforce_deity_honorifics, get_genai_client
 
 logger = logging.getLogger("omni_studio.subtitle_engine")
 
@@ -105,6 +105,7 @@ def _clean_spoken_text(text: str) -> str:
     cleaned = re.sub(r"<(?:short\s+|long\s+)?pause>", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[[^\]]+\]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = enforce_deity_honorifics(cleaned)
     return cleaned
 
 

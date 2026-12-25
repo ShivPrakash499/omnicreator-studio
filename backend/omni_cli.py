@@ -78,6 +78,7 @@ from backend.meta_publisher import (
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output
 from backend.global_localization import run_channel_global_localization
 from backend.publish_all import (
+    discover_meta_publishable_projects,
     list_endscreen_plans,
     list_pending_studio_tasks,
     mark_studio_task,
@@ -237,6 +238,16 @@ def cmd_create_project(args: argparse.Namespace, cfg: OmniStudioConfig, db: Omni
     mins = float(args.minutes) if args.minutes is not None else (
         0.75 if fmt == "short_only" else float(defaults["default_target_minutes"])
     )
+    playlist_id_val = (getattr(args, "playlist_id", "") or "").strip()
+    playlist_title_val = (args.playlist or "").strip()
+    if playlist_title_val and not playlist_id_val:
+        try:
+            for _pl in list_user_youtube_playlists(cfg, db, channel_id=cid):
+                if str(_pl.get("title") or "").strip().lower() == playlist_title_val.lower():
+                    playlist_id_val = str(_pl.get("id") or "").strip()
+                    break
+        except Exception:
+            pass
     pid = db.create_project(
         topic=topic,
         niche=niche,
@@ -245,7 +256,8 @@ def cmd_create_project(args: argparse.Namespace, cfg: OmniStudioConfig, db: Omni
         video_format=fmt,
         target_channel_id=cid,
         target_channel_title=title,
-        target_playlist_title=(args.playlist or "").strip(),
+        target_playlist_id=playlist_id_val,
+        target_playlist_title=playlist_title_val,
         series_id=(args.series_id or "").strip(),
         episode_number=int(args.episode or 0),
     )
@@ -439,6 +451,7 @@ def cmd_flow_hybrid(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDat
         concurrency=int(args.concurrency),
         skip_attached_scenes=not bool(args.force),
         generate_thumbnails=not bool(args.no_thumbnails),
+        full_hybrid_anim=bool(getattr(args, "full_hybrid_anim", False)),
     )
     summary.pop("updated_agent2", None)
     return {"ok": True, "project_id": args.project_id, **summary}
@@ -945,7 +958,23 @@ def cmd_publish_all(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDat
         api_captions=bool(args.api_captions),
         max_projects=int(args.max_projects or 0),
         include_cloud=not bool(args.no_cloud),
+        include_meta=not bool(args.skip_meta),
+        meta_only=bool(args.meta_only),
+        meta_mode=str(args.meta_mode or "published"),
     )
+
+
+def cmd_meta_pending(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    pids = [p.strip() for p in (args.project_ids or "").split(",") if p.strip()]
+    return {
+        "ok": True,
+        **discover_meta_publishable_projects(
+            db,
+            channel_query=args.channel or "",
+            project_ids=pids or None,
+            include_cloud=not bool(args.no_cloud),
+        ),
+    }
 
 
 def cmd_studio_pending(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
@@ -985,6 +1014,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cr.add_argument("--minutes", type=float, default=None)
     p_cr.add_argument("--format", default="long_and_short", choices=["long_and_short", "short_only"])
     p_cr.add_argument("--playlist", default="")
+    p_cr.add_argument("--playlist-id", default="")
     p_cr.add_argument("--todo-id", default="")
     p_cr.add_argument("--series-id", default="")
     p_cr.add_argument("--episode", type=int, default=0)
@@ -1020,6 +1050,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fh.add_argument("--no-hero", action="store_true")
     p_fh.add_argument("--no-thumbnails", action="store_true")
     p_fh.add_argument("--force", action="store_true")
+    p_fh.add_argument("--full-hybrid-anim", action="store_true", default=False, help="Route every scene via hybrid_video_router (Flow Omni 1.2 Flash 360p upscaled + Vertex Veo 3.1 Lite 720p I2V).")
 
     p_rm = sub.add_parser("render-motion")
     p_rm.add_argument("--project-id", required=True)
@@ -1109,7 +1140,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lz.add_argument("--no-thumbnails", action="store_true")
     p_lz.add_argument("--force", action="store_true")
 
-    p_pa = sub.add_parser("publish-all", help="Upload every rendered, unpublished video with region-optimal publish-later slots")
+    p_pa = sub.add_parser("publish-all", help="Upload every rendered, unpublished video to YouTube + mapped Meta (FB/IG) with region-optimal slots")
     p_pa.add_argument("--channel", default="", help="Limit to one channel (id or title substring); default all")
     p_pa.add_argument("--project-ids", default="")
     p_pa.add_argument("--dry-run", action="store_true")
@@ -1117,6 +1148,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_pa.add_argument("--api-captions", action="store_true", help="Upload subtitles via API (400 quota units each)")
     p_pa.add_argument("--max-projects", type=int, default=0)
     p_pa.add_argument("--no-cloud", action="store_true")
+    p_pa.add_argument("--skip-meta", action="store_true", help="Skip Meta (Facebook/Instagram) cross-posting")
+    p_pa.add_argument("--meta-only", action="store_true", help="Backfill Meta (Facebook/Instagram) only for rendered & already-uploaded videos")
+    p_pa.add_argument("--meta-mode", default="published", choices=["published", "scheduled", "draft"], help="Facebook visibility mode (IG Reels always publish now)")
+
+    p_mpend = sub.add_parser("meta-pending", help="List rendered & already-uploaded videos still pending Meta (FB/IG) cross-posting")
+    p_mpend.add_argument("--channel", default="")
+    p_mpend.add_argument("--project-ids", default="")
+    p_mpend.add_argument("--no-cloud", action="store_true")
 
     p_sp = sub.add_parser("studio-pending", help="List YouTube Studio per-language audio/subtitle/thumbnail tasks")
     p_sp.add_argument("--project-id", default="")
@@ -1162,6 +1201,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "meta-list": cmd_meta_list,
         "meta-discover": cmd_meta_discover,
         "meta-publish": cmd_meta_publish,
+        "meta-pending": cmd_meta_pending,
         "localize": cmd_localize,
         "publish-all": cmd_publish_all,
         "studio-pending": cmd_studio_pending,

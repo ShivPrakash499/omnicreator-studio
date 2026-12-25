@@ -133,7 +133,12 @@ from backend.agent3_media_composer import (
     select_hybrid_hero_scene_indices,
 )
 from backend.global_localization import run_agent3_with_global_localization
-from backend.publish_all import list_pending_studio_tasks, publish_all_rendered
+from backend.publish_all import (
+    discover_meta_publishable_projects,
+    list_pending_studio_tasks,
+    publish_all_rendered,
+    publish_project_meta_pack,
+)
 from backend.agent4_youtube_publisher import (
     attach_thumbnail_to_published_video,
     build_related_videos_description_block,
@@ -972,7 +977,7 @@ def _reset_workspace() -> None:
     _init_session_state()
 
 
-def _load_project_into_session(project_id: str) -> None:
+def _load_project_into_session(project_id: str, *, target_step: Optional[int] = None) -> None:
     db = get_db()
     proj = db.get_project(project_id)
     if not proj:
@@ -1019,7 +1024,7 @@ def _load_project_into_session(project_id: str) -> None:
         st.session_state["omni_creation_mode"] = "standalone"
         st.session_state["omni_series_id"] = ""
         st.session_state["omni_episode_number"] = 1
-    st.session_state["omni_step"] = max(0, min(4, int(proj.get("current_step") or 1)))
+    st.session_state["omni_step"] = max(0, min(5, int(target_step if target_step is not None else (proj.get("current_step") or 1))))
     st.session_state["publish_balloons_shown"] = False
     # Restore finished video/thumbnail from Google Cloud Storage on-demand if missing locally
     if proj.get("agent3_data"):
@@ -1282,6 +1287,12 @@ worker = get_worker_manager()
 
 # Automatically restore any cloud-backed projects on fresh container startup
 restore_projects_from_gcs_once(db)
+try:
+    from backend.meta_publisher import hydrate_meta_destinations_from_env as _hydrate_meta_env
+
+    _hydrate_meta_env(db)
+except Exception:
+    pass
 cloud_sync_active = is_cloud_sync_enabled()
 
 # Seed flagship channel blueprints idempotently (metadata & To-Do queues only on normal UI loads; zero image cost!)
@@ -1621,25 +1632,53 @@ with st.sidebar:
     if auto_loc_new != auto_loc_on:
         db.set_setting("auto_global_localization", "1" if auto_loc_new else "0")
 
-    def _run_publish_all_job() -> Dict[str, Any]:
-        res_pa = publish_all_rendered(config=cfg, db=db)
+    include_meta_on = db.get_setting("publish_all_include_meta", "1") != "0"
+    include_meta_new = st.toggle(
+        "📘📸 Include Meta (FB + IG)",
+        value=include_meta_on,
+        key="tg_publish_all_include_meta",
+        help="Also cross-post rendered & already-uploaded videos to mapped Facebook Pages (Long + Reels) & Instagram Reels.",
+    )
+    if include_meta_new != include_meta_on:
+        db.set_setting("publish_all_include_meta", "1" if include_meta_new else "0")
+        include_meta_on = include_meta_new
+
+    def _run_publish_all_job(meta_only_mode: bool = False) -> Dict[str, Any]:
+        res_pa = publish_all_rendered(
+            config=cfg,
+            db=db,
+            include_meta=bool(include_meta_on or meta_only_mode),
+            meta_only=bool(meta_only_mode),
+        )
         slim = {
             "finished_at": datetime.datetime.now().strftime("%d %b %H:%M"),
+            "meta_only": bool(meta_only_mode),
             "published": len(res_pa.get("published") or []),
             "failed": [f"{f.get('project_id')}: {f.get('error', '')[:120]}" for f in (res_pa.get("failed") or [])],
             "skipped": len(res_pa.get("skipped") or []),
             "stopped_for_quota": bool(res_pa.get("stopped_for_quota")),
             "studio_pending": len(res_pa.get("studio_pending") or []),
+            "meta_published": len(res_pa.get("meta_published") or []),
+            "meta_failed": [f"{f.get('project_id')}: {(f.get('error') or f.get('errors') or '')}"[:140] for f in (res_pa.get("meta_failed") or [])],
         }
         db.set_setting("publish_all_last_result", json.dumps(slim, ensure_ascii=False))
         return slim
 
     pa_running = worker.is_running("publish_all_global")
+    try:
+        _sb_meta_dests = db.list_meta_destinations()
+    except Exception:
+        _sb_meta_dests = []
     pa_c1, pa_c2 = st.columns(2)
     with pa_c1:
-        if st.button("📋 Preview", key="btn_publish_all_preview", use_container_width=True, help="Dry run: list videos & scheduled slots"):
+        if st.button("📋 Preview", key="btn_publish_all_preview", use_container_width=True, help="Dry run: list YouTube & Meta videos + scheduled slots"):
             with st.status("Scanning local + cloud renders...", expanded=False):
-                st.session_state["publish_all_preview"] = publish_all_rendered(config=cfg, db=db, dry_run=True)
+                st.session_state["publish_all_preview"] = publish_all_rendered(
+                    config=cfg,
+                    db=db,
+                    dry_run=True,
+                    include_meta=bool(include_meta_on),
+                )
     with pa_c2:
         if st.button(
             "⏳ Publishing..." if pa_running else "🚀 Publish All",
@@ -1647,7 +1686,7 @@ with st.sidebar:
             type="primary",
             use_container_width=True,
             disabled=pa_running,
-            help="Uploads every rendered video + Shorts to its channel & playlist with region-optimal publish-later times",
+            help="Uploads every rendered video + Shorts to YouTube & mapped Meta (FB/IG) pages",
         ):
             worker.submit_task(
                 task_key="publish_all_global",
@@ -1655,29 +1694,63 @@ with st.sidebar:
                 job_type="publish_all",
                 label="Publish All rendered videos",
                 fn=_run_publish_all_job,
+                kwargs={"meta_only_mode": False},
                 persist_job=False,
             )
             st.toast("Publish All started in the background.", icon="🚀")
             st.rerun()
 
+    if _sb_meta_dests:
+        if st.button(
+            "⏳ Backfilling Meta..." if pa_running else "📘📸 Meta Only (FB + IG)",
+            key="btn_publish_all_meta_only",
+            use_container_width=True,
+            disabled=pa_running,
+            help="Cross-post all rendered & already-uploaded videos to connected Facebook Pages & Instagram Reels without touching YouTube",
+        ):
+            worker.submit_task(
+                task_key="publish_all_global",
+                project_id="",
+                job_type="publish_all",
+                label="Meta Only backfill (FB + IG)",
+                fn=_run_publish_all_job,
+                kwargs={"meta_only_mode": True},
+                persist_job=False,
+            )
+            st.toast("Meta backfill (FB + IG) started in the background.", icon="📘")
+            st.rerun()
+
     pa_prev = st.session_state.get("publish_all_preview")
     if pa_prev:
-        st.caption(f"{len(pa_prev.get('planned') or [])} ready · {len(pa_prev.get('skipped') or [])} skipped")
+        meta_pl = pa_prev.get("meta_planned") or []
+        st.caption(
+            f"YT: {len(pa_prev.get('planned') or [])} ready · {len(pa_prev.get('skipped') or [])} skipped"
+            + (f"  |  📘📸 Meta: {len(meta_pl)} ready" if include_meta_on else "")
+        )
         for row in (pa_prev.get("planned") or [])[:12]:
             lbls = (row.get("schedule") or {}).get("labels") or {}
             loc_ok = "✅" if (row.get("localization") or {}).get("complete") else "🌍"
             st.caption(f"{loc_ok} **{row['channel_title'][:16]}** · {row['topic'][:28]} → {lbls.get('long') or lbls.get('main_short', '')}")
+        if meta_pl:
+            for mr in meta_pl[:8]:
+                t_sum = ", ".join(sorted({pt.get("target", "") for pt in (mr.get("pending_targets") or [])}))
+                st.caption(f"📘📸 **{mr.get('fb_page_name') or mr.get('channel_title','')[:14]}** · {str(mr.get('topic') or '')[:26]} ({t_sum})")
     pa_last_raw = db.get_setting("publish_all_last_result", "")
     if pa_last_raw:
         try:
             pa_last = json.loads(pa_last_raw)
+            meta_note = f" · 📘📸 Meta {pa_last.get('meta_published', 0)} ok" + (
+                f"/{len(pa_last.get('meta_failed') or [])} err" if (pa_last.get("meta_failed") or []) else ""
+            )
             st.caption(
-                f"Last run {pa_last.get('finished_at', '')}: ✅ {pa_last.get('published', 0)} published · "
-                f"⚠️ {len(pa_last.get('failed') or [])} failed"
+                f"Last run {pa_last.get('finished_at', '')}: ✅ {pa_last.get('published', 0)} YT · "
+                f"⚠️ {len(pa_last.get('failed') or [])} failed{meta_note}"
                 + (" · ⛔ YouTube daily quota reached" if pa_last.get("stopped_for_quota") else "")
             )
             for f_msg in (pa_last.get("failed") or [])[:3]:
                 st.caption(f"• {f_msg}")
+            for mf_msg in (pa_last.get("meta_failed") or [])[:3]:
+                st.caption(f"• Meta: {mf_msg}")
         except Exception:
             pass
     try:
@@ -1887,7 +1960,8 @@ steps_meta = [
     (1, "01 · Plan"),
     (2, "02 · Scenes"),
     (3, "03 · Studio"),
-    (4, "04 · Publish"),
+    (4, "04 · YouTube"),
+    (5, "05 · Meta"),
 ]
 
 # Sleek unified progress track + numbered step navigation dock
@@ -1897,14 +1971,14 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-nav_cols = st.columns(5)
+nav_cols = st.columns(6)
 max_unlocked = 1  # Both Channel and Topic & Plan are always accessible
 if st.session_state.get("agent1_output"):
     max_unlocked = max(max_unlocked, 2)
 if st.session_state.get("agent2_output"):
     max_unlocked = max(max_unlocked, 3)
 if st.session_state.get("agent3_output"):
-    max_unlocked = max(max_unlocked, 4)
+    max_unlocked = max(max_unlocked, 5)
 
 for idx, (s_num, s_label) in enumerate(steps_meta):
     with nav_cols[idx]:
@@ -2745,8 +2819,8 @@ def _render_series_engine_hub() -> None:
                     "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)",
                 ),
                 (
-                    "🧸 Bal Krishna Vrindavan Series (2D Amar Chitra Katha)",
-                    "Vrindavan Tales: Adventures of Bal Krishna",
+                    "🧸 Bal Shri Krishna Vrindavan Series (2D Amar Chitra Katha)",
+                    "Vrindavan Tales: Adventures of Bal Shri Krishna",
                     "Clean full-bleed hand-inked 2D Amar Chitra Katha watercolor cartoon series filled with playful Gokul & Vrindavan leelas, toddler mischief, devotional warmth, and epic asura battles with clear life morals.",
                     "Religious & Devotional",
                     DHARMAGATHA_COMIC_PRESET,
@@ -3168,7 +3242,7 @@ def _render_series_engine_hub() -> None:
         with ep_c2:
             ep_topic_in = st.text_input(
                 "Episode Premise / Title Concept:",
-                placeholder="e.g., Bal Krishna Outsmarts Putana, The Midnight Arms Deal...",
+                placeholder="e.g., Bal Shri Krishna Outsmarts Putana, The Midnight Arms Deal...",
                 key=f"series_ep_topic_{picked_sid}",
             )
         with ep_c3:
@@ -3321,6 +3395,7 @@ def _render_channel_published_studio_archive(
     if not pub_projs:
         return
 
+    _ch_meta_dest = db.get_meta_destination_for_youtube_channel(sel_cid)
     with st.expander(
         f"📚 Published Studio Projects — {sel_title} ({len(pub_projs)}) · Open anytime for Dubs, Detail Shorts or FB/IG",
         expanded=expanded,
@@ -3336,7 +3411,7 @@ def _render_channel_published_studio_archive(
             pub_date = _fmt_short_date(pp.get("updated_at", ""))
 
             with st.container(border=True):
-                pc1, pc2 = st.columns([2.7, 1.0])
+                pc1, pc2, pc3 = st.columns([2.4, 0.95, 0.7])
                 with pc1:
                     st.markdown(f"**{fmt_ico_pp} {pp['topic']}**")
                     badges: List[str] = [f"📅 {pub_date}"]
@@ -3356,6 +3431,10 @@ def _render_channel_published_studio_archive(
                             badges.append("📘 FB ✅")
                         if ig_ok:
                             badges.append("📸 IG ✅")
+                        if not fb_ok and not ig_ok and _ch_meta_dest:
+                            badges.append("📘📸 Meta Pending")
+                    elif _ch_meta_dest:
+                        badges.append("📘📸 Meta Pending")
                     st.caption("  ·  ".join(badges))
                 with pc2:
                     if st.button(
@@ -3365,6 +3444,16 @@ def _render_channel_published_studio_archive(
                     ):
                         with st.status(f"Opening '{pp['topic'][:30]}'...", expanded=False):
                             _load_project_into_session(pid_pp)
+                        st.rerun()
+                with pc3:
+                    if st.button(
+                        "📘📸 Meta",
+                        use_container_width=True,
+                        key=f"{key_prefix}_meta_{sel_cid}_{pid_pp}_{idx_pp}",
+                        help="Open directly at Step 05 · Upload to Meta (Facebook & Instagram)",
+                    ):
+                        with st.status(f"Opening '{pp['topic'][:30]}' at Meta...", expanded=False):
+                            _load_project_into_session(pid_pp, target_step=5)
                         st.rerun()
 
 
@@ -5117,14 +5206,31 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                 continue
             with st.expander(f"{_rank_lbl} ({len(_grp_items)})", expanded=(_rank_i in (1, 2))):
                 for _p in _grp_items[:20]:
-                    _pc1, _pc2, _pc3 = st.columns([3.0, 1.1, 0.9])
                     _fmt_ico = "📱" if _p.get("video_format") == "short_only" else "🎬"
-                    _pc1.markdown(f"{_fmt_ico} **{_p.get('topic', '')[:72]}**")
-                    _pc2.caption(f"{str(_p.get('updated_at') or '')[:10]} · {_friendly_project_status(_p.get('status', ''))}")
-                    if _pc3.button("Open", key=f"todo_open_proj_{sel_cid}_{_p['id']}", use_container_width=True):
-                        with st.status(f"Opening '{str(_p.get('topic') or '')[:28]}'...", expanded=False):
-                            _load_project_into_session(_p["id"])
-                        st.rerun()
+                    _m_recs_p = db.list_meta_publish_records(project_id=_p["id"], limit=10) if _rank_i in (0, 1) else []
+                    _fb_done_p = any(m.get("platform") == "facebook" and m.get("status") != "failed" for m in _m_recs_p)
+                    _ig_done_p = any(m.get("platform") == "instagram" and m.get("status") != "failed" for m in _m_recs_p)
+                    _m_tag_p = (" · 📘✅" if _fb_done_p else "") + (" · 📸✅" if _ig_done_p else "")
+                    if _rank_i in (0, 1):
+                        _pc1, _pc2, _pc3, _pc4 = st.columns([2.55, 1.05, 0.65, 0.75])
+                        _pc1.markdown(f"{_fmt_ico} **{_p.get('topic', '')[:70]}**")
+                        _pc2.caption(f"{str(_p.get('updated_at') or '')[:10]} · {_friendly_project_status(_p.get('status', ''))}{_m_tag_p}")
+                        if _pc3.button("Open", key=f"todo_open_proj_{sel_cid}_{_p['id']}", use_container_width=True):
+                            with st.status(f"Opening '{str(_p.get('topic') or '')[:28]}'...", expanded=False):
+                                _load_project_into_session(_p["id"])
+                            st.rerun()
+                        if _pc4.button("📘📸 Meta", key=f"todo_meta_proj_{sel_cid}_{_p['id']}", use_container_width=True, help="Jump directly to Step 05 · Upload to Meta"):
+                            with st.status(f"Opening '{str(_p.get('topic') or '')[:28]}' at Meta...", expanded=False):
+                                _load_project_into_session(_p["id"], target_step=5)
+                            st.rerun()
+                    else:
+                        _pc1, _pc2, _pc3 = st.columns([3.0, 1.1, 0.9])
+                        _pc1.markdown(f"{_fmt_ico} **{_p.get('topic', '')[:72]}**")
+                        _pc2.caption(f"{str(_p.get('updated_at') or '')[:10]} · {_friendly_project_status(_p.get('status', ''))}")
+                        if _pc3.button("Open", key=f"todo_open_proj_{sel_cid}_{_p['id']}", use_container_width=True):
+                            with st.status(f"Opening '{str(_p.get('topic') or '')[:28]}'...", expanded=False):
+                                _load_project_into_session(_p["id"])
+                            st.rerun()
 
 
 def _launch_trend_topic_into_step1(
@@ -5468,6 +5574,127 @@ def _render_channel_trend_researcher_tab(
                         key_prefix="s0_all5",
                         show_channel_badge=True,
                     )
+
+
+def _resolve_step4_5_publish_context(pid: str, a1: Agent1Output, a3: Agent3Output) -> Dict[str, Any]:
+    """Resolves channel, YouTube links, peak schedule & 9:16 Reel candidates shared by Step 04 (YouTube) and Step 05 (Meta)."""
+    fresh_proj = db.get_project(pid) or {}
+    pub_logs = db.get_publish_records(project_id=pid, limit=12)
+
+    def _rec_is_short_ctx(rec: Dict[str, Any]) -> bool:
+        st_l = str(rec.get("status") or "").lower()
+        wu_l = str(rec.get("watch_url") or "").lower()
+        ti_l = str(rec.get("title") or "").lower()
+        if "short" in st_l or "/shorts/" in wu_l or "#shorts" in ti_l:
+            return True
+        if "full video" in st_l:
+            return False
+        vid_chk = str(rec.get("video_id") or "").strip()
+        return is_youtube_short_video(vid_chk) if vid_chk else False
+
+    long_pub_rec = next((r for r in pub_logs if r.get("video_id") and not _rec_is_short_ctx(r)), None)
+    resolved_long_url = ""
+    if long_pub_rec and long_pub_rec.get("video_id"):
+        resolved_long_url = f"https://www.youtube.com/watch?v={str(long_pub_rec['video_id']).strip()}"
+    elif fresh_proj.get("youtube_video_id"):
+        _pv = str(fresh_proj["youtube_video_id"]).strip()
+        if not is_youtube_short_video(_pv):
+            resolved_long_url = f"https://www.youtube.com/watch?v={_pv}"
+
+    connected_chs = list_connected_youtube_channels(cfg, db)
+    proj_ch_id = str(fresh_proj.get("target_channel_id") or "").strip()
+    proj_ch_title = str(fresh_proj.get("target_channel_title") or "").strip()
+    active_ch_id = proj_ch_id or st.session_state.get("omni_channel_id", "")
+    target_ch_display = proj_ch_title or st.session_state.get("omni_channel_title") or "YouTube"
+    ch_prof = db.get_channel_profile(active_ch_id) if active_ch_id else None
+    ch_country = str((ch_prof or {}).get("country") or "").strip()
+    long_sched_rec = get_recommended_publish_schedule(
+        active_ch_id,
+        target_ch_display,
+        country=ch_country,
+        language_tone=a1.language_tone,
+        niche=a1.niche,
+        is_short=False,
+    )
+
+    short_candidates: List[Dict[str, Any]] = []
+    canonical_topic_title = (a1.selected_title or (a1.title_options[0] if a1.title_options else "") or a1.topic).strip()
+    default_short_p = Path(a3.video_9x16_shorts_path) if getattr(a3, "video_9x16_shorts_path", "") else None
+    if _safe_file_size(default_short_p) > 16384:
+        base_sh_title = resolve_guaranteed_short_title(
+            canonical_topic_title,
+            fallback_title=a1.topic,
+            topic=a1.topic,
+            suffix_tag="",
+        )
+        short_candidates.append({
+            "label": (
+                f"📱 Standalone Short ({a3.shorts_duration_sec:.1f}s)"
+                if (getattr(a1, "video_format", "") == "short_only" or getattr(a3, "video_format", "") == "short_only")
+                else f"🎯 Hook Short #1 ({a3.shorts_duration_sec:.1f}s)"
+            ),
+            "path": default_short_p,
+            "default_title": base_sh_title,
+            "dur_label": f"{a3.shorts_duration_sec:.1f}s",
+        })
+
+    openshorts_dir = Path(a3.project_dir) / "renders" / "openshorts"
+    os_manifest_by_name: Dict[str, Dict[str, Any]] = {}
+    os_manifest_p = openshorts_dir / "openshorts_manifest.json"
+    if os_manifest_p.exists():
+        try:
+            raw_os_list = json.loads(os_manifest_p.read_text(encoding="utf-8"))
+            if isinstance(raw_os_list, list):
+                for item in raw_os_list:
+                    if isinstance(item, dict) and item.get("path"):
+                        os_manifest_by_name[Path(str(item["path"])).name] = item
+        except Exception:
+            pass
+    for item in (getattr(a3, "extra_shorts", None) or []) + (st.session_state.get(f"openshorts_res_{pid}") or []):
+        if isinstance(item, dict) and item.get("path"):
+            os_manifest_by_name.setdefault(Path(str(item["path"])).name, item)
+
+    if openshorts_dir.exists():
+        for idx_os_f, os_mp4 in enumerate(sorted(openshorts_dir.glob("openshort_*.mp4")), start=1):
+            if _safe_file_size(os_mp4) <= 16384:
+                continue
+            meta = os_manifest_by_name.get(os_mp4.name, {})
+            raw_lbl = str(meta.get("title") or f"Detail Short #{idx_os_f:02d}").strip()
+            os_dur = float(meta.get("duration_sec") or 0.0)
+            dur_tag = f"{os_dur:.0f}s" if os_dur > 0 else "9:16"
+            clean_topic = raw_lbl.split("—", 1)[1].strip() if "—" in raw_lbl else raw_lbl
+            short_candidates.append({
+                "label": f"✂️ Detail Short #{idx_os_f}: {clean_topic[:56]} ({dur_tag})",
+                "path": os_mp4,
+                "default_title": resolve_guaranteed_short_title(
+                    str(meta.get("clean_title") or clean_topic),
+                    fallback_title=f"{canonical_topic_title} (Part {idx_os_f})" if canonical_topic_title else "",
+                    topic=a1.topic,
+                    suffix_tag="",
+                ),
+                "dur_label": dur_tag,
+            })
+
+    if not short_candidates:
+        short_candidates.append({
+            "label": "📱 No 9:16 Short/Reel rendered yet",
+            "path": None,
+            "default_title": canonical_topic_title,
+            "dur_label": "—",
+        })
+
+    return {
+        "fresh_proj": fresh_proj,
+        "connected_chs": connected_chs,
+        "active_ch_id": active_ch_id,
+        "target_ch_display": target_ch_display,
+        "ch_country": ch_country,
+        "canonical_topic_title": canonical_topic_title,
+        "resolved_long_url": resolved_long_url,
+        "short_candidates": short_candidates,
+        "long_sched_rec": long_sched_rec,
+        "pub_logs": pub_logs,
+    }
 
 
 # ==============================================================================
@@ -10544,367 +10771,30 @@ elif step == 4:
                         st.divider()
 
         # ======================================================================
-        # META DIRECT PUBLISHER — FACEBOOK LONG VIDEO, FB REELS & INSTAGRAM REELS
+        # NEXT STEP CARD -> STEP 05 · UPLOAD TO META (FACEBOOK & INSTAGRAM)
         # ======================================================================
-        from backend.meta_publisher import (
-            REQUIRED_META_SCOPES,
-            build_meta_caption,
-            discover_and_save_meta_pages,
-            load_meta_app_credentials,
-            publish_project_to_meta,
-            save_manual_meta_destination,
-            verify_meta_destination,
-        )
-
+        _s4_meta_dests = db.list_meta_destinations()
+        _s4_mapped_dest = db.get_meta_destination_for_youtube_channel(active_ch_id_s4) if active_ch_id_s4 else None
+        _s4_meta_hist = db.list_meta_publish_records(project_id=pid, limit=20)
+        _s4_fb_ok = any(m.get("platform") == "facebook" and m.get("status") != "failed" for m in _s4_meta_hist)
+        _s4_ig_ok = any(m.get("platform") == "instagram" and m.get("status") != "failed" for m in _s4_meta_hist)
         with st.container(border=True):
-            st.markdown("#### 📘📸 Publish to Facebook & Instagram (Long Video 16:9 · FB Reels · IG Reels)")
-            st.caption(
-                "Cross-post your rendered 16:9 Long Video and 9:16 Vertical Shorts/Reels straight from your iMac "
-                "using Meta's official Resumable Upload Graph API (`rupload.facebook.com`) — mapped 1-to-1 to each of your 5 YouTube channels."
-            )
-
-            meta_dests = db.list_meta_destinations()
-            mapped_dest = db.get_meta_destination_for_youtube_channel(active_ch_id_s4) if active_ch_id_s4 else None
-            saved_app_id, saved_app_secret = load_meta_app_credentials(db)
-
-            with st.expander(
-                f"🔗 Connect & Map Meta (Facebook Pages + Instagram Business) · {len(meta_dests)} connected",
-                expanded=(len(meta_dests) == 0),
+            st.markdown("#### 📘📸 Next Step: Step 05 · Upload to Meta (Facebook & Instagram)")
+            if _s4_mapped_dest:
+                _ig_lbl = f" + IG `@{_s4_mapped_dest['ig_username']}`" if _s4_mapped_dest.get("ig_username") else ""
+                _st_lbl = f" · 📘 FB {'✅' if _s4_fb_ok else 'Pending'} · 📸 IG {'✅' if _s4_ig_ok else 'Pending'}"
+                st.caption(f"Mapped target: **{_s4_mapped_dest.get('fb_page_name') or _s4_mapped_dest['label']}**{_ig_lbl}{_st_lbl}")
+            else:
+                st.caption(f"{len(_s4_meta_dests)} Meta Page(s) connected. Open Step 05 to connect/map a Facebook Page & Instagram account.")
+            if st.button(
+                "➡️ Continue to Step 05 · Upload to Meta (FB & IG)",
+                type="primary",
+                use_container_width=True,
+                key=f"s4_go_step5_meta_{pid}",
             ):
-                m_tab_auto, m_tab_man, m_tab_map = st.tabs([
-                    "✨ Auto-Discover All Pages & IG Accounts",
-                    "🔑 Manual Page / System User Token",
-                    f"🗺️ Channel Mappings ({len(meta_dests)})",
-                ])
-
-                with m_tab_auto:
-                    st.info(
-                        "**3-Step Setup (One-Time for All 5 Channels):**\n"
-                        "1. Link your Instagram Business account(s) to their respective Facebook Pages in **Meta Business Suite** (`business.facebook.com`).\n"
-                        "2. Open **Meta Graph API Explorer** (`developers.facebook.com/tools/explorer/`) with your Meta App, select permissions: "
-                        f"`{', '.join(REQUIRED_META_SCOPES)}`, and generate a **User Access Token**.\n"
-                        "3. Paste your token below (add App ID & App Secret to auto-upgrade to **never-expiring Page Access Tokens**!)."
-                    )
-                    ma1, ma2 = st.columns(2)
-                    with ma1:
-                        meta_app_id_in = st.text_input("Meta App ID (optional — for never-expiring tokens):", value=saved_app_id, key=f"meta_app_id_{pid}")
-                    with ma2:
-                        meta_app_sec_in = st.text_input("Meta App Secret (optional):", value=saved_app_secret, type="password", key=f"meta_app_sec_{pid}")
-                    meta_user_tok_in = st.text_input(
-                        "Meta User Access Token:",
-                        type="password",
-                        placeholder="EAA...",
-                        key=f"meta_user_tok_{pid}",
-                    )
-                    if st.button("🔍 Auto-Discover All FB Pages & Instagram Accounts", type="primary", use_container_width=True, key=f"meta_disc_btn_{pid}"):
-                        if not meta_user_tok_in.strip():
-                            st.warning("Paste a Meta User Access Token first.")
-                        else:
-                            try:
-                                with st.spinner("Discovering your Facebook Pages & linked Instagram Business accounts..."):
-                                    d_res = discover_and_save_meta_pages(
-                                        meta_user_tok_in.strip(),
-                                        app_id=meta_app_id_in.strip(),
-                                        app_secret=meta_app_sec_in.strip(),
-                                        yt_channels=connected_chs_s4,
-                                        db=db,
-                                    )
-                                ll_note = " (upgraded to long-lived / never-expiring Page tokens!)" if d_res.get("upgraded_long_lived") else ""
-                                st.success(f"✅ Discovered & saved **{d_res.get('pages_found', 0)}** Facebook Page(s){ll_note}!")
-                                st.rerun()
-                            except Exception as exc:
-                                st.error(f"Meta discovery failed: {exc}")
-
-                with m_tab_man:
-                    st.caption("Ideal for a **Meta Business Suite System User Token** or linking a single Page + Instagram ID manually.")
-                    mm1, mm2 = st.columns(2)
-                    with mm1:
-                        man_lbl = st.text_input("Brand / Page Label:", value=target_ch_display, key=f"meta_man_lbl_{pid}")
-                        man_fb_id = st.text_input("Facebook Page ID (numeric):", placeholder="e.g. 109876543210123", key=f"meta_man_fbid_{pid}")
-                        man_fb_tok = st.text_input("Page / System User Access Token:", type="password", placeholder="EAA...", key=f"meta_man_tok_{pid}")
-                    with mm2:
-                        man_ig_id = st.text_input("Instagram Business Account ID (optional):", placeholder="e.g. 17841400000000000", key=f"meta_man_igid_{pid}")
-                        man_ig_user = st.text_input("Instagram @Handle (optional):", placeholder="@dharmagathaepic", key=f"meta_man_iguser_{pid}")
-                        yt_map_opts = {"(Not Mapped)": ""}
-                        for _ych in connected_chs_s4:
-                            yt_map_opts[_format_channel_label(_ych, with_icon=False)] = _ych.get("channel_id") or ""
-                        man_yt_lbl = st.selectbox(
-                            "Map to YouTube Channel:",
-                            options=list(yt_map_opts.keys()),
-                            index=next((i for i, v in enumerate(yt_map_opts.values()) if v == active_ch_id_s4), 0),
-                            key=f"meta_man_yt_{pid}",
-                        )
-                    if st.button("💾 Save Facebook & Instagram Destination", use_container_width=True, key=f"meta_man_save_{pid}"):
-                        try:
-                            save_manual_meta_destination(
-                                label=man_lbl,
-                                fb_page_id=man_fb_id,
-                                fb_page_access_token=man_fb_tok,
-                                youtube_channel_id=yt_map_opts.get(man_yt_lbl, ""),
-                                ig_user_id=man_ig_id,
-                                ig_username=man_ig_user,
-                                db=db,
-                            )
-                            st.success(f"✅ Saved Meta destination **{man_lbl}**!")
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(str(exc))
-
-                with m_tab_map:
-                    if not meta_dests:
-                        st.caption("No Meta Pages connected yet. Use Auto-Discover or Manual Entry above.")
-                    else:
-                        yt_opt_map = {"(Unmapped)": ""}
-                        for _ych in connected_chs_s4:
-                            yt_opt_map[_format_channel_label(_ych, with_icon=False)] = _ych.get("channel_id") or ""
-                        yt_lbls = list(yt_opt_map.keys())
-                        yt_vals = list(yt_opt_map.values())
-                        for md in meta_dests:
-                            did = md["id"]
-                            mc1, mc2, mc3, mc4 = st.columns([2.2, 2.0, 0.9, 0.7])
-                            with mc1:
-                                ig_tag = f" · 📸 `@{md['ig_username']}`" if md.get("ig_username") else (f" · 📸 IG `{md['ig_user_id']}`" if md.get("ig_user_id") else " · *(no IG linked)*")
-                                st.markdown(f"**📘 {md.get('fb_page_name') or md['label']}** (`{md.get('fb_page_id') or 'IG-only'}`){ig_tag}")
-                            with mc2:
-                                cur_yt = md.get("youtube_channel_id") or ""
-                                cur_i = yt_vals.index(cur_yt) if cur_yt in yt_vals else 0
-                                new_yt_lbl = st.selectbox(
-                                    "YouTube Mapping",
-                                    options=yt_lbls,
-                                    index=cur_i,
-                                    label_visibility="collapsed",
-                                    key=f"meta_map_sel_{did}_{pid}",
-                                )
-                                if yt_opt_map[new_yt_lbl] != cur_yt:
-                                    db.map_meta_destination_to_youtube_channel(did, yt_opt_map[new_yt_lbl])
-                                    st.toast(f"Mapped {md['label']} → {new_yt_lbl}", icon="🗺️")
-                                    st.rerun()
-                            with mc3:
-                                if st.button("🩺 Test", key=f"meta_ver_{did}_{pid}", use_container_width=True):
-                                    vres = verify_meta_destination(md)
-                                    if vres["ok"]:
-                                        st.toast(f"OK! FB={'✅' if vres['fb_ok'] else '—'} · IG={'✅' if vres['ig_ok'] else '—'}", icon="✅")
-                                    else:
-                                        st.error(" · ".join(vres.get("errors") or ["Verification failed"]))
-                            with mc4:
-                                if st.button("🗑️", key=f"meta_del_{did}_{pid}", use_container_width=True):
-                                    db.delete_meta_destination(did)
-                                    st.rerun()
-
-            if meta_dests:
-                dest_opts = {}
-                def_dest_idx = 0
-                for di, md in enumerate(meta_dests):
-                    ig_part = f" + IG @{md['ig_username']}" if md.get("ig_username") else (f" + IG {md['ig_user_id']}" if md.get("ig_user_id") else "")
-                    d_lbl = f"📘 {md.get('fb_page_name') or md['label']}{ig_part}"
-                    dest_opts[d_lbl] = md
-                    if mapped_dest and md["id"] == mapped_dest["id"]:
-                        def_dest_idx = di
-                sel_dest_lbl = st.selectbox(
-                    "🎯 Target Facebook Page & Instagram Account:",
-                    options=list(dest_opts.keys()),
-                    index=def_dest_idx,
-                    key=f"meta_active_dest_{pid}",
-                )
-                active_meta_dest = dest_opts[sel_dest_lbl]
-                has_fb_ready = bool(active_meta_dest.get("fb_page_id") and active_meta_dest.get("fb_page_access_token"))
-                has_ig_ready = bool(active_meta_dest.get("ig_user_id") and (active_meta_dest.get("ig_access_token") or active_meta_dest.get("fb_page_access_token")))
-
-                meta_pub_task_key = f"{pid}_meta_publish"
-                is_meta_uploading = worker.is_running(meta_pub_task_key)
-                if is_meta_uploading:
-                    any_uploading = True
-                    st.info("⏳ Uploading to Facebook / Instagram in the background...")
-                elif worker.get_task_error(meta_pub_task_key):
-                    st.error(f"Meta Publish Error: {worker.get_task_error(meta_pub_task_key)}")
-
-                m_pub_tabs = st.tabs([
-                    "🎬 Publish Reels (Facebook + Instagram 9:16)",
-                    "📺 Publish Long Video (Facebook Page 16:9)",
-                ])
-
-                with m_pub_tabs[0]:
-                    reel_pick_lbl = st.selectbox(
-                        "📱 Choose 9:16 Vertical Short / Reel to Publish:",
-                        options=[c["label"] for c in short_candidates],
-                        index=0,
-                        key=f"meta_reel_pick_{pid}",
-                    )
-                    reel_pick_obj = next(c for c in short_candidates if c["label"] == reel_pick_lbl)
-                    reel_file_p: Optional[Path] = reel_pick_obj.get("path")
-                    reel_meta_title = resolve_guaranteed_short_title(
-                        reel_pick_obj.get("default_title", ""),
-                        fallback_title=canonical_topic_title,
-                        topic=a1.topic,
-                        suffix_tag="",
-                    )
-                    default_reel_cap = build_meta_caption(
-                        title=reel_meta_title,
-                        description=a1.short_hook_script or a1.seo_description[:400],
-                        tags=list(a1.tags or []),
-                        linked_youtube_url=resolved_long_url or "",
-                        is_reel=True,
-                    )
-                    meta_reel_caption = st.text_area(
-                        "📝 Reels Caption & Hashtags (used for FB & IG):",
-                        value=default_reel_cap,
-                        height=130,
-                        key=f"meta_reel_cap_{pid}",
-                    )
-                    rc1, rc2, rc3 = st.columns([1.2, 1.2, 1.4])
-                    with rc1:
-                        pub_to_fb_reel = st.checkbox("📘 Publish Facebook Reel", value=has_fb_ready, disabled=not has_fb_ready, key=f"meta_chk_fbreel_{pid}")
-                    with rc2:
-                        pub_to_ig_reel = st.checkbox("📸 Publish Instagram Reel", value=has_ig_ready, disabled=not has_ig_ready, key=f"meta_chk_igreel_{pid}")
-                        ig_share_feed = st.checkbox("Show IG Reel on Profile Grid", value=True, disabled=not pub_to_ig_reel, key=f"meta_ig_feed_{pid}")
-                    with rc3:
-                        fb_reel_mode = st.selectbox(
-                            "📘 FB Reel State:",
-                            options=["published", "scheduled", "draft"],
-                            format_func=lambda v: {"published": "🌍 Publish Now", "scheduled": "📅 Schedule (FB)", "draft": "📝 Save as Draft (FB)"}[v],
-                            key=f"meta_fbreel_mode_{pid}",
-                        )
-                        fb_reel_sched_iso: Optional[str] = None
-                        if fb_reel_mode == "scheduled":
-                            reel_slot_i = next(
-                                (i_r for i_r, c in enumerate(short_candidates) if c["label"] == reel_pick_lbl),
-                                0,
-                            )
-                            meta_reel_sched_rec = get_recommended_publish_schedule(
-                                active_ch_id_s4,
-                                target_ch_display,
-                                country=ch_country_s4,
-                                language_tone=a1.language_tone,
-                                niche=a1.niche,
-                                is_short=True,
-                                short_slot_index=reel_slot_i,
-                            )
-                            fb_reel_sched_iso = st.text_input(
-                                f"Schedule ISO UTC (Default: {meta_reel_sched_rec['local_time_label']} / {meta_reel_sched_rec['time_ist_str']} IST):",
-                                value=meta_reel_sched_rec["utc_iso"],
-                                key=f"meta_fbreel_sched_{active_ch_id_s4}_{pid}_{reel_slot_i}",
-                            ).strip() or None
-
-                    chosen_reel_targets = ([] if not pub_to_fb_reel else ["fb_reel"]) + ([] if not pub_to_ig_reel else ["ig_reel"])
-                    if st.button(
-                        f"🚀 Publish 9:16 Reel to {' & '.join([('Facebook' if t == 'fb_reel' else 'Instagram') for t in chosen_reel_targets]) or 'Meta'}",
-                        type="primary",
-                        use_container_width=True,
-                        disabled=(is_meta_uploading or not chosen_reel_targets or not (_safe_file_size(reel_file_p) > 16384)),
-                        key=f"meta_btn_pub_reels_{pid}",
-                    ):
-                        worker.submit_task(
-                            task_key=meta_pub_task_key,
-                            project_id=pid,
-                            job_type="meta_publish",
-                            label="Meta Reels Upload",
-                            fn=publish_project_to_meta,
-                            kwargs=dict(
-                                project_id=pid,
-                                destination=active_meta_dest,
-                                targets=chosen_reel_targets,
-                                reel_video_path=reel_file_p,
-                                title=reel_meta_title,
-                                reel_caption=meta_reel_caption,
-                                publish_mode=fb_reel_mode,
-                                scheduled_publish_at_iso=fb_reel_sched_iso,
-                                ig_share_to_feed=bool(ig_share_feed),
-                                db=db,
-                            ),
-                            persist_job=False,
-                        )
-                        st.toast("Started Facebook / Instagram Reels upload!", icon="🚀")
-                        st.rerun()
-
-                with m_pub_tabs[1]:
-                    fb_long_p = Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None
-                    fb_thumb_p = Path(a3.thumbnail_16x9_path) if getattr(a3, "thumbnail_16x9_path", "") else None
-                    if not has_fb_ready:
-                        st.warning("Connect a Facebook Page above to publish 16:9 Long Videos.")
-                    elif not (_safe_file_size(fb_long_p) > 16384):
-                        st.info("This project is Short-Only (9:16). Use the **Publish Reels** tab for Facebook & Instagram Reels.")
-                    else:
-                        fb_long_title = st.text_input(
-                            "Facebook Long Video Title:",
-                            value=a1.selected_title or a1.topic,
-                            key=f"meta_fblong_title_{pid}",
-                        )
-                        default_fb_long_desc = build_meta_caption(
-                            title="",
-                            description=(a1.seo_description or "") + (f"\n\n⏱️ CHAPTERS:\n{a3.exact_chapters_text}" if a3.exact_chapters_text else ""),
-                            tags=list(a1.tags or []),
-                            linked_youtube_url=resolved_long_url or "",
-                            is_reel=False,
-                        )
-                        fb_long_desc = st.text_area(
-                            "Facebook Video Description & Chapters:",
-                            value=default_fb_long_desc,
-                            height=140,
-                            key=f"meta_fblong_desc_{pid}",
-                        )
-                        fl1, fl2 = st.columns(2)
-                        with fl1:
-                            fb_long_mode = st.selectbox(
-                                "📘 Facebook Visibility:",
-                                options=["published", "scheduled", "draft"],
-                                format_func=lambda v: {"published": "🌍 Publish Now", "scheduled": "📅 Schedule", "draft": "📝 Save as Draft"}[v],
-                                key=f"meta_fblong_mode_{pid}",
-                            )
-                        with fl2:
-                            fb_attach_thumb = st.checkbox(
-                                "🖼️ Attach 16:9 Cover Thumbnail",
-                                value=(_safe_file_size(fb_thumb_p) > 4096),
-                                key=f"meta_fblong_thumb_{pid}",
-                            )
-                        fb_long_sched_iso: Optional[str] = None
-                        if fb_long_mode == "scheduled":
-                            fb_long_sched_iso = st.text_input(
-                                f"Schedule ISO UTC (Default: {long_sched_rec['local_time_label']} / {long_sched_rec['time_ist_str']} IST):",
-                                value=long_sched_rec["utc_iso"],
-                                key=f"meta_fblong_sched_{active_ch_id_s4}_{pid}",
-                            ).strip() or None
-                        if st.button(
-                            f"🚀 Publish 16:9 Long Video to {active_meta_dest.get('fb_page_name') or 'Facebook Page'}",
-                            type="primary",
-                            use_container_width=True,
-                            disabled=is_meta_uploading,
-                            key=f"meta_btn_pub_long_{pid}",
-                        ):
-                            worker.submit_task(
-                                task_key=meta_pub_task_key,
-                                project_id=pid,
-                                job_type="meta_publish",
-                                label="Facebook 16:9 Upload",
-                                fn=publish_project_to_meta,
-                                kwargs=dict(
-                                    project_id=pid,
-                                    destination=active_meta_dest,
-                                    targets=["fb_long"],
-                                    long_video_path=fb_long_p,
-                                    thumbnail_16x9_path=fb_thumb_p if fb_attach_thumb else None,
-                                    title=fb_long_title,
-                                    long_description=fb_long_desc,
-                                    publish_mode=fb_long_mode,
-                                    scheduled_publish_at_iso=fb_long_sched_iso,
-                                    db=db,
-                                ),
-                                persist_job=False,
-                            )
-                            st.toast("Started Facebook 16:9 Long Video chunked upload!", icon="🚀")
-                            st.rerun()
-
-                meta_pub_history = db.list_meta_publish_records(project_id=pid, limit=15)
-                if meta_pub_history:
-                    with st.expander(f"📋 Facebook & Instagram Publish History ({len(meta_pub_history)})", expanded=True):
-                        for mh in meta_pub_history:
-                            ico = "📸" if mh.get("platform") == "instagram" else "📘"
-                            st_ico = "✅" if mh.get("status") != "failed" else "❌"
-                            link_txt = f" · [Open Post]({mh['permalink']})" if mh.get("permalink") else ""
-                            err_txt = f" — `{mh['error_text'][:140]}`" if mh.get("error_text") else ""
-                            st.markdown(
-                                f"{st_ico} {ico} **{mh.get('platform','').title()} {mh.get('format_type','').replace('_',' ').title()}** "
-                                f"(`{mh.get('status')}`){link_txt}{err_txt}"
-                            )
+                st.session_state["omni_step"] = 5
+                db.update_project_stage(pid, current_step=5)
+                st.rerun()
 
         if any_uploading:
             st.caption("Uploading in the background — updating live every 1.5 seconds...")
@@ -10916,6 +10806,487 @@ elif step == 4:
                 st.dataframe(pub_logs, use_container_width=True, hide_index=True)
 
         st.markdown("---")
-        if st.button("➕ Start a New Video Project", use_container_width=True):
+        if st.button("➕ Start a New Video Project", use_container_width=True, key=f"s4_new_proj_{pid}"):
+            _reset_workspace()
+            st.rerun()
+
+
+# ==============================================================================
+# STEP 5 — UPLOAD TO META (FACEBOOK LONG VIDEO, FB REELS & INSTAGRAM REELS)
+# ==============================================================================
+elif step == 5:
+    from backend.meta_publisher import (
+        REQUIRED_META_SCOPES,
+        build_meta_caption,
+        discover_and_save_meta_pages,
+        format_meta_streamlit_secret_toml,
+        load_meta_app_credentials,
+        publish_project_to_meta,
+        save_manual_meta_destination,
+        verify_meta_destination,
+    )
+
+    st.markdown(
+        '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>CROSS-POST TO META · STEP 05</div>'
+        '<h2 class="omni-section-h2">Upload to Meta (Facebook &amp; Instagram)<span class="accent-dot">.</span></h2>'
+        '<div class="omni-section-sub">Cross-post rendered or already-uploaded videos to your Facebook Page (16:9 Long + Reels) and Instagram Business Reels.</div>',
+        unsafe_allow_html=True,
+    )
+
+    a1_data = st.session_state.get("agent1_output")
+    a3_data = st.session_state.get("agent3_output")
+    pid = st.session_state.get("omni_project_id") or ""
+    meta_dests = db.list_meta_destinations()
+    saved_app_id, saved_app_secret = load_meta_app_credentials(db)
+    connected_chs_s5 = list_connected_youtube_channels(cfg, db)
+    active_ch_id_s5 = str(st.session_state.get("omni_channel_id") or "")
+    target_ch_display_s5 = str(st.session_state.get("omni_channel_title") or "YouTube")
+
+    if a1_data and a3_data and pid:
+        a1 = Agent1Output.model_validate(a1_data)
+        a3 = Agent3Output.model_validate(a3_data)
+        _mctx = _resolve_step4_5_publish_context(pid, a1, a3)
+        active_ch_id_s5 = _mctx["active_ch_id"]
+        target_ch_display_s5 = _mctx["target_ch_display"]
+        connected_chs_s5 = _mctx["connected_chs"]
+    else:
+        a1 = None
+        a3 = None
+        _mctx = None
+
+    mapped_dest = db.get_meta_destination_for_youtube_channel(active_ch_id_s5) if active_ch_id_s5 else None
+    key_sfx = pid or "global"
+
+    with st.container(border=True):
+        with st.expander(
+            f"🔗 Connect & Map Meta (Facebook Pages + Instagram Business) · {len(meta_dests)} connected",
+            expanded=(len(meta_dests) == 0),
+        ):
+            m_tab_auto, m_tab_man, m_tab_map, m_tab_sec = st.tabs([
+                "✨ Auto-Discover All Pages & IG Accounts",
+                "🔑 Manual Page / System User Token",
+                f"🗺️ Channel Mappings ({len(meta_dests)})",
+                "☁️ Staging Secrets (.toml)",
+            ])
+
+            with m_tab_auto:
+                st.info(
+                    "**3-Step Setup (One-Time for All 5 Channels):**\n"
+                    "1. Link your Instagram Business account(s) to their respective Facebook Pages in **Meta Business Suite** (`business.facebook.com`).\n"
+                    "2. Open **Meta Graph API Explorer** (`developers.facebook.com/tools/explorer/`) with your Meta App, select permissions: "
+                    f"`{', '.join(REQUIRED_META_SCOPES)}, business_management`, and generate a **User Access Token**.\n"
+                    "3. Paste your token below (add App ID & App Secret to auto-upgrade to **never-expiring Page Access Tokens**!)."
+                )
+                ma1, ma2 = st.columns(2)
+                with ma1:
+                    meta_app_id_in = st.text_input("Meta App ID (optional — for never-expiring tokens):", value=saved_app_id, key=f"meta_app_id_{key_sfx}")
+                with ma2:
+                    meta_app_sec_in = st.text_input("Meta App Secret (optional):", value=saved_app_secret, type="password", key=f"meta_app_sec_{key_sfx}")
+                meta_user_tok_in = st.text_input(
+                    "Meta User Access Token:",
+                    type="password",
+                    placeholder="EAA...",
+                    key=f"meta_user_tok_{key_sfx}",
+                )
+                if st.button("🔍 Auto-Discover All FB Pages & Instagram Accounts", type="primary", use_container_width=True, key=f"meta_disc_btn_{key_sfx}"):
+                    if not meta_user_tok_in.strip():
+                        st.warning("Paste a Meta User Access Token first.")
+                    else:
+                        try:
+                            with st.spinner("Discovering your Facebook Pages & linked Instagram Business accounts..."):
+                                d_res = discover_and_save_meta_pages(
+                                    meta_user_tok_in.strip(),
+                                    app_id=meta_app_id_in.strip(),
+                                    app_secret=meta_app_sec_in.strip(),
+                                    yt_channels=connected_chs_s5,
+                                    db=db,
+                                )
+                            ll_note = " (upgraded to long-lived / never-expiring Page tokens!)" if d_res.get("upgraded_long_lived") else ""
+                            st.success(f"✅ Discovered & saved **{d_res.get('pages_found', 0)}** Facebook Page(s){ll_note}!")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Meta discovery failed: {exc}")
+
+            with m_tab_man:
+                st.caption("Ideal for a **Meta Business Suite System User Token** or linking a single Page + Instagram ID manually.")
+                mm1, mm2 = st.columns(2)
+                with mm1:
+                    man_lbl = st.text_input("Brand / Page Label:", value=target_ch_display_s5, key=f"meta_man_lbl_{key_sfx}")
+                    man_fb_id = st.text_input("Facebook Page ID (numeric):", placeholder="e.g. 109876543210123", key=f"meta_man_fbid_{key_sfx}")
+                    man_fb_tok = st.text_input("Page / System User Access Token:", type="password", placeholder="EAA...", key=f"meta_man_tok_{key_sfx}")
+                with mm2:
+                    man_ig_id = st.text_input("Instagram Business Account ID (optional):", placeholder="e.g. 17841400000000000", key=f"meta_man_igid_{key_sfx}")
+                    man_ig_user = st.text_input("Instagram @Handle (optional):", placeholder="@dharmagathaepic", key=f"meta_man_iguser_{key_sfx}")
+                    yt_map_opts = {"(Not Mapped)": ""}
+                    for _ych in connected_chs_s5:
+                        yt_map_opts[_format_channel_label(_ych, with_icon=False)] = _ych.get("channel_id") or ""
+                    man_yt_lbl = st.selectbox(
+                        "Map to YouTube Channel:",
+                        options=list(yt_map_opts.keys()),
+                        index=next((i for i, v in enumerate(yt_map_opts.values()) if v == active_ch_id_s5), 0),
+                        key=f"meta_man_yt_{key_sfx}",
+                    )
+                if st.button("💾 Save Facebook & Instagram Destination", use_container_width=True, key=f"meta_man_save_{key_sfx}"):
+                    try:
+                        save_manual_meta_destination(
+                            label=man_lbl,
+                            fb_page_id=man_fb_id,
+                            fb_page_access_token=man_fb_tok,
+                            youtube_channel_id=yt_map_opts.get(man_yt_lbl, ""),
+                            ig_user_id=man_ig_id,
+                            ig_username=man_ig_user,
+                            db=db,
+                        )
+                        st.success(f"✅ Saved Meta destination **{man_lbl}**!")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+            with m_tab_map:
+                if not meta_dests:
+                    st.caption("No Meta Pages connected yet. Use Auto-Discover or Manual Entry above.")
+                else:
+                    yt_opt_map = {"(Unmapped)": ""}
+                    for _ych in connected_chs_s5:
+                        yt_opt_map[_format_channel_label(_ych, with_icon=False)] = _ych.get("channel_id") or ""
+                    yt_lbls = list(yt_opt_map.keys())
+                    yt_vals = list(yt_opt_map.values())
+                    for md in meta_dests:
+                        did = md["id"]
+                        mc1, mc2, mc3, mc4 = st.columns([2.2, 2.0, 0.9, 0.7])
+                        with mc1:
+                            ig_tag = f" · 📸 `@{md['ig_username']}`" if md.get("ig_username") else (f" · 📸 IG `{md['ig_user_id']}`" if md.get("ig_user_id") else " · *(no IG linked)*")
+                            st.markdown(f"**📘 {md.get('fb_page_name') or md['label']}** (`{md.get('fb_page_id') or 'IG-only'}`){ig_tag}")
+                        with mc2:
+                            cur_yt = md.get("youtube_channel_id") or ""
+                            cur_i = yt_vals.index(cur_yt) if cur_yt in yt_vals else 0
+                            new_yt_lbl = st.selectbox(
+                                "YouTube Mapping",
+                                options=yt_lbls,
+                                index=cur_i,
+                                label_visibility="collapsed",
+                                key=f"meta_map_sel_{did}_{key_sfx}",
+                            )
+                            if yt_opt_map[new_yt_lbl] != cur_yt:
+                                db.map_meta_destination_to_youtube_channel(did, yt_opt_map[new_yt_lbl])
+                                st.toast(f"Mapped {md['label']} → {new_yt_lbl}", icon="🗺️")
+                                st.rerun()
+                        with mc3:
+                            if st.button("🩺 Test", key=f"meta_ver_{did}_{key_sfx}", use_container_width=True):
+                                vres = verify_meta_destination(md)
+                                if vres["ok"]:
+                                    st.toast(f"OK! FB={'✅' if vres['fb_ok'] else '—'} · IG={'✅' if vres['ig_ok'] else '—'}", icon="✅")
+                                else:
+                                    st.error(" · ".join(vres.get("errors") or ["Verification failed"]))
+                        with mc4:
+                            if st.button("🗑️", key=f"meta_del_{did}_{key_sfx}", use_container_width=True):
+                                db.delete_meta_destination(did)
+                                st.rerun()
+
+            with m_tab_sec:
+                if not meta_dests:
+                    st.caption("Connect a Meta Page first to export Streamlit Cloud (`staging`) Secrets.")
+                else:
+                    meta_toml = format_meta_streamlit_secret_toml(
+                        meta_dests,
+                        app_id=saved_app_id,
+                        app_secret=saved_app_secret,
+                    )
+                    st.caption(
+                        "Copy & paste into **Streamlit Cloud (`staging`) → Manage app → Settings → Secrets** "
+                        "so your Facebook Page & Instagram connections persist automatically across cloud reboots."
+                    )
+                    st.code(meta_toml, language="toml")
+                    st.download_button(
+                        "⬇️ Download Meta Backup (.toml)",
+                        data=meta_toml.encode("utf-8"),
+                        file_name="omni_studio_meta_secrets.toml",
+                        mime="text/plain",
+                        use_container_width=True,
+                        key=f"meta_dl_secrets_{key_sfx}",
+                    )
+
+        if not a1 or not a3 or not pid or _mctx is None:
+            st.info("Finish rendering your video in **Step 03 · Studio** first, then return here to upload to Facebook & Instagram.")
+            if st.button("⬅️ Back to Channel Dashboard", use_container_width=True, key="s5_back_ch"):
+                st.session_state["omni_step"] = 0
+                st.rerun()
+        elif meta_dests:
+            short_candidates = _mctx["short_candidates"]
+            canonical_topic_title = _mctx["canonical_topic_title"]
+            resolved_long_url = _mctx["resolved_long_url"]
+            ch_country_s5 = _mctx["ch_country"]
+            long_sched_rec = _mctx["long_sched_rec"]
+
+            dest_opts = {}
+            def_dest_idx = 0
+            for di, md in enumerate(meta_dests):
+                ig_part = f" + IG @{md['ig_username']}" if md.get("ig_username") else (f" + IG {md['ig_user_id']}" if md.get("ig_user_id") else "")
+                d_lbl = f"📘 {md.get('fb_page_name') or md['label']}{ig_part}"
+                dest_opts[d_lbl] = md
+                if mapped_dest and md["id"] == mapped_dest["id"]:
+                    def_dest_idx = di
+            sel_dest_lbl = st.selectbox(
+                "🎯 Target Facebook Page & Instagram Account:",
+                options=list(dest_opts.keys()),
+                index=def_dest_idx,
+                key=f"meta_active_dest_{pid}",
+            )
+            active_meta_dest = dest_opts[sel_dest_lbl]
+            has_fb_ready = bool(active_meta_dest.get("fb_page_id") and active_meta_dest.get("fb_page_access_token"))
+            has_ig_ready = bool(active_meta_dest.get("ig_user_id") and (active_meta_dest.get("ig_access_token") or active_meta_dest.get("fb_page_access_token")))
+
+            meta_pub_task_key = f"{pid}_meta_publish"
+            is_meta_uploading = worker.is_running(meta_pub_task_key)
+            if is_meta_uploading:
+                st.info("⏳ Uploading to Facebook / Instagram in the background...")
+            elif worker.get_task_error(meta_pub_task_key):
+                st.error(f"Meta Publish Error: {worker.get_task_error(meta_pub_task_key)}")
+
+            # One-Click Full Meta Pack (FB Long + All FB & IG Reels, skipping already-posted)
+            _valid_reels_cnt = sum(1 for c in short_candidates if _safe_file_size(c.get("path")) > 16384)
+            _has_long_file = _safe_file_size(Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None) > 16384
+            with st.container(border=True):
+                st.markdown("#### 🚀 One-Click Full Meta Pack")
+                _pack_parts = []
+                if has_fb_ready and _has_long_file:
+                    _pack_parts.append("1× FB 16:9 Long")
+                if has_fb_ready and _valid_reels_cnt:
+                    _pack_parts.append(f"{_valid_reels_cnt}× FB Reels")
+                if has_ig_ready and _valid_reels_cnt:
+                    _pack_parts.append(f"{_valid_reels_cnt}× IG Reels")
+                st.caption(
+                    f"Uploads **{' + '.join(_pack_parts) or 'nothing ready'}** to **{active_meta_dest.get('fb_page_name') or active_meta_dest['label']}**"
+                    + (f" & **`@{active_meta_dest['ig_username']}`**" if active_meta_dest.get("ig_username") else "")
+                    + " — automatically skipping any item already uploaded."
+                )
+                if st.button(
+                    "🚀 Publish Full Meta Pack (FB Long + All FB & IG Reels)",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=(is_meta_uploading or not _pack_parts),
+                    key=f"meta_btn_full_pack_{pid}",
+                ):
+                    worker.submit_task(
+                        task_key=meta_pub_task_key,
+                        project_id=pid,
+                        job_type="meta_publish",
+                        label="Full Meta Pack Upload",
+                        fn=publish_project_meta_pack,
+                        kwargs=dict(
+                            project_id=pid,
+                            destination=active_meta_dest,
+                            db=db,
+                            fb_mode="published",
+                            skip_existing=True,
+                        ),
+                        persist_job=False,
+                    )
+                    st.toast("Started Full Meta Pack upload (FB + IG)!", icon="🚀")
+                    st.rerun()
+
+            m_pub_tabs = st.tabs([
+                "🎬 Publish Individual Reel (Facebook + Instagram 9:16)",
+                "📺 Publish Long Video (Facebook Page 16:9)",
+            ])
+
+            with m_pub_tabs[0]:
+                reel_pick_lbl = st.selectbox(
+                    "📱 Choose 9:16 Vertical Short / Reel to Publish:",
+                    options=[c["label"] for c in short_candidates],
+                    index=0,
+                    key=f"meta_reel_pick_{pid}",
+                )
+                reel_pick_obj = next(c for c in short_candidates if c["label"] == reel_pick_lbl)
+                reel_file_p: Optional[Path] = reel_pick_obj.get("path")
+                reel_meta_title = resolve_guaranteed_short_title(
+                    reel_pick_obj.get("default_title", ""),
+                    fallback_title=canonical_topic_title,
+                    topic=a1.topic,
+                    suffix_tag="",
+                )
+                default_reel_cap = build_meta_caption(
+                    title=reel_meta_title,
+                    description=a1.short_hook_script or a1.seo_description[:400],
+                    tags=list(a1.tags or []),
+                    linked_youtube_url=resolved_long_url or "",
+                    is_reel=True,
+                )
+                meta_reel_caption = st.text_area(
+                    "📝 Reels Caption & Hashtags (used for FB & IG):",
+                    value=default_reel_cap,
+                    height=130,
+                    key=f"meta_reel_cap_{pid}",
+                )
+                rc1, rc2, rc3 = st.columns([1.2, 1.2, 1.4])
+                with rc1:
+                    pub_to_fb_reel = st.checkbox("📘 Publish Facebook Reel", value=has_fb_ready, disabled=not has_fb_ready, key=f"meta_chk_fbreel_{pid}")
+                with rc2:
+                    pub_to_ig_reel = st.checkbox("📸 Publish Instagram Reel", value=has_ig_ready, disabled=not has_ig_ready, key=f"meta_chk_igreel_{pid}")
+                    ig_share_feed = st.checkbox("Show IG Reel on Profile Grid", value=True, disabled=not pub_to_ig_reel, key=f"meta_ig_feed_{pid}")
+                with rc3:
+                    fb_reel_mode = st.selectbox(
+                        "📘 FB Reel State:",
+                        options=["published", "scheduled", "draft"],
+                        format_func=lambda v: {"published": "🌍 Publish Now", "scheduled": "📅 Schedule (FB)", "draft": "📝 Save as Draft (FB)"}[v],
+                        key=f"meta_fbreel_mode_{pid}",
+                    )
+                    fb_reel_sched_iso: Optional[str] = None
+                    if fb_reel_mode == "scheduled":
+                        reel_slot_i = next(
+                            (i_r for i_r, c in enumerate(short_candidates) if c["label"] == reel_pick_lbl),
+                            0,
+                        )
+                        meta_reel_sched_rec = get_recommended_publish_schedule(
+                            active_ch_id_s5,
+                            target_ch_display_s5,
+                            country=ch_country_s5,
+                            language_tone=a1.language_tone,
+                            niche=a1.niche,
+                            is_short=True,
+                            short_slot_index=reel_slot_i,
+                        )
+                        fb_reel_sched_iso = st.text_input(
+                            f"Schedule ISO UTC (Default: {meta_reel_sched_rec['local_time_label']} / {meta_reel_sched_rec['time_ist_str']} IST):",
+                            value=meta_reel_sched_rec["utc_iso"],
+                            key=f"meta_fbreel_sched_{active_ch_id_s5}_{pid}_{reel_slot_i}",
+                        ).strip() or None
+
+                chosen_reel_targets = ([] if not pub_to_fb_reel else ["fb_reel"]) + ([] if not pub_to_ig_reel else ["ig_reel"])
+                if st.button(
+                    f"🚀 Publish 9:16 Reel to {' & '.join([('Facebook' if t == 'fb_reel' else 'Instagram') for t in chosen_reel_targets]) or 'Meta'}",
+                    type="secondary",
+                    use_container_width=True,
+                    disabled=(is_meta_uploading or not chosen_reel_targets or not (_safe_file_size(reel_file_p) > 16384)),
+                    key=f"meta_btn_pub_reels_{pid}",
+                ):
+                    worker.submit_task(
+                        task_key=meta_pub_task_key,
+                        project_id=pid,
+                        job_type="meta_publish",
+                        label="Meta Reels Upload",
+                        fn=publish_project_to_meta,
+                        kwargs=dict(
+                            project_id=pid,
+                            destination=active_meta_dest,
+                            targets=chosen_reel_targets,
+                            reel_video_path=reel_file_p,
+                            title=reel_meta_title,
+                            reel_caption=meta_reel_caption,
+                            publish_mode=fb_reel_mode,
+                            scheduled_publish_at_iso=fb_reel_sched_iso,
+                            ig_share_to_feed=bool(ig_share_feed),
+                            db=db,
+                        ),
+                        persist_job=False,
+                    )
+                    st.toast("Started Facebook / Instagram Reels upload!", icon="🚀")
+                    st.rerun()
+
+            with m_pub_tabs[1]:
+                fb_long_p = Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None
+                fb_thumb_p = Path(a3.thumbnail_16x9_path) if getattr(a3, "thumbnail_16x9_path", "") else None
+                if not has_fb_ready:
+                    st.warning("Connect a Facebook Page above to publish 16:9 Long Videos.")
+                elif not (_safe_file_size(fb_long_p) > 16384):
+                    st.info("This project is Short-Only (9:16). Use the **Publish Individual Reel** tab for Facebook & Instagram Reels.")
+                else:
+                    fb_long_title = st.text_input(
+                        "Facebook Long Video Title:",
+                        value=a1.selected_title or a1.topic,
+                        key=f"meta_fblong_title_{pid}",
+                    )
+                    default_fb_long_desc = build_meta_caption(
+                        title="",
+                        description=(a1.seo_description or "") + (f"\n\n⏱️ CHAPTERS:\n{a3.exact_chapters_text}" if a3.exact_chapters_text else ""),
+                        tags=list(a1.tags or []),
+                        linked_youtube_url=resolved_long_url or "",
+                        is_reel=False,
+                    )
+                    fb_long_desc = st.text_area(
+                        "Facebook Video Description & Chapters:",
+                        value=default_fb_long_desc,
+                        height=140,
+                        key=f"meta_fblong_desc_{pid}",
+                    )
+                    fl1, fl2 = st.columns(2)
+                    with fl1:
+                        fb_long_mode = st.selectbox(
+                            "📘 Facebook Visibility:",
+                            options=["published", "scheduled", "draft"],
+                            format_func=lambda v: {"published": "🌍 Publish Now", "scheduled": "📅 Schedule", "draft": "📝 Save as Draft"}[v],
+                            key=f"meta_fblong_mode_{pid}",
+                        )
+                    with fl2:
+                        fb_attach_thumb = st.checkbox(
+                            "🖼️ Attach 16:9 Cover Thumbnail",
+                            value=(_safe_file_size(fb_thumb_p) > 4096),
+                            key=f"meta_fblong_thumb_{pid}",
+                        )
+                    fb_long_sched_iso: Optional[str] = None
+                    if fb_long_mode == "scheduled":
+                        fb_long_sched_iso = st.text_input(
+                            f"Schedule ISO UTC (Default: {long_sched_rec['local_time_label']} / {long_sched_rec['time_ist_str']} IST):",
+                            value=long_sched_rec["utc_iso"],
+                            key=f"meta_fblong_sched_{active_ch_id_s5}_{pid}",
+                        ).strip() or None
+                    if st.button(
+                        f"🚀 Publish 16:9 Long Video to {active_meta_dest.get('fb_page_name') or 'Facebook Page'}",
+                        type="secondary",
+                        use_container_width=True,
+                        disabled=is_meta_uploading,
+                        key=f"meta_btn_pub_long_{pid}",
+                    ):
+                        worker.submit_task(
+                            task_key=meta_pub_task_key,
+                            project_id=pid,
+                            job_type="meta_publish",
+                            label="Facebook 16:9 Upload",
+                            fn=publish_project_to_meta,
+                            kwargs=dict(
+                                project_id=pid,
+                                destination=active_meta_dest,
+                                targets=["fb_long"],
+                                long_video_path=fb_long_p,
+                                thumbnail_16x9_path=fb_thumb_p if fb_attach_thumb else None,
+                                title=fb_long_title,
+                                long_description=fb_long_desc,
+                                publish_mode=fb_long_mode,
+                                scheduled_publish_at_iso=fb_long_sched_iso,
+                                db=db,
+                            ),
+                            persist_job=False,
+                        )
+                        st.toast("Started Facebook 16:9 Long Video chunked upload!", icon="🚀")
+                        st.rerun()
+
+            meta_pub_history = db.list_meta_publish_records(project_id=pid, limit=15)
+            if meta_pub_history:
+                with st.expander(f"📋 Facebook & Instagram Publish History ({len(meta_pub_history)})", expanded=True):
+                    for mh in meta_pub_history:
+                        ico = "📸" if mh.get("platform") == "instagram" else "📘"
+                        st_ico = "✅" if mh.get("status") != "failed" else "❌"
+                        link_txt = f" · [Open Post]({mh['permalink']})" if mh.get("permalink") else ""
+                        err_txt = f" — `{mh['error_text'][:140]}`" if mh.get("error_text") else ""
+                        st.markdown(
+                            f"{st_ico} {ico} **{mh.get('platform','').title()} {mh.get('format_type','').replace('_',' ').title()}** "
+                            f"(`{mh.get('status')}`){link_txt}{err_txt}"
+                        )
+
+            if is_meta_uploading:
+                st.caption("Uploading to Meta in the background — updating live every 1.5 seconds...")
+                time.sleep(1.5)
+                st.rerun()
+
+    st.markdown("---")
+    fb1, fb2 = st.columns(2)
+    with fb1:
+        if st.button("⬅️ Back to Step 04 · YouTube", use_container_width=True, key=f"s5_back_s4_{key_sfx}"):
+            st.session_state["omni_step"] = 4
+            if pid:
+                db.update_project_stage(pid, current_step=4)
+            st.rerun()
+    with fb2:
+        if st.button("➕ Start a New Video Project", use_container_width=True, key=f"s5_new_proj_{key_sfx}"):
             _reset_workspace()
             st.rerun()

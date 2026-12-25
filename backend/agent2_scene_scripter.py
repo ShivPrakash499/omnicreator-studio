@@ -32,6 +32,7 @@ from backend.config import (
     OmniStudioConfig,
     build_cinematic_video_prompt,
     call_interaction_with_fallback,
+    enforce_deity_honorifics,
     format_timestamp,
     get_cinema_preset,
     get_comic_style_profile,
@@ -705,6 +706,7 @@ def run_agent2_scene_scripting(
                         "weave ONE natural Subscribe & Bell callout ('If you are liking the video and would like to support us, please subscribe and hit the bell button so you get notified for the next episode!' — or authentic Hindi equivalent for Hindi videos), "
                         "a constructive topic question for the comments, AND a natural top-right **`i` button** related-video cue.\n"
                         "   - **CLIMAX PERSUASIVE PEAK & MORAL:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal — AND for Religious & Devotional / DharmaGatha / mythology stories, explicitly deliver a warm, memorable **Moral of the Story / जीवन की सीख** right inside the climax!\n"
+                        "   - **REVERENT DEITY HONORIFICS RULE (MANDATORY FOR DEVOTIONAL / MYTHOLOGY):** Across ALL spoken narration, character dialogue, subtitles, and `on_screen_callout` tags, ALWAYS address deities with respectful honorifics — `Shri Krishna` / `Bal Shri Krishna` / `Bhagwan Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma` / `ब्रह्मा जी`, `Indra Dev` / `देवराज इंद्र`, `Bhagwan Vishnu` / `भगवान विष्णु`, `Maa Durga` / `माँ दुर्गा`, `Shri Ganesh` / `गणेश जी`. NEVER refer to any deity casually by a bare first name alone.\n"
                     )
                 )
                 + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, analogies, or diagram pivots.\n"
@@ -816,6 +818,19 @@ def run_agent2_scene_scripting(
                 (v.get("display_name") or k): v.get("gemini_voice", "Charon")
                 for k, v in cast_profs.items()
             }
+        _is_devotional_ctx = any(
+            tok in f"{agent1.niche} {agent1.topic} {cinema_preset}".lower()
+            for tok in ("religious", "devotional", "dharmagatha", "myth", "krishna", "ramayan", "mahabharat", "hanuman", "shiv", "gokul", "vrindavan", "comic")
+        )
+        if _is_devotional_ctx:
+            for sc in enriched_scenes:
+                sc.voiceover_text = enforce_deity_honorifics(sc.voiceover_text, include_english_ram=True)
+                sc.ssml_voice_cues = enforce_deity_honorifics(sc.ssml_voice_cues, include_english_ram=True)
+                sc.on_screen_callout = enforce_deity_honorifics(sc.on_screen_callout, include_english_ram=True)
+                if sc.dialogue_lines:
+                    for dl in sc.dialogue_lines:
+                        if isinstance(dl, dict) and dl.get("text"):
+                            dl["text"] = enforce_deity_honorifics(str(dl["text"]), include_english_ram=True)
         return Agent2Output(
             topic=agent1.topic,
             niche=agent1.niche,

@@ -22,7 +22,7 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from backend.config import OmniStudioConfig
 from backend.global_localization import (
@@ -39,6 +39,7 @@ from storage.db import OmniDatabase, get_db
 logger = logging.getLogger("omni_studio.publish_all")
 
 PUBLISHABLE_STATUSES = {"step3_rendered"}
+META_PUBLISHABLE_STATUSES = {"step3_rendered", "Published"}
 STUDIO_ITEMS = ("audio", "subtitle", "thumbnail")
 QUOTA_MARKERS = ("quotaexceeded", "uploadlimitexceeded", "dailylimitexceeded", "quota")
 
@@ -527,6 +528,391 @@ def publish_project_everywhere(
 
 
 # ==============================================================================
+# 3B. META (FACEBOOK PAGE + FB REELS + INSTAGRAM REELS) DISCOVERY & PACK PUBLISHER
+# ==============================================================================
+def _resolve_project_meta_jobs(rec: Dict[str, Any], *, project_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Resolves 16:9 Facebook long video + all 9:16 Reels (Hook + Detail Shorts) for a project."""
+    from backend.agent4_youtube_publisher import resolve_guaranteed_short_title
+    from backend.meta_publisher import build_meta_caption
+
+    a1d = rec.get("agent1_data") or {}
+    a3d = rec.get("agent3_data") or {}
+    if not a1d or not a3d:
+        return {"long": None, "reels": [], "youtube_url": ""}
+
+    pdir = project_dir or (Path(str(a3d.get("project_dir"))) if a3d.get("project_dir") else None)
+    pub_man = load_publish_manifest(pdir) if pdir else {}
+    long_yt_entry = next((v for v in (pub_man.get("videos") or []) if v.get("role") == "long" and v.get("watch_url")), None)
+    yt_url = str((long_yt_entry or {}).get("watch_url") or rec.get("youtube_url") or "").strip()
+
+    topic = str(a1d.get("topic") or rec.get("topic") or "").strip()
+    sel_title = str(a1d.get("selected_title") or topic).strip()
+    seo_desc = str(a1d.get("seo_description") or "").strip()
+    short_hook = str(a1d.get("short_hook_script") or seo_desc[:400]).strip()
+    chapters = str(a3d.get("exact_chapters_text") or "").strip()
+    tags = list(a1d.get("tags") or [])
+    vfmt = str(a3d.get("video_format") or a1d.get("video_format") or rec.get("video_format") or "long_and_short")
+
+    long_job: Optional[Dict[str, Any]] = None
+    long_p_str = str(a3d.get("video_16x9_path") or "").strip()
+    if vfmt != "short_only" and long_p_str and Path(long_p_str).is_file():
+        t16_str = str(a3d.get("thumbnail_16x9_path") or "").strip()
+        long_job = {
+            "role": "long",
+            "path": long_p_str,
+            "title": sel_title,
+            "description": build_meta_caption(
+                title=sel_title,
+                description=seo_desc + (f"\n\n⏱️ CHAPTERS:\n{chapters}" if chapters else ""),
+                tags=tags,
+                linked_youtube_url=yt_url,
+                is_reel=False,
+            ),
+            "thumbnail_path": t16_str if (t16_str and Path(t16_str).is_file()) else "",
+        }
+
+    reels: List[Dict[str, Any]] = []
+    main_sh_str = str(a3d.get("video_9x16_shorts_path") or "").strip()
+    if main_sh_str and Path(main_sh_str).is_file():
+        role = SHORT_ROLE_MAIN if vfmt == "short_only" else SHORT_ROLE_HOOK
+        r_title = resolve_guaranteed_short_title(sel_title, fallback_title=topic, topic=topic, suffix_tag="")
+        reels.append({
+            "role": role,
+            "path": main_sh_str,
+            "title": r_title,
+            "caption": build_meta_caption(
+                title=r_title,
+                description=short_hook,
+                tags=tags,
+                linked_youtube_url=yt_url,
+                is_reel=True,
+            ),
+        })
+
+    for kk, es in enumerate(a3d.get("extra_shorts") or [], start=1):
+        if not isinstance(es, dict):
+            continue
+        es_path = str(es.get("path") or es.get("video_path") or "").strip()
+        if not es_path or not Path(es_path).is_file():
+            continue
+        es_role = str(es.get("short_role") or f"detail_{kk}").strip()
+        raw_t = str(es.get("clean_title") or es.get("title") or "").strip()
+        r_title = resolve_guaranteed_short_title(
+            raw_t,
+            fallback_title=f"{sel_title} (Part {kk})" if sel_title else topic,
+            topic=topic,
+            suffix_tag="",
+        )
+        es_desc = str(es.get("hook_reason") or short_hook or "").strip()
+        reels.append({
+            "role": es_role,
+            "path": es_path,
+            "title": r_title,
+            "caption": build_meta_caption(
+                title=r_title,
+                description=es_desc,
+                tags=tags,
+                linked_youtube_url=yt_url,
+                is_reel=True,
+            ),
+        })
+
+    return {"long": long_job, "reels": reels, "youtube_url": yt_url}
+
+
+def _pending_meta_targets_for_project(
+    project_dir: Optional[Path],
+    db: OmniDatabase,
+    project_id: str,
+    dest: Dict[str, Any],
+    jobs: Dict[str, Any],
+    *,
+    skip_existing: bool = True,
+) -> List[Dict[str, str]]:
+    """Returns pending `[{"role": ..., "target": "fb_long"|"fb_reel"|"ig_reel"}]` without double-posting."""
+    has_fb = bool(dest.get("fb_page_id") and dest.get("fb_page_access_token"))
+    has_ig = bool(dest.get("ig_user_id") and (dest.get("ig_access_token") or dest.get("fb_page_access_token")))
+
+    roles_state: Dict[str, Any] = {}
+    legacy_ok: List[Dict[str, Any]] = []
+    if skip_existing:
+        if project_dir:
+            roles_state = dict(((load_publish_manifest(project_dir).get("meta") or {}).get("roles")) or {})
+        try:
+            legacy_ok = [
+                r for r in db.list_meta_publish_records(project_id=project_id, limit=100)
+                if str(r.get("status") or "").lower() not in ("failed", "")
+            ]
+        except Exception:
+            legacy_ok = []
+
+    def _is_done(role: str, target: str, title: str) -> bool:
+        if not skip_existing:
+            return False
+        st_row = roles_state.get(role) or {}
+        if target == "fb_long":
+            if str(st_row.get("fb_status") or "").lower() not in ("", "failed"):
+                return True
+            return any(r.get("platform") == "facebook" and r.get("format_type") == "long_video" for r in legacy_ok)
+        plat = "instagram" if target == "ig_reel" else "facebook"
+        key = "ig_status" if target == "ig_reel" else "fb_status"
+        if str(st_row.get(key) or "").lower() not in ("", "failed"):
+            return True
+        plat_reels = [r for r in legacy_ok if r.get("platform") == plat and r.get("format_type") == "reel"]
+        if not plat_reels:
+            return False
+        if len(jobs.get("reels") or []) == 1:
+            return True
+        t_low = (title or "").strip().lower()
+        return bool(t_low and any(str(r.get("caption") or "").strip().lower().startswith(t_low) for r in plat_reels))
+
+    pending: List[Dict[str, str]] = []
+    long_job = jobs.get("long")
+    if has_fb and long_job and not _is_done("long", "fb_long", long_job.get("title", "")):
+        pending.append({"role": "long", "target": "fb_long"})
+    for reel in jobs.get("reels") or []:
+        if has_fb and not _is_done(reel["role"], "fb_reel", reel.get("title", "")):
+            pending.append({"role": reel["role"], "target": "fb_reel"})
+        if has_ig and not _is_done(reel["role"], "ig_reel", reel.get("title", "")):
+            pending.append({"role": reel["role"], "target": "ig_reel"})
+    return pending
+
+
+def discover_meta_publishable_projects(
+    db: Optional[OmniDatabase] = None,
+    *,
+    channel_query: str = "",
+    project_ids: Optional[Sequence[str]] = None,
+    include_cloud: bool = True,
+) -> Dict[str, Any]:
+    """Finds rendered AND already-uploaded YouTube projects still pending Facebook/Instagram cross-posting."""
+    database = db or get_db()
+    cloud_restored = 0
+    if include_cloud:
+        try:
+            from storage.cloud_sync import is_cloud_sync_enabled, restore_projects_from_gcs_once
+
+            if is_cloud_sync_enabled():
+                cloud_restored = restore_projects_from_gcs_once(database, force=True)
+        except Exception as exc:
+            logger.info("Cloud project discovery for Meta skipped: %s", exc)
+
+    wanted = {p.strip() for p in (project_ids or []) if p and p.strip()}
+    ready: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    for row in sorted(database.list_projects(limit=2000), key=lambda r: (str(r.get("created_at") or ""), str(r["id"]))):
+        pid = str(row["id"])
+        if wanted and pid not in wanted:
+            continue
+        if not wanted and str(row.get("status") or "") not in META_PUBLISHABLE_STATUSES:
+            continue
+        if not _channel_matches(row, channel_query):
+            continue
+        rec = database.get_project(pid) or {}
+        a3d = rec.get("agent3_data") or {}
+        ch_id = str(rec.get("target_channel_id") or "")
+        item = {
+            "project_id": pid,
+            "topic": rec.get("topic") or "",
+            "status": str(rec.get("status") or ""),
+            "channel_id": ch_id,
+            "channel_title": str(rec.get("target_channel_title") or ""),
+            "video_format": rec.get("video_format") or "long_and_short",
+            "project_dir": str(a3d.get("project_dir") or ""),
+        }
+        dest = database.get_meta_destination_for_youtube_channel(ch_id) if ch_id else None
+        if not dest:
+            skipped.append({**item, "reason": "No Meta Page mapped for this channel"})
+            continue
+        if not rec.get("agent1_data") or not a3d:
+            skipped.append({**item, "reason": "Render outputs missing (Agent 1/3)"})
+            continue
+        try:
+            from storage.cloud_sync import ensure_project_renders_local
+
+            ensure_project_renders_local(pid, a3d)
+        except Exception:
+            pass
+        pdir = Path(item["project_dir"]) if item["project_dir"] else None
+        jobs = _resolve_project_meta_jobs(rec, project_dir=pdir)
+        if not jobs["long"] and not jobs["reels"]:
+            skipped.append({**item, "reason": "No rendered MP4 files found locally or in cloud backup"})
+            continue
+        pending = _pending_meta_targets_for_project(pdir, database, pid, dest, jobs, skip_existing=True)
+        if not pending:
+            skipped.append({**item, "reason": "Already published to Facebook & Instagram"})
+            continue
+        ready.append({
+            **item,
+            "destination_id": str(dest.get("id") or ""),
+            "fb_page_name": str(dest.get("fb_page_name") or dest.get("label") or ""),
+            "ig_username": str(dest.get("ig_username") or ""),
+            "pending_targets": pending,
+        })
+    return {"ready": ready, "skipped": skipped, "cloud_restored": cloud_restored}
+
+
+def _safe_meta_fb_schedule(schedule: Optional[Dict[str, Any]], role: str, fb_mode: str) -> Tuple[str, Optional[str]]:
+    """Validates Meta's schedule window (15 min .. 70 days); otherwise falls back to immediate `published`."""
+    if fb_mode != "scheduled":
+        return fb_mode, None
+    raw = str(((schedule or {}).get("slots_utc") or {}).get(role) or "").strip()
+    if not raw:
+        return "published", None
+    try:
+        ts = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=datetime.timezone.utc)
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        delta_sec = (ts - now_utc).total_seconds()
+        if 900 <= delta_sec <= 70 * 86400:
+            return "scheduled", raw
+    except Exception:
+        pass
+    return "published", None
+
+
+def publish_project_meta_pack(
+    project_id: str,
+    *,
+    destination: Optional[Dict[str, Any]] = None,
+    schedule: Optional[Dict[str, Any]] = None,
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+    fb_mode: str = "published",
+    skip_existing: bool = True,
+    progress_cb: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Cross-posts a project's 16:9 FB Long Video + all 9:16 FB & IG Reels idempotently."""
+    from backend.meta_publisher import publish_project_to_meta
+
+    _ = config  # reserved for future parity
+    database = db or get_db()
+    rec = database.get_project(project_id) or {}
+    ch_id = str(rec.get("target_channel_id") or "")
+    dest = destination or (database.get_meta_destination_for_youtube_channel(ch_id) if ch_id else None)
+    if not dest:
+        return {"ok": True, "skipped": True, "project_id": project_id, "reason": "No Meta Page mapped for this channel"}
+
+    a3d = rec.get("agent3_data") or {}
+    pdir = Path(str(a3d.get("project_dir"))) if a3d.get("project_dir") else None
+    jobs = _resolve_project_meta_jobs(rec, project_dir=pdir)
+    pending = _pending_meta_targets_for_project(pdir, database, project_id, dest, jobs, skip_existing=skip_existing)
+    if not pending:
+        return {"ok": True, "skipped": True, "project_id": project_id, "reason": "Already published to Facebook & Instagram"}
+
+    grouped: Dict[str, List[str]] = {}
+    for pt in pending:
+        grouped.setdefault(pt["role"], []).append(pt["target"])
+
+    pub_man = load_publish_manifest(pdir) if pdir else {"videos": []}
+    meta_block = pub_man.setdefault("meta", {})
+    meta_block.update({
+        "destination_id": str(dest.get("id") or ""),
+        "fb_page_name": str(dest.get("fb_page_name") or dest.get("label") or ""),
+        "ig_username": str(dest.get("ig_username") or ""),
+    })
+    roles_block = meta_block.setdefault("roles", {})
+
+    def _say(msg: str) -> None:
+        logger.info("[MetaPack %s] %s", project_id[:10], msg)
+        if progress_cb:
+            try:
+                progress_cb(msg)
+            except Exception:
+                pass
+
+    published_list: List[Dict[str, Any]] = []
+    errors: Dict[str, str] = {}
+
+    if "long" in grouped and jobs["long"]:
+        lj = jobs["long"]
+        eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, "long", fb_mode)
+        _say(f"Publishing Facebook 16:9 Long Video ({eff_mode})...")
+        res_l = publish_project_to_meta(
+            project_id=project_id,
+            destination=dest,
+            targets=["fb_long"],
+            long_video_path=Path(lj["path"]),
+            thumbnail_16x9_path=Path(lj["thumbnail_path"]) if lj.get("thumbnail_path") else None,
+            title=lj["title"],
+            long_description=lj["description"],
+            publish_mode=eff_mode,
+            scheduled_publish_at_iso=eff_sched,
+            db=database,
+        )
+        r_entry = roles_block.setdefault("long", {})
+        if "fb_long" in (res_l.get("published") or {}):
+            info = res_l["published"]["fb_long"]
+            r_entry.update({
+                "fb_status": eff_mode,
+                "fb_media_id": str(info.get("video_id") or ""),
+                "fb_permalink": str(info.get("permalink") or ""),
+            })
+            published_list.append({"role": "long", "target": "fb_long", "status": eff_mode, **info})
+        for tk, err in (res_l.get("errors") or {}).items():
+            r_entry["fb_status"] = "failed"
+            r_entry["fb_error"] = str(err)[:300]
+            errors[f"long:{tk}"] = str(err)
+
+    reel_by_role = {r["role"]: r for r in jobs.get("reels") or []}
+    for role, tlist in grouped.items():
+        if role == "long" or role not in reel_by_role:
+            continue
+        rj = reel_by_role[role]
+        eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, role, fb_mode)
+        _say(f"Publishing Reel '{role}' to {', '.join(tlist)}...")
+        res_r = publish_project_to_meta(
+            project_id=project_id,
+            destination=dest,
+            targets=tlist,
+            reel_video_path=Path(rj["path"]),
+            title=rj["title"],
+            reel_caption=rj["caption"],
+            publish_mode=eff_mode,
+            scheduled_publish_at_iso=eff_sched,
+            db=database,
+        )
+        r_entry = roles_block.setdefault(role, {})
+        for tk, info in (res_r.get("published") or {}).items():
+            if tk == "fb_reel":
+                r_entry.update({
+                    "fb_status": eff_mode,
+                    "fb_media_id": str(info.get("video_id") or ""),
+                    "fb_permalink": str(info.get("permalink") or ""),
+                })
+                published_list.append({"role": role, "target": tk, "status": eff_mode, **info})
+            elif tk == "ig_reel":
+                r_entry.update({
+                    "ig_status": "published",
+                    "ig_media_id": str(info.get("media_id") or ""),
+                    "ig_permalink": str(info.get("permalink") or ""),
+                })
+                published_list.append({"role": role, "target": tk, "status": "published", **info})
+        for tk, err in (res_r.get("errors") or {}).items():
+            if tk == "fb_reel":
+                r_entry["fb_status"] = "failed"
+                r_entry["fb_error"] = str(err)[:300]
+            elif tk == "ig_reel":
+                r_entry["ig_status"] = "failed"
+                r_entry["ig_error"] = str(err)[:300]
+            errors[f"{role}:{tk}"] = str(err)
+
+    if pdir:
+        save_publish_manifest(pdir, pub_man)
+
+    return {
+        "ok": len(errors) == 0,
+        "project_id": project_id,
+        "destination_id": str(dest.get("id") or ""),
+        "fb_page_name": str(dest.get("fb_page_name") or dest.get("label") or ""),
+        "ig_username": str(dest.get("ig_username") or ""),
+        "published": published_list,
+        "errors": errors,
+    }
+
+
+# ==============================================================================
 # 4. PUBLISH ALL ORCHESTRATOR
 # ==============================================================================
 def publish_all_rendered(
@@ -540,10 +926,59 @@ def publish_all_rendered(
     api_captions: bool = False,
     max_projects: int = 0,
     include_cloud: bool = True,
+    include_meta: bool = True,
+    meta_only: bool = False,
+    meta_mode: str = "published",
     progress_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     cfg = config or OmniStudioConfig()
     database = db or get_db()
+    if meta_only:
+        meta_found = discover_meta_publishable_projects(
+            database,
+            channel_query=channel_query,
+            project_ids=project_ids,
+            include_cloud=include_cloud,
+        )
+        meta_ready = meta_found["ready"][: max_projects] if max_projects and max_projects > 0 else meta_found["ready"]
+        result: Dict[str, Any] = {
+            "ok": True,
+            "dry_run": dry_run,
+            "meta_only": True,
+            "cloud_restored": meta_found.get("cloud_restored", 0),
+            "planned": [],
+            "skipped": [],
+            "published": [],
+            "failed": [],
+            "stopped_for_quota": False,
+            "meta_planned": meta_ready,
+            "meta_skipped": meta_found["skipped"],
+            "meta_published": [],
+            "meta_failed": [],
+        }
+        if dry_run:
+            return result
+        for mrow in meta_ready:
+            pid = mrow["project_id"]
+            try:
+                mres = publish_project_meta_pack(
+                    pid,
+                    config=cfg,
+                    db=database,
+                    fb_mode=meta_mode,
+                    progress_cb=progress_cb,
+                )
+                if mres.get("skipped"):
+                    result["meta_skipped"].append({**mrow, "reason": mres.get("reason", "Skipped")})
+                elif mres.get("ok"):
+                    result["meta_published"].append(mres)
+                else:
+                    result["meta_failed"].append(mres)
+            except Exception as exc:
+                result["meta_failed"].append({"project_id": pid, "error": str(exc)[:400]})
+        result["ok"] = not result["meta_failed"]
+        return result
+
     found = discover_publishable_projects(database, channel_query=channel_query, project_ids=project_ids, include_cloud=include_cloud)
     ready = found["ready"][: max_projects] if max_projects and max_projects > 0 else found["ready"]
     schedule = plan_publish_schedule(ready, db=database)
@@ -556,7 +991,19 @@ def publish_all_rendered(
         loc = localization_status(Path(c.get("project_dir") or ""), plan["targets"])
         plan_rows.append({**c, "schedule": schedule.get(c["project_id"], {}), "localization": loc, "targets": plan["targets"]})
 
-    result: Dict[str, Any] = {
+    meta_planned: List[Dict[str, Any]] = []
+    meta_skipped: List[Dict[str, Any]] = []
+    if include_meta and dry_run:
+        mf = discover_meta_publishable_projects(
+            database,
+            channel_query=channel_query,
+            project_ids=project_ids,
+            include_cloud=False,  # already restored above if include_cloud=True
+        )
+        meta_planned = mf["ready"][: max_projects] if max_projects and max_projects > 0 else mf["ready"]
+        meta_skipped = mf["skipped"]
+
+    result = {
         "ok": True,
         "dry_run": dry_run,
         "cloud_restored": found.get("cloud_restored", 0),
@@ -565,6 +1012,10 @@ def publish_all_rendered(
         "published": [],
         "failed": [],
         "stopped_for_quota": False,
+        "meta_planned": meta_planned,
+        "meta_skipped": meta_skipped,
+        "meta_published": [],
+        "meta_failed": [],
     }
     if dry_run:
         return result
@@ -584,9 +1035,41 @@ def publish_all_rendered(
                 result["failed"].append({"project_id": pid, "error": f"YouTube API quota reached: {exc}"[:400]})
                 break
             result["failed"].append({"project_id": pid, "error": str(exc)[:400]})
+
+    # Cross-post to Meta AFTER YouTube loop so YouTube quota stops never block Facebook/Instagram!
+    if include_meta:
+        mf = discover_meta_publishable_projects(
+            database,
+            channel_query=channel_query,
+            project_ids=project_ids,
+            include_cloud=False,
+        )
+        meta_ready = mf["ready"][: max_projects] if max_projects and max_projects > 0 else mf["ready"]
+        result["meta_planned"] = meta_ready
+        result["meta_skipped"] = mf["skipped"]
+        for mrow in meta_ready:
+            pid = mrow["project_id"]
+            try:
+                mres = publish_project_meta_pack(
+                    pid,
+                    schedule=schedule.get(pid),
+                    config=cfg,
+                    db=database,
+                    fb_mode=meta_mode,
+                    progress_cb=progress_cb,
+                )
+                if mres.get("skipped"):
+                    result["meta_skipped"].append({**mrow, "reason": mres.get("reason", "Skipped")})
+                elif mres.get("ok"):
+                    result["meta_published"].append(mres)
+                else:
+                    result["meta_failed"].append(mres)
+            except Exception as exc:
+                result["meta_failed"].append({"project_id": pid, "error": str(exc)[:400]})
+
     result["studio_pending"] = list_pending_studio_tasks(database)
     result["endscreen_plans"] = list_endscreen_plans(database, channel_query=channel_query)
-    result["ok"] = not result["failed"]
+    result["ok"] = (not result["failed"]) and (not result["meta_failed"])
     return result
 
 

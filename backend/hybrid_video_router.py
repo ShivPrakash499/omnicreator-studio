@@ -139,10 +139,7 @@ def decide_scene_animation_backend(
     is_expressive = bool(
         idx == 1
         or "hook" in phase
-        or "climax" in phase
         or has_char_dialogue
-        or any(tok in sfx for tok in ("laugh", "giggle", "chuckle", "cry", "cheer", "roar", "हँसी", "मुस्कान"))
-        or any(tok in vo for tok in ("!", "हँस", "मुस्कुरा", "पुकारा"))
     )
 
     flow_ok = bool(quota_state.get("flow_allowed", True))

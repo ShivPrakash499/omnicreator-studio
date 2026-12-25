@@ -22,7 +22,9 @@ from backend.global_localization import (
 )
 from backend.multilang_dubbing import GLOBAL_DUB_LANGUAGES, generate_multilang_dub_pack, write_dub_srt_file
 from backend.publish_all import (
+    discover_meta_publishable_projects,
     list_pending_studio_tasks,
+    load_publish_manifest,
     mark_studio_task,
     plan_publish_schedule,
     publish_all_rendered,
@@ -284,6 +286,71 @@ class PublishAllTests(unittest.TestCase):
         self.assertTrue(res["stopped_for_quota"])
         self.assertEqual(len(res["failed"]), 1)
         self.assertEqual(self.db.get_project("pq2")["status"], "step3_rendered")
+
+    def test_discover_and_publish_meta_pack_for_rendered_and_already_uploaded_projects(self) -> None:
+        a3_pub = self._add_project("mp_pub", "DharmaGatha (धर्मगाथा)", "Hindi (Expressive Storytelling)", "mppub")
+        self.db.update_project_stage("mp_pub", status="Published", current_step=4, youtube_url="https://youtu.be/EXISTING1")
+        a3_ren = self._add_project("mp_ren", "DharmaGatha (धर्मगाथा)", "Hindi (Expressive Storytelling)", "mpren")
+        self._add_project("mp_unmap", "THE CORE ARC", "English (US)", "mpunmap")
+
+        dg_ch_id = str(self.db.get_project("mp_pub")["target_channel_id"])
+        self.db.upsert_meta_destination(
+            dest_id="meta_dg_test",
+            label="DharmaGatha (@dharmagathaepic)",
+            youtube_channel_id=dg_ch_id,
+            fb_page_id="1478893498649351",
+            fb_page_name="DharmaGatha",
+            fb_page_access_token="PAGE_TOK",
+            ig_user_id="17841453741112122",
+            ig_username="dharmagathaepic",
+            ig_access_token="IG_TOK",
+        )
+
+        found = discover_meta_publishable_projects(self.db, include_cloud=False)
+        self.assertEqual({r["project_id"] for r in found["ready"]}, {"mp_pub", "mp_ren"})
+        self.assertTrue(any(s["project_id"] == "mp_unmap" for s in found["skipped"]))
+
+        calls = []
+
+        def _fake_fb_long(**kw):
+            calls.append(("fb_long", kw["title"]))
+            return {"ok": True, "video_id": f"fbl_{len(calls)}", "permalink": f"https://fb.com/v/{len(calls)}"}
+
+        def _fake_fb_reel(**kw):
+            calls.append(("fb_reel", kw["title"]))
+            return {"ok": True, "video_id": f"fbr_{len(calls)}", "permalink": f"https://fb.com/r/{len(calls)}"}
+
+        def _fake_ig_reel(**kw):
+            calls.append(("ig_reel", kw["caption"][:20]))
+            return {"ok": True, "media_id": f"igr_{len(calls)}", "permalink": f"https://ig.com/reel/{len(calls)}"}
+
+        with (
+            patch("backend.meta_publisher.publish_facebook_long_video", side_effect=_fake_fb_long),
+            patch("backend.meta_publisher.publish_facebook_reel", side_effect=_fake_fb_reel),
+            patch("backend.meta_publisher.publish_instagram_reel", side_effect=_fake_ig_reel),
+        ):
+            res = publish_all_rendered(config=self.cfg, db=self.db, include_cloud=False, include_meta=True, meta_only=True)
+
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(len(res["meta_published"]), 2)
+        self.assertEqual(len(res["meta_failed"]), 0)
+        # Each project has 1 long + 2 reels (hook + detail_1) -> 2 * (1 fb_long + 2 fb_reel + 2 ig_reel) = 10 calls
+        self.assertEqual(sum(1 for t, _ in calls if t == "fb_long"), 2)
+        self.assertEqual(sum(1 for t, _ in calls if t == "fb_reel"), 4)
+        self.assertEqual(sum(1 for t, _ in calls if t == "ig_reel"), 4)
+
+        self.assertEqual(len(self.db.list_meta_publish_records(project_id="mp_pub")), 5)
+        self.assertEqual(len(self.db.list_meta_publish_records(project_id="mp_ren")), 5)
+        man_pub = load_publish_manifest(Path(a3_pub.project_dir))
+        self.assertEqual(man_pub["meta"]["ig_username"], "dharmagathaepic")
+        self.assertEqual(man_pub["meta"]["roles"]["long"]["fb_status"], "published")
+        self.assertEqual(man_pub["meta"]["roles"]["hook"]["ig_status"], "published")
+        man_ren = load_publish_manifest(Path(a3_ren.project_dir))
+        self.assertEqual(man_ren["meta"]["roles"]["detail_1"]["fb_status"], "published")
+
+        # Re-discovery must be idempotent (nothing left pending)
+        again = discover_meta_publishable_projects(self.db, include_cloud=False)
+        self.assertEqual(again["ready"], [])
 
 
 if __name__ == "__main__":

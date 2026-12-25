@@ -25,6 +25,7 @@ Multi-channel 1-to-1 mapping:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -105,6 +106,115 @@ def load_meta_app_credentials(db: Optional[OmniDatabase] = None) -> Tuple[str, s
         app_id = (db.get_setting("meta_app_id", "") or "").strip() or app_id
         app_secret = (db.get_setting("meta_app_secret", "") or "").strip() or app_secret
     return app_id, app_secret
+
+
+def format_meta_streamlit_secret_toml(
+    destinations: Sequence[Dict[str, Any]],
+    *,
+    app_id: str = "",
+    app_secret: str = "",
+) -> str:
+    """Formats a valid Streamlit Cloud Secrets TOML block to persist Meta Page/IG connections on staging."""
+    clean_rows: List[Dict[str, Any]] = []
+    for d in destinations or []:
+        if not isinstance(d, dict):
+            continue
+        clean_rows.append({
+            "id": str(d.get("id") or "").strip(),
+            "label": str(d.get("label") or "").strip(),
+            "youtube_channel_id": str(d.get("youtube_channel_id") or "").strip(),
+            "fb_page_id": str(d.get("fb_page_id") or "").strip(),
+            "fb_page_name": str(d.get("fb_page_name") or "").strip(),
+            "fb_page_access_token": str(d.get("fb_page_access_token") or "").strip(),
+            "ig_user_id": str(d.get("ig_user_id") or "").strip(),
+            "ig_username": str(d.get("ig_username") or "").strip(),
+            "ig_access_token": str(d.get("ig_access_token") or "").strip(),
+            "category": str(d.get("category") or "").strip(),
+            "followers_count": int(d.get("followers_count") or 0),
+        })
+    lines: List[str] = []
+    if app_id.strip():
+        lines.append(f'META_APP_ID = "{app_id.strip()}"')
+    if app_secret.strip():
+        lines.append(f'META_APP_SECRET = "{app_secret.strip()}"')
+    payload = json.dumps(clean_rows, indent=2, ensure_ascii=False)
+    lines.append(f"META_DESTINATIONS_JSON = '''\n{payload}\n'''")
+    return "\n".join(lines)
+
+
+def _read_secret_value(key: str) -> str:
+    val = os.getenv(key, "").strip()
+    if val:
+        return val
+    try:
+        import sys
+
+        if "streamlit" in sys.modules:
+            import streamlit as st
+
+            sec = getattr(st, "secrets", None)
+            if sec is not None and key in sec:
+                return str(sec[key]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def hydrate_meta_destinations_from_env(db: Optional[OmniDatabase] = None) -> int:
+    """
+    Hydrates Meta App credentials and saved Facebook Page / Instagram Business destinations
+    from `META_DESTINATIONS_JSON` (env or Streamlit Cloud secrets) into SQLite without
+    overwriting existing destinations already present locally.
+    """
+    database = db or get_db()
+    env_app_id = _read_secret_value("META_APP_ID")
+    env_app_secret = _read_secret_value("META_APP_SECRET")
+    if env_app_id and not (database.get_setting("meta_app_id", "") or "").strip():
+        database.set_setting("meta_app_id", env_app_id)
+    if env_app_secret and not (database.get_setting("meta_app_secret", "") or "").strip():
+        database.set_setting("meta_app_secret", env_app_secret)
+
+    raw_json = _read_secret_value("META_DESTINATIONS_JSON")
+    if not raw_json:
+        return 0
+    try:
+        items = json.loads(raw_json)
+    except Exception as exc:
+        logger.warning("Failed to parse META_DESTINATIONS_JSON: %s", exc)
+        return 0
+    if not isinstance(items, list):
+        return 0
+
+    existing_ids = {str(d.get("id") or "") for d in database.list_meta_destinations()}
+    hydrated = 0
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        dest_id = str(row.get("id") or "").strip()
+        if not dest_id:
+            fb_id = str(row.get("fb_page_id") or "").strip()
+            ig_id = str(row.get("ig_user_id") or "").strip()
+            dest_id = f"meta_page_{fb_id}" if fb_id else (f"meta_ig_{ig_id}" if ig_id else "")
+        if not dest_id or dest_id in existing_ids:
+            continue
+        if not (str(row.get("fb_page_access_token") or "").strip() or str(row.get("ig_access_token") or "").strip()):
+            continue
+        database.upsert_meta_destination(
+            dest_id=dest_id,
+            label=str(row.get("label") or row.get("fb_page_name") or row.get("ig_username") or dest_id).strip(),
+            youtube_channel_id=str(row.get("youtube_channel_id") or "").strip(),
+            fb_page_id=str(row.get("fb_page_id") or "").strip(),
+            fb_page_name=str(row.get("fb_page_name") or "").strip(),
+            fb_page_access_token=str(row.get("fb_page_access_token") or "").strip(),
+            ig_user_id=str(row.get("ig_user_id") or "").strip(),
+            ig_username=str(row.get("ig_username") or "").strip().lstrip("@"),
+            ig_access_token=str(row.get("ig_access_token") or "").strip(),
+            category=str(row.get("category") or "").strip(),
+            followers_count=int(row.get("followers_count") or 0),
+        )
+        existing_ids.add(dest_id)
+        hydrated += 1
+    return hydrated
 
 
 def exchange_for_long_lived_user_token(

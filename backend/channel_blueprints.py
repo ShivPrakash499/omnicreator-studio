@@ -445,6 +445,10 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         ),
         "playlists": [
             {
+                "title": "Bal Krishna Vrindavan Series",
+                "description": "Clean full-bleed 2D Amar Chitra Katha animated episodes of Bal Shri Krishna's playful Gokul & Vrindavan leelas with timeless life morals.",
+            },
+            {
                 "title": "Mahabharata Untold Wars & Mysteries",
                 "description": "High-drama graphic-novel episodes of Kurukshetra's fiercest clashes, boons, and untold mysteries.",
             },
@@ -464,12 +468,12 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "todo_videos": [
             {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "भीम vs दुर्योधन: कुरुक्षेत्र का अंतिम प्रलयंकारी गदा-युद्ध! (Mahabharata Climax Comic)", "content_type": "long", "target_minutes": 7.0, "notes": "Multi-voice Bheem, Duryodhana & Shri Krishna dialogue, howling battlefield wind, mace clashes & bold war score."},
             {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "भीष्म पितामह ने प्राण त्यागने के लिए मकर संक्रांति का इंतजार क्यों किया?", "content_type": "long", "target_minutes": 7.5, "notes": "Shikhandi battle, Ichha Mrityu boon & Uttarayan Moksha comic panels."},
-            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "जब श्रीकृष्ण ने समय रोक दिया: महाभारत का 45 मिनट का रहस्य! (Vishwaroop Darshan)", "content_type": "long", "target_minutes": 7.5, "notes": "Frozen battlefield arrows, Krishna-Arjuna dialogue & cosmic Vishwaroop reveal."},
-            {"playlist": "Ramayana & Hanuman Katha", "title": "श्रीराम ने अपनी अंगूठी पाताल में क्यों फेंकी? हनुमान जी का सबसे बड़ा इम्तिहान!", "content_type": "long", "target_minutes": 7.0, "notes": "Multi-voice Shri Ram, Hanuman & Naglok Vasuki dialogue in comic panels."},
-            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "कर्ण का कवच-कुंडल दान: जब इंद्र देव भी काँप उठे! (Suryaputra Karna Comic)", "content_type": "long", "target_minutes": 7.0, "notes": "Dawn riverside confrontation between Karna, Surya Dev & disguised Indra."},
-            {"playlist": "Shiv Puran & Jyotirlinga Rahasya", "title": "समुद्र मंथन में जब हलाहल विष निकला: महादेव नीलकंठ कैसे बने?", "content_type": "long", "target_minutes": 7.5, "notes": "Devas vs Asuras churning the cosmic ocean, Vasuki venom & Shiva's sacrifice."},
+            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "जब श्रीकृष्ण ने समय रोक दिया: महाभारत का 45 मिनट का रहस्य! (Vishwaroop Darshan)", "content_type": "long", "target_minutes": 7.5, "notes": "Frozen battlefield arrows, Shri Krishna & Arjuna dialogue & cosmic Vishwaroop reveal."},
+            {"playlist": "Ramayana & Hanuman Katha", "title": "श्रीराम ने अपनी अंगूठी पाताल में क्यों फेंकी? हनुमान जी का सबसे बड़ा इम्तिहान!", "content_type": "long", "target_minutes": 7.0, "notes": "Multi-voice Shri Ram, Shri Hanuman & Naglok Vasuki dialogue in comic panels."},
+            {"playlist": "Mahabharata Untold Wars & Mysteries", "title": "कर्ण का कवच-कुंडल दान: जब इंद्र देव भी काँप उठे! (Suryaputra Karna Comic)", "content_type": "long", "target_minutes": 7.0, "notes": "Dawn riverside confrontation between Karna, Surya Dev & disguised Indra Dev."},
+            {"playlist": "Shiv Puran & Jyotirlinga Rahasya", "title": "समुद्र मंथन में जब हलाहल विष निकला: महादेव नीलकंठ कैसे बने?", "content_type": "long", "target_minutes": 7.5, "notes": "Devas vs Asuras churning the cosmic ocean, Vasuki venom & Bhagwan Shiv's sacrifice."},
             {"playlist": "Festival & Ekadashi Special (Shorts)", "title": "कौन हैं भगवान दत्तात्रेय जिनमें समाए हैं ब्रह्मा, विष्णु और महेश? #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Trimurti aura comic reveal for Dattatreya Jayanti."},
-            {"playlist": "Festival & Ekadashi Special (Shorts)", "title": "हनुमान जी ने सिंदूर क्यों लगाया? रामायण का अद्भुत प्रसंग #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Mata Sita & Hanuman warm devotional comic Short."},
+            {"playlist": "Festival & Ekadashi Special (Shorts)", "title": "हनुमान जी ने सिंदूर क्यों लगाया? रामायण का अद्भुत प्रसंग #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Mata Sita & Shri Hanuman warm devotional comic Short."},
         ],
     },
 ]

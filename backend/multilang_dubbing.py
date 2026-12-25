@@ -51,6 +51,7 @@ from backend.config import (
     FAST_AGENT_MODEL,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    enforce_deity_honorifics,
     get_fast_models_chain,
     get_genai_client,
     get_niche_profile,
@@ -420,7 +421,8 @@ def translate_project_for_dub_language(
         f"3. Preserve EVERY timestamp (`00:00`, `01:20`, etc.), brand/proper nouns, and `#Shorts` tag in `title` and `description`.\n"
         f"4. Keep `title` punchy, high-CTR, and strictly <= 95 characters.\n"
         f"5. Write `thumbnail_headline` as an ultra-punchy 2–4 word viral YouTube poster hook (<= 24 chars) and `thumbnail_badge` as 1–2 crisp words (<= 16 chars).\n"
-        f"6. Return STRICT VALID JSON ONLY (no markdown fences, escape any quotes properly) with exact keys:\n"
+        f"6. REVERENT DEITY HONORIFICS (MANDATORY FOR DEVOTIONAL / MYTHOLOGY): NEVER call any Hindu deity casually by bare first name alone in titles, descriptions, narration, subtitles, or thumbnails! Use respectful honorifics in `{target_lang_code}` (e.g., EN: Shri Krishna / Shri Ram / Shri Hanuman / Bhagwan Shiv / Maa Yashoda / Radha Rani / Indra Dev; HI/MR: श्रीकृष्ण / प्रभु श्रीराम / हनुमान जी / भगवान शिव; TA: ஸ்ரீ கிருஷ்ணர் / ஹனுமான் ஜி; TE: శ్రీ కృష్ణుడు / హనుమాన్ జీ; BN: শ্রীকৃষ্ণ / হনুমান জি; KN: ಶ್ರೀ ಕೃಷ್ಣ / ಹನುಮಾನ್ ಜೀ).\n"
+        f"7. Return STRICT VALID JSON ONLY (no markdown fences, escape any quotes properly) with exact keys:\n"
         f'   {{"title": "...", "description": "...", "short_hook": "...", "thumbnail_headline": "...", "thumbnail_badge": "...", "scenes": [{{"scene_index": 1, "text": "..."}}]}}\n\n'
         f"SOURCE PAYLOAD:\n"
         f"{json.dumps({'title': base_title, 'description': base_desc[:3200], 'short_hook': (agent1.short_hook_script or '')[:400], 'thumbnail_headline': base_thumb_hl, 'thumbnail_badge': base_thumb_badge, 'scenes': scene_payload}, ensure_ascii=False)}"
@@ -481,6 +483,15 @@ def translate_project_for_dub_language(
                         item["scene_index"]: tr_scenes_map.get(item["scene_index"], item["text"])
                         for item in scene_payload
                     }
+                    if target_lang_code.startswith(("hi", "en")):
+                        tr_title = enforce_deity_honorifics(tr_title, include_english_ram=True)
+                        tr_desc = enforce_deity_honorifics(tr_desc, include_english_ram=True)
+                        tr_hook = enforce_deity_honorifics(tr_hook, include_english_ram=True)
+                        tr_th_hl = enforce_deity_honorifics(tr_th_hl, include_english_ram=True)
+                        merged_scenes = {
+                            k_sc: enforce_deity_honorifics(v_sc, include_english_ram=True)
+                            for k_sc, v_sc in merged_scenes.items()
+                        }
                     return {
                         "lang_code": target_lang_code,
                         "youtube_code": lang_info["youtube_code"],
@@ -1104,6 +1115,7 @@ def translate_thumbnail_copy_batch(
         f"- Corner Badge (1-2 crisp words, strictly <= 18 chars): {src_badge}\n"
         f"- Bottom Subline (concise 4-7 words, strictly <= 44 chars): {src_sub}\n\n"
         f"TARGET LANGUAGES:\n{json.dumps(lang_specs, ensure_ascii=False)}\n\n"
+        f"REVERENT DEITY HONORIFICS: Always keep respectful honorifics for all deities (Shri Krishna, Shri Ram, Shri Hanuman, Bhagwan Shiv, etc., or native-language equivalents in Tamil/Telugu/Bengali/Marathi/Kannada/Hindi).\n\n"
         f"Return STRICT JSON ONLY mapping each language `code` to "
         f'`{{"headline": "...", "badge": "...", "subline": "..."}}` (no markdown fences).'
     )

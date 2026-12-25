@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 from backend.meta_publisher import (
     build_meta_caption,
     discover_and_save_meta_pages,
+    format_meta_streamlit_secret_toml,
+    hydrate_meta_destinations_from_env,
     publish_facebook_long_video,
     publish_facebook_reel,
     publish_instagram_reel,
@@ -277,6 +279,51 @@ class TestMetaPublisher(unittest.TestCase):
             hist = db.list_meta_publish_records(project_id="omni_w1")
             self.assertEqual(len(hist), 1)
             self.assertEqual(hist[0]["media_id"], "fb_r1")
+
+    def test_format_and_hydrate_meta_secrets_toml(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as td:
+            src_db = OmniDatabase(Path(td) / "src.db")
+            dst_db = OmniDatabase(Path(td) / "dst.db")
+            save_manual_meta_destination(
+                label="DharmaGatha",
+                fb_page_id="1478893498649351",
+                fb_page_access_token="PAGE_TOK_ABC",
+                youtube_channel_id="UCSgIxfNl4oZa_2lwLAN9FZw",
+                ig_user_id="17841453741112122",
+                ig_username="dharmagathaepic",
+                db=src_db,
+            )
+            toml_txt = format_meta_streamlit_secret_toml(
+                src_db.list_meta_destinations(),
+                app_id="1695326138749538",
+                app_secret="SEC_XYZ",
+            )
+            self.assertIn('META_APP_ID = "1695326138749538"', toml_txt)
+            self.assertIn('META_APP_SECRET = "SEC_XYZ"', toml_txt)
+            self.assertIn("META_DESTINATIONS_JSON = '''", toml_txt)
+            json_body = toml_txt.split("META_DESTINATIONS_JSON = '''\n", 1)[1].rsplit("\n'''", 1)[0]
+
+            with patch.dict(
+                os.environ,
+                {
+                    "META_APP_ID": "1695326138749538",
+                    "META_APP_SECRET": "SEC_XYZ",
+                    "META_DESTINATIONS_JSON": json_body,
+                },
+                clear=False,
+            ):
+                count = hydrate_meta_destinations_from_env(dst_db)
+                self.assertEqual(count, 1)
+                # Running again should not duplicate or overwrite
+                self.assertEqual(hydrate_meta_destinations_from_env(dst_db), 0)
+
+            self.assertEqual(dst_db.get_setting("meta_app_id", ""), "1695326138749538")
+            dg = dst_db.get_meta_destination_for_youtube_channel("UCSgIxfNl4oZa_2lwLAN9FZw")
+            self.assertIsNotNone(dg)
+            self.assertEqual(dg["ig_username"], "dharmagathaepic")
+            self.assertEqual(dg["fb_page_id"], "1478893498649351")
 
 
 if __name__ == "__main__":
