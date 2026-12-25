@@ -57,6 +57,12 @@ _LOCAL_RELOAD_ORDER = (
     "backend.agent2_scene_scripter",
     "backend.agent3_media_composer",
     "backend.agent4_youtube_publisher",
+    "backend.channel_blueprints",
+    "backend.channel_batch_runner",
+    "backend.trend_researcher",
+    "backend.multilang_dubbing",
+    "backend.hybrid_video_router",
+    "backend.meta_publisher",
     "backend.global_localization",
     "backend.publish_all",
 )
