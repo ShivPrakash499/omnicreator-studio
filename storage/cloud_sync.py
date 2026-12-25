@@ -12,10 +12,12 @@ Low-RAM design: streams uploads/downloads in 1 MB chunks so 100+ MB MP4 files us
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +31,8 @@ logger = logging.getLogger("omni_studio.cloud_sync")
 _BUCKET_READY_CACHE: Dict[str, bool] = {}
 _SYNC_LOCK = threading.Lock()
 _RESTORED_FLAG = False
+_ASYNC_RESTORE_STARTED = False
+_CLOUD_ENABLED_CACHE: Tuple[float, bool] = (0.0, False)
 
 
 def _get_gcs_auth() -> Tuple[Optional[str], str, str]:
@@ -54,8 +58,17 @@ def _get_gcs_auth() -> Tuple[Optional[str], str, str]:
 
 
 def is_cloud_sync_enabled() -> bool:
+    global _CLOUD_ENABLED_CACHE
+    if os.getenv("OMNI_DISABLE_CLOUD_SYNC", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    now = time.monotonic()
+    cached_ts, cached_val = _CLOUD_ENABLED_CACHE
+    if cached_ts > 0.0 and (now - cached_ts) < 120.0:
+        return cached_val
     tok, _, _ = _get_gcs_auth()
-    return bool(tok)
+    enabled = bool(tok)
+    _CLOUD_ENABLED_CACHE = (now, enabled)
+    return enabled
 
 
 def _ensure_bucket(token: str, gcp_proj: str, bucket: str) -> bool:
@@ -273,10 +286,28 @@ def ensure_project_renders_local(project_id: str, agent3_dict: Optional[Dict[str
             _download_file_from_gcs(f"projects/{project_id}/renders/{fname}", p)
 
 
+def restore_projects_from_gcs_async(db: Any) -> bool:
+    """Starts `restore_projects_from_gcs_once(db)` in a background daemon thread so UI login never blocks."""
+    global _ASYNC_RESTORE_STARTED
+    if os.getenv("OMNI_DISABLE_CLOUD_SYNC", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    with _SYNC_LOCK:
+        if _RESTORED_FLAG or _ASYNC_RESTORE_STARTED:
+            return False
+        _ASYNC_RESTORE_STARTED = True
+    threading.Thread(
+        target=restore_projects_from_gcs_once,
+        args=(db,),
+        daemon=True,
+        name="gcs_restore_boot",
+    ).start()
+    return True
+
+
 def restore_projects_from_gcs_once(db: Any, *, force: bool = False) -> int:
     """
     On fresh container startup (e.g., Streamlit Cloud reboot), fetches all backed-up
-    `projects/*/project.json` workspaces from GCS and hydrates local SQLite automatically!
+    `projects/*/project.json` workspaces from GCS in parallel and hydrates local SQLite!
     """
     global _RESTORED_FLAG
     with _SYNC_LOCK:
@@ -295,27 +326,32 @@ def restore_projects_from_gcs_once(db: Any, *, force: bool = False) -> int:
             f"{urllib.parse.quote(bucket, safe='')}/o?prefix=projects/&maxResults=200"
         )
         req = urllib.request.Request(list_url, headers={"Authorization": f"Bearer {token}"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             items: List[Dict[str, Any]] = json.loads(resp.read().decode("utf-8")).get("items", []) or []
 
-        for item in items:
-            name = str(item.get("name") or "")
-            if not name.endswith("/project.json"):
-                continue
+        names = [str(item.get("name") or "") for item in items if str(item.get("name") or "").endswith("/project.json")]
+
+        def _fetch_one(obj_name: str) -> Optional[Dict[str, Any]]:
             try:
                 obj_url = (
                     f"https://storage.googleapis.com/storage/v1/b/"
                     f"{urllib.parse.quote(bucket, safe='')}/o/"
-                    f"{urllib.parse.quote(name, safe='')}?alt=media"
+                    f"{urllib.parse.quote(obj_name, safe='')}?alt=media"
                 )
                 req_o = urllib.request.Request(obj_url, headers={"Authorization": f"Bearer {token}"})
-                with urllib.request.urlopen(req_o, timeout=15) as r_o:
+                with urllib.request.urlopen(req_o, timeout=8) as r_o:
                     rec = json.loads(r_o.read().decode("utf-8"))
                 if isinstance(rec, dict) and rec.get("id") and rec.get("topic"):
-                    if db.upsert_project_from_cloud(rec):
-                        restored += 1
+                    return rec
             except Exception as item_exc:
-                logger.debug("Skipped restoring GCS project %s: %s", name, item_exc)
+                logger.debug("Skipped restoring GCS project %s: %s", obj_name, item_exc)
+            return None
+
+        if names:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
+                for rec in pool.map(_fetch_one, names):
+                    if rec is not None and db.upsert_project_from_cloud(rec):
+                        restored += 1
     except Exception as exc:
         logger.debug("GCS project restore skipped: %s", exc)
     return restored

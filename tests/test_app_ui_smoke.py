@@ -521,6 +521,13 @@ class AppUISmokeTests(unittest.TestCase):
             [b for b in at.button if "Unlock Studio" in (b.label or "")][0].click().run()
             self.assertEqual(len(at.exception), 0, f"Step 0 Channel Stats tab raised: {at.exception}")
 
+            # Verify live stats are deferred on login (instant unlock!) until user clicks Load Live Stats
+            load_stats_btns = [b for b in at.button if b.key == "ch_stats_refresh_UC_HIST_DEMO"]
+            self.assertTrue(load_stats_btns, "Load Live Stats button missing")
+            self.assertNotIn("👥 Subscribers", [m.label for m in at.metric])
+            load_stats_btns[0].click().run()
+            self.assertEqual(len(at.exception), 0, f"Loading live stats raised: {at.exception}")
+
             metric_lbls = [m.label for m in at.metric]
             self.assertIn("👥 Subscribers", metric_lbls)
             self.assertIn("👁️ Total Views", metric_lbls)

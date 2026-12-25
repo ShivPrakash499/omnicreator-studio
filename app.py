@@ -292,6 +292,7 @@ from render_engine.thumbnail_studio import (
 from storage.cloud_sync import (
     ensure_project_renders_local,
     is_cloud_sync_enabled,
+    restore_projects_from_gcs_async,
     restore_projects_from_gcs_once,
 )
 from storage.db import get_db
@@ -1285,8 +1286,8 @@ cfg = OmniStudioConfig()
 db = get_db()
 worker = get_worker_manager()
 
-# Automatically restore any cloud-backed projects on fresh container startup
-restore_projects_from_gcs_once(db)
+# Restore cloud-backed projects asynchronously in the background so PIN unlock is instant!
+restore_projects_from_gcs_async(db)
 try:
     from backend.meta_publisher import hydrate_meta_destinations_from_env as _hydrate_meta_env
 
@@ -1390,13 +1391,38 @@ def _merge_connected_and_studio_channels(connected_list: List[Dict[str, Any]]) -
     return merged
 
 
-# Sync live YouTube channel names & @handles once per session so renames in YouTube Studio appear immediately!
+def _get_cached_youtube_playlists(
+    channel_id: str,
+    *,
+    force_refresh: bool = False,
+    ttl_sec: float = 300.0,
+) -> List[Dict[str, Any]]:
+    """Session-caches YouTube playlists per channel so Step 0 only calls YouTube API once instead of 3x per render."""
+    cid = (channel_id or "").strip()
+    if not cid or not cid.startswith("UC"):
+        return []
+    cache_map: Dict[str, Tuple[float, List[Dict[str, Any]]]] = st.session_state.setdefault("yt_playlists_cache", {})
+    now = time.monotonic()
+    if not force_refresh and cid in cache_map:
+        cached_ts, cached_pls = cache_map[cid]
+        if (now - cached_ts) < ttl_sec:
+            return cached_pls
+    pls = list_user_youtube_playlists(cfg, db, channel_id=cid)
+    cache_map[cid] = (now, pls)
+    return pls
+
+
+# Sync live YouTube channel names & @handles in the background once per session so login never blocks!
 if not st.session_state.get("_yt_channels_live_synced"):
-    try:
-        sync_connected_youtube_channels_metadata(cfg, db)
-    except Exception:
-        pass
     st.session_state["_yt_channels_live_synced"] = True
+
+    def _bg_sync_yt_meta() -> None:
+        try:
+            sync_connected_youtube_channels_metadata(cfg, db)
+        except Exception:
+            pass
+
+    threading.Thread(target=_bg_sync_yt_meta, daemon=True, name="yt_meta_sync_boot").start()
 
 # Hydrate all connected YouTube channels + configured Studio Channel Profiles
 all_connected_channels = list_connected_youtube_channels(cfg, db)
@@ -1688,6 +1714,7 @@ with st.sidebar:
             disabled=pa_running,
             help="Uploads every rendered video + Shorts to YouTube & mapped Meta (FB/IG) pages",
         ):
+            st.session_state.pop("_sb_studio_pending_cache", None)
             worker.submit_task(
                 task_key="publish_all_global",
                 project_id="",
@@ -1754,7 +1781,13 @@ with st.sidebar:
         except Exception:
             pass
     try:
-        n_studio = len(list_pending_studio_tasks(db))
+        _sp_now = time.monotonic()
+        _sp_cached = st.session_state.get("_sb_studio_pending_cache")
+        if _sp_cached and (_sp_now - float(_sp_cached[0])) < 60.0:
+            n_studio = int(_sp_cached[1])
+        else:
+            n_studio = len(list_pending_studio_tasks(db))
+            st.session_state["_sb_studio_pending_cache"] = (_sp_now, n_studio)
     except Exception:
         n_studio = 0
     if n_studio:
@@ -3483,16 +3516,16 @@ def _render_channel_stats_tab(
             format_func=lambda n: f"Latest {n} Uploads (Longs + Shorts)",
             key=f"ch_stats_limit_{sel_cid}",
         )
+    cache_key = f"{sel_cid}:{int(max_vids_pick)}"
     with ref_col:
         st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
         btn_refresh_stats = st.button(
-            "🔄 Refresh Live Stats",
+            "🔄 Refresh Live Stats" if cache_key in cache_map else "📊 Load Live Stats",
             use_container_width=True,
             key=f"ch_stats_refresh_{sel_cid}",
         )
 
-    cache_key = f"{sel_cid}:{int(max_vids_pick)}"
-    if btn_refresh_stats or cache_key not in cache_map:
+    if btn_refresh_stats:
         with st.spinner(f"Fetching live YouTube statistics & videos for {sel_title}..."):
             cache_map[cache_key] = fetch_youtube_channel_dashboard(
                 cfg,
@@ -3500,6 +3533,13 @@ def _render_channel_stats_tab(
                 channel_id=sel_cid,
                 max_videos=int(max_vids_pick),
             )
+
+    if cache_key not in cache_map:
+        st.info(
+            "Click **📊 Load Live Stats** above to fetch live YouTube subscriber counts, views, and recent uploads "
+            "(loaded on demand so Studio unlocks instantly)."
+        )
+        return
 
     dash = cache_map.get(cache_key) or {}
     if not dash.get("ok"):
@@ -4712,7 +4752,7 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
     if not curated_pls and bp.get("playlists"):
         curated_pls = list(bp["playlists"])
 
-    yt_playlists = list_user_youtube_playlists(cfg, db, channel_id=sel_cid) if (auth_ok and sel_cid.startswith("UC")) else []
+    yt_playlists = _get_cached_youtube_playlists(sel_cid) if (auth_ok and sel_cid.startswith("UC")) else []
     yt_pl_names_low = {str(p.get("title") or "").strip().lower() for p in yt_playlists}
 
     if curated_pls:
@@ -5347,7 +5387,7 @@ def _render_channel_trend_researcher_tab(
     """Built-in AI Channel Trend Researcher wired right after channel selection."""
     trend_prof = resolve_channel_trend_profile(sel_cid, sel_title, db=db)
     yt_playlists = (
-        list_user_youtube_playlists(cfg, db, channel_id=sel_cid)
+        _get_cached_youtube_playlists(sel_cid)
         if (auth_ok and sel_cid.startswith("UC"))
         else []
     )
@@ -5842,7 +5882,7 @@ if step == 0:
 
             with pl_col:
                 if sel_cid and selected_ch_auth_ok:
-                    playlists = list_user_youtube_playlists(cfg, db, channel_id=sel_cid)
+                    playlists = _get_cached_youtube_playlists(sel_cid)
                     pl_map: Dict[str, str] = {"(No Playlist)": "NONE"}
                     for pl in playlists:
                         pl_map[f"📂 {pl['title']}"] = pl["id"]
@@ -5890,6 +5930,7 @@ if step == 0:
                         synced_chs = sync_connected_youtube_channels_metadata(cfg, db)
                         st.session_state["ch_stats_cache"] = {}
                         st.session_state.pop("ch_overview_cache", None)
+                        st.session_state.pop("yt_playlists_cache", None)
                         st.session_state.pop("prestep_channel_sel", None)
                         st.session_state["_yt_channels_live_synced"] = True
                     st.toast(f"Synced {len(synced_chs)} YouTube channel(s) live!", icon="🔄")
@@ -5928,6 +5969,7 @@ if step == 0:
                                 db=db,
                             )
                             if created_pl:
+                                st.session_state.get("yt_playlists_cache", {}).pop(sel_cid, None)
                                 st.session_state["omni_playlist_id"] = created_pl["id"]
                                 st.session_state["omni_playlist_title"] = created_pl["title"]
                                 st.success(pl_msg)
