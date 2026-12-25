@@ -38,6 +38,7 @@ from backend.config import (
     get_frontier_models_chain,
     get_genai_client,
     get_niche_profile,
+    is_character_cast_channel,
     is_comic_visual_preset,
     is_stylized_animation_preset,
     parse_characters_from_bible,
@@ -515,6 +516,7 @@ def run_agent2_scene_scripting(
     cinema_preset: str = DEFAULT_CINEMA_PRESET,
     series_context: Optional[Dict[str, Any]] = None,
     enable_multi_speaker: bool = False,
+    channel_title: str = "",
     config: Optional[OmniStudioConfig] = None,
 ) -> Agent2Output:
     """
@@ -522,6 +524,9 @@ def run_agent2_scene_scripting(
     Produces 30–50 granular 8–12s Hollywood-grade scenes for Long videos, OR 4–18 rapid 4–7s vertical scenes for Short-Only videos.
     """
     cfg = config or OmniStudioConfig()
+    allow_cast = is_character_cast_channel(channel_title, agent1.niche, cinema_preset)
+    if not allow_cast:
+        enable_multi_speaker = False
     is_short_only = getattr(agent1, "video_format", "long_and_short") == "short_only"
     eff_format = "short_only" if is_short_only else "long_and_short"
     target_ar = "9:16" if is_short_only else "16:9"
@@ -649,15 +654,16 @@ def run_agent2_scene_scripting(
                 ch["name"] for ch in parse_characters_from_bible(agent1.character_bible, agent1.character_anchor_prompt)
             ]
             multi_speaker_block = (
-                "MULTI-CHARACTER SPOKEN DIALOGUE MODE (ACTIVE — DISTINCT VOICES PER CHARACTER!):\n"
+                "MULTI-CHARACTER SPOKEN DIALOGUE MODE (ACTIVE — STRICT VISUAL-TO-VOICE SYNC!):\n"
                 f"  - Cast speakers available: Narrator"
                 + (f", {', '.join(parsed_cast_names[:4])}" if parsed_cast_names else ", plus named characters from the story")
                 + ".\n"
-                "  - For EVERY scene, populate `dialogue_lines` as a list of 1 to 2 short spoken turns (`speaker`, `text`, `emotion`, `voice_archetype` in {'narrator','hero','villain','mentor','female','youth','elder'}).\n"
-                "  - Let `Narrator` set the stage and pacing, while letting on-screen characters speak vivid, short, punchy in-character dialogue lines directly in dramatic confrontation, reveal, and climax scenes!\n"
+                "  - ONE ON-SCREEN CHARACTER PER SCENE MAX: Each scene may have ONLY `Narrator`, OR one character `X`, OR brief `Narrator` setup + one character `X`. NEVER put two different characters (e.g. Duryodhana + Bheem) speaking back-to-back in the same static scene — split replies into separate shot-reverse-shot scenes!\n"
+                "  - VISUAL-SPEAKER LOCK: Whenever a non-Narrator character `X` speaks in `dialogue_lines`, `X` MUST be clearly visible as the primary foreground subject in `visual_prompt_veo_omni`. For flashbacks, wide landscapes, or off-screen subjects where `X` is NOT visible on screen, assign `speaker='Narrator'`!\n"
+                "  - `voice_archetype` must strictly match the character's REAL age & gender (NEVER use 'youth' for adult gods/warriors; 'youth' is ONLY for young children!).\n"
                 "  - ALSO keep `voiceover_text` synchronized cleanly as newline-separated `Speaker: dialogue text` lines matching `dialogue_lines` (all spoken text strictly in the requested language).\n\n"
                 if enable_multi_speaker
-                else ""
+                else "NARRATOR-ONLY VOICE MODE: Leave `dialogue_lines` strictly as `[]` and `features_main_character` as `false` for every scene.\n\n"
             )
             prompt = (
                 f"You are Agent 2 — an Award-Winning Film Director & Vocal Scriptwriter inside OMNI STUDIO.\n"
@@ -695,10 +701,10 @@ def run_agent2_scene_scripting(
                     ""
                     if is_short_only
                     else (
-                        "   - **MID-VIDEO CONSTRUCTIVE COMMENT & `i`-BUTTON CUE:** On the mid-video `Micro_Retention_Loop` scene (~middle of this video), "
-                        "weave ONE natural, constructive question inviting viewers to share their real perspective in the comments AND explicitly invite them "
-                        "to tap the **`i` button in the top-right corner** to watch our related deep-dive video (do NOT sound spammy — tie it directly to the topic!).\n"
-                        "   - **CLIMAX PERSUASIVE PEAK:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal.\n"
+                        "   - **MID-VIDEO SUBSCRIBE + BELL, COMMENT & `i`-BUTTON CUE:** On the mid-video `Micro_Retention_Loop` scene (~45-55% mark), "
+                        "weave ONE natural Subscribe & Bell callout ('If you are liking the video and would like to support us, please subscribe and hit the bell button so you get notified for the next episode!' — or authentic Hindi equivalent for Hindi videos), "
+                        "a constructive topic question for the comments, AND a natural top-right **`i` button** related-video cue.\n"
+                        "   - **CLIMAX PERSUASIVE PEAK & MORAL:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal — AND for Religious & Devotional / DharmaGatha / mythology stories, explicitly deliver a warm, memorable **Moral of the Story / जीवन की सीख** right inside the climax!\n"
                     )
                 )
                 + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, analogies, or diagram pivots.\n"
@@ -794,7 +800,11 @@ def run_agent2_scene_scripting(
                 )
         chapters_md = _compute_chapters_markdown(enriched_scenes)
         auto_voice_cast: Dict[str, str] = {}
-        if enable_multi_speaker or any(bool(s.dialogue_lines) for s in enriched_scenes):
+        if not allow_cast:
+            for sc in enriched_scenes:
+                sc.dialogue_lines = []
+                sc.features_main_character = False
+        elif enable_multi_speaker or any(bool(s.dialogue_lines) for s in enriched_scenes):
             from render_engine.audio_mixer import build_episode_voice_cast
 
             cast_profs = build_episode_voice_cast(

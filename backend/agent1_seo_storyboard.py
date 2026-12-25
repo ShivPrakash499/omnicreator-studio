@@ -33,6 +33,7 @@ from backend.config import (
     get_frontier_models_chain,
     get_genai_client,
     get_niche_profile,
+    is_character_cast_channel,
     resolve_current_model,
 )
 from backend.schemas import Agent1Output, CompetitorVideoInsight, StoryboardBeat
@@ -608,6 +609,7 @@ def run_agent1_seo_and_storyboard(
     target_duration_minutes: float = 6.0,
     video_format: str = "long_and_short",
     series_context: Optional[Dict[str, Any]] = None,
+    channel_title: str = "",
     config: Optional[OmniStudioConfig] = None,
 ) -> Agent1Output:
     """
@@ -616,6 +618,7 @@ def run_agent1_seo_and_storyboard(
     cfg = config or OmniStudioConfig()
     eff_format = "short_only" if str(video_format or "").strip() == "short_only" else "long_and_short"
     is_short_only = eff_format == "short_only"
+    allow_cast = is_character_cast_channel(channel_title, niche)
     competitors = scan_youtube_top_videos(topic, niche, api_key=cfg.youtube_api_key, max_results=6)
     autocomplete_kws = fetch_youtube_autocomplete_keywords(topic, niche, language_tone=language_tone)
     baseline = _build_dynamic_baseline_storyboard(
@@ -628,6 +631,9 @@ def run_agent1_seo_and_storyboard(
         series_context=series_context,
         video_format=eff_format,
     )
+    if not allow_cast:
+        baseline.character_bible = ""
+        baseline.character_anchor_prompt = ""
 
     if not cfg.has_valid_gemini_key:
         return baseline
@@ -715,11 +721,12 @@ def run_agent1_seo_and_storyboard(
                 if is_short_only
                 else (
                     "   - Include `Micro_Retention_Loop` beats every 60-90 seconds. In the mid-video `Micro_Retention_Loop` (~45-55% mark), "
-                    "explicitly instruct a **constructive, topic-specific viewer comment question** AND a natural **top-right `i` button related-video cue** "
-                    "(e.g., asking viewers their opinion/prediction in the comments and inviting them to tap the `i` button at the top-right to watch a related deep dive on this channel).\n"
+                    "explicitly instruct a **constructive, topic-specific viewer comment question**, a natural **Subscribe + Bell Icon callout** "
+                    "(e.g., 'If you are liking the video and would like to support us, please subscribe and hit the bell button in order to get notified for the next episode!'), "
+                    "AND a natural **top-right `i` button related-video cue**.\n"
                 )
             )
-            + f"   - Include a `Climax_Aha` beat delivering an electrifying, high-conviction marketing-style peak reveal that flips expectations and rewards viewers for staying.\n"
+            + f"   - Include a `Climax_Aha` beat delivering an electrifying, high-conviction peak reveal that flips expectations and rewards viewers for staying. For Religious & Devotional / DharmaGatha / mythology stories, the `Climax_Aha` beat MUST explicitly deliver a warm, crystal-clear, memorable **Moral of the Story / जीवन की सीख** connecting the divine event to everyday human life!\n"
             f"   - End with an `Outro_CTA` beat driving constructive discussion in the comments, pointing to the related video in the `i`-button / description, & subscriptions.\n"
             f"   - **CLEAR STORYTELLING & SEPARATION OF CONCERNS:** Write vivid, accurate, engaging scripts with strong narrative clarity — anchor complex concepts in relatable concrete examples so viewers follow effortlessly. Include equations, numbers, or technical terms ONLY when genuinely useful to explain the topic accurately (never force awkward bans or childish oversimplification). Keep audio/music mood strictly inside `bgm_style_reference` and visual lighting/aesthetic strictly inside `visual_direction` — do NOT leak music-mood or lighting adjectives into spoken script copy.\n"
             f"   - CRITICAL FOR `visual_direction`: Write like a Hollywood Director of Photography! Describe concrete, filmable scenes directly depicting '{topic}' with rich lighting contrast, physical subjects in motion, and {'9:16 vertical portrait' if is_short_only else '16:9 widescreen'} framing. NEVER ask for flat PowerPoint slides, summary cards, wireframe grids, or text panels.\n"
@@ -730,12 +737,16 @@ def run_agent1_seo_and_storyboard(
             f"   - `thumbnail_badge_label`: optional 1-2 plain words in {thumb_lang_rule} (leave empty \"\" for clean US explainer thumbnails).\n"
             f"   - `thumbnail_bottom_hook`: optional 2-4 word plain hook in {thumb_lang_rule} (or empty \"\" — clean uncluttered thumbnails convert better!).\n"
             f"   - `thumbnail_graphic_concept`: Describe ONE crystal-clear, bright, LITERAL visual idea directly depicting the title so a viewer understands the video in 0.3 seconds with ZERO reading (e.g., 50/50 split from TV static snow to sharp photorealistic tiger; smug chatbot head next to a wrong answer bubble; confused toy robot vs sleek AI robot; or a single heroic DharmaGatha mythic scene). STRICTLY ZERO abstract metaphors (NO courtroom gavels, NO brass scales, NO burning books, NO floating stone cubes, NO crowns, NO glass frames in space, NO weird multi-animal hallucinations).\n"
-            f"8. CRITICAL — CHARACTER IDENTITY LOCK (`character_bible` & `character_anchor_prompt`):\n"
-            f"   - If '{topic}' features a recurring main human, historical figure, warrior, deity, or protagonist (e.g., Barbarik, Shri Krishna, Shivaji, Nikola Tesla, etc.), you MUST fill BOTH:\n"
-            f"     (a) `character_bible`: A hyper-specific, immutable 45-70 word visual lock per recurring character formatted STRICTLY as `Character Name: <exact age, facial bone structure, skin tone, eyes, tilak/markings, hair, beard, costume/armor colors, signature props>. Next Character Name: ...` — NEVER write role prefixes like `Primary Protagonist:` / `Secondary Character:` / `(Primary)`, and NEVER insert mid-description headers like `Attire:` or `Wardrobe:` (weave attire directly inside the sentence)! POLICY-SAFE PG-13 RULE: NEVER include graphic open wounds, bleeding, blood, gore, flesh injuries, or grotesque medical details (e.g., describe a mythic forehead scar as 'weathered dark ash mark and faint crimson vermilion tilak scar on center-forehead' instead of 'raw bleeding wound').\n"
-            f"     (b) `character_anchor_prompt`: A crisp 45-65 word photorealistic 35mm cinema studio reference portrait prompt of the PRIMARY protagonist from waist-up in sharp three-quarter view against a neutral softly lit backdrop, capturing their exact face, tilak/markings, hairstyle, and iconic attire clearly (strictly PG-13, zero wounds/blood, zero text, zero watermarks).\n"
-            f"   - If '{topic}' is purely abstract/technical with NO recurring character protagonist (e.g., Cryptocurrency, Quantum Computing), leave both `character_bible` and `character_anchor_prompt` as empty strings \"\".\n"
-            f"9. {'SHORT HOOK (`short_hook_script`): Write a razor-sharp 15–25 word opening punchline for this standalone Short (do NOT mention clicking a separate long video).' if is_short_only else 'CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`): Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in ' + language_tone + ' that stops viewers from scrolling and directs them to the full video link in the description right now!'}\n"
+            + (
+                f"8. CRITICAL — CHARACTER IDENTITY LOCK (`character_bible` & `character_anchor_prompt`):\n"
+                f"   - If '{topic}' features a recurring main human, historical figure, warrior, deity, or protagonist (e.g., Barbarik, Shri Krishna, Shivaji, Nikola Tesla, etc.), you MUST fill BOTH:\n"
+                f"     (a) `character_bible`: A hyper-specific, immutable 45-70 word visual lock per recurring character formatted STRICTLY as `Character Name: <exact age, facial bone structure, skin tone, eyes, tilak/markings, hair, beard, costume/armor colors, signature props>. Next Character Name: ...` — NEVER write role prefixes like `Primary Protagonist:` / `Secondary Character:` / `(Primary)`, and NEVER insert mid-description headers like `Attire:` or `Wardrobe:` (weave attire directly inside the sentence)! POLICY-SAFE PG-13 RULE: NEVER include graphic open wounds, bleeding, blood, gore, flesh injuries, or grotesque medical details (e.g., describe a mythic forehead scar as 'weathered dark ash mark and faint crimson vermilion tilak scar on center-forehead' instead of 'raw bleeding wound').\n"
+                f"     (b) `character_anchor_prompt`: A crisp 45-65 word photorealistic 35mm cinema studio reference portrait prompt of the PRIMARY protagonist from waist-up in sharp three-quarter view against a neutral softly lit backdrop, capturing their exact face, tilak/markings, hairstyle, and iconic attire clearly (strictly PG-13, zero wounds/blood, zero text, zero watermarks).\n"
+                f"   - If '{topic}' is purely abstract/technical with NO recurring character protagonist (e.g., Cryptocurrency, Quantum Computing), leave both `character_bible` and `character_anchor_prompt` as empty strings \"\".\n"
+                if allow_cast
+                else f"8. NARRATOR-ONLY CHANNEL: Leave BOTH `character_bible` and `character_anchor_prompt` strictly as empty strings \"\" (zero recurring characters or hosts on this channel).\n"
+            )
+            + f"9. {'SHORT HOOK (`short_hook_script`): Write a razor-sharp 15–25 word opening punchline for this standalone Short (do NOT mention clicking a separate long video).' if is_short_only else 'CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`): Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in ' + language_tone + ' that stops viewers from scrolling and directs them to the full video link in the description right now!'}\n"
             f"Return STRICT JSON matching the Agent1Output schema."
         )
 
@@ -773,6 +784,9 @@ def run_agent1_seo_and_storyboard(
                     parsed["character_bible"] = str(series_context["character_bible"])
                 if series_context.get("character_anchor_prompt"):
                     parsed["character_anchor_prompt"] = str(series_context["character_anchor_prompt"])
+            if not allow_cast:
+                parsed["character_bible"] = ""
+                parsed["character_anchor_prompt"] = ""
             # Guarantee >= 20 clean language-appropriate tags
             raw_tags = _filter_tags_for_language(
                 list(parsed.get("tags") or []),

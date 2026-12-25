@@ -30,6 +30,7 @@ from backend.config import (
     FAST_AGENT_MODEL,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    get_fast_models_chain,
     get_frontier_models_chain,
     get_genai_client,
     is_tutorial_video,
@@ -1206,7 +1207,7 @@ def plan_threejs_scene_blueprint(
                 )
             inter = call_interaction_with_fallback(
                 client,
-                models=get_frontier_models_chain(prefer="neon"),
+                models=get_fast_models_chain(),
                 max_retries=1,
                 input=prompt,
             )
@@ -1360,7 +1361,7 @@ def plan_threejs_scene_blueprint(
                         try:
                             inter_fix = call_interaction_with_fallback(
                                 client,
-                                models=get_frontier_models_chain(prefer="neon"),
+                                models=get_fast_models_chain(),
                                 max_retries=1,
                                 input=fix_prompt,
                             )

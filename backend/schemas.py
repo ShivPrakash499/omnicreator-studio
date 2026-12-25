@@ -40,9 +40,13 @@ class SeriesBible(BaseModel):
     bgm_preset: str = "🤖 Auto-Match Topic & Niche (Smart AI Composer)"
     video_format: Literal["long_and_short", "short_only"] = "long_and_short"
     target_episodes: int = 0  # 0 = Open-ended ongoing series; >0 = Planned Season episode count
+    channel_id: str = ""
+    visual_mode: str = "cartoon_2d_full_bleed"
     world_rules: str = ""
     characters: List[SeriesCharacterLock] = Field(default_factory=list)
+    planned_episodes: List[Dict[str, Any]] = Field(default_factory=list)
     episode_summaries: List[Dict[str, Any]] = Field(default_factory=list)
+    locked_toddler_voice: Optional[Dict[str, Any]] = None
 
 
 # ==============================================================================

@@ -1265,6 +1265,9 @@ def extract_viral_shorts_from_long_video(
         ff_threads = str(max(2, (os.cpu_count() or 4) // max(1, min(4, int(max_workers or 3), len(window_specs)))))
         cmd.extend([
             "-threads", ff_threads,
+            "-video_track_timescale", "24000",
+            "-bf", "0",
+            "-g", "24",
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "20",

@@ -296,6 +296,102 @@ class AuditHardeningAndCreditOptimizationTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+    def test_workflow_scripts_pin_model_on_every_agent_call(self) -> None:
+        produce_dubs_path = PRODUCE_VIDEO_PATH.parent / "produce_dubs.py"
+        expected_specs = [
+            (PRODUCE_VIDEO_PATH, 9, ['CREATIVE_MODEL = _resolve_wf_model(args.get("creative_model"), "pro")', 'MOTION_JS_MODEL = _resolve_wf_model(args.get("motion_js_model"), CREATIVE_MODEL)', 'FAST_MODEL = _resolve_wf_model(args.get("fast_model"), "flash")']),
+            (produce_dubs_path, 1, ['_raw_dub_model = str(args.get("model") or "flash").strip().lower()']),
+        ]
+        for wf_path, min_calls, required_snippets in expected_specs:
+            self.assertTrue(wf_path.exists(), f"Missing workflow script: {wf_path}")
+            src = wf_path.read_text(encoding="utf-8")
+            for snip in required_snippets:
+                self.assertIn(snip, src, f"{wf_path.name} missing snippet: {snip}")
+            indented = "\n".join(f"    {ln}" for ln in src.splitlines())
+            tree = ast.parse(f"async def _wf():\n{indented}\n")
+            agent_calls = [
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "agent"
+            ]
+            self.assertEqual(
+                len(agent_calls),
+                min_calls,
+                f"Expected {min_calls} agent() calls in {wf_path.name}, found {len(agent_calls)}",
+            )
+            for call in agent_calls:
+                kw_names = {kw.arg for kw in call.keywords if kw.arg}
+                self.assertIn(
+                    "model",
+                    kw_names,
+                    f"{wf_path.name} has unpinned agent() call at wrapped line {call.lineno}",
+                )
+
+    def test_fast_models_chain_and_app_model_tiering(self) -> None:
+        from backend.config import get_fast_models_chain
+
+        fast_chain = get_fast_models_chain()
+        self.assertEqual(fast_chain[0], "gemini-3.8-flash")
+        self.assertTrue(all(not m.startswith("gemini-2.5-") for m in fast_chain))
+
+        threejs_src = (REPO_ROOT / "backend" / "threejs_video_engine.py").read_text(encoding="utf-8")
+        # Fast chain used for blueprint enum selection + syntax repair; frontier neon kept for custom JS generation
+        self.assertEqual(threejs_src.count("models=get_fast_models_chain()"), 2)
+        self.assertEqual(threejs_src.count('models=get_frontier_models_chain(prefer="neon")'), 1)
+
+        dubs_src = (REPO_ROOT / "backend" / "multilang_dubbing.py").read_text(encoding="utf-8")
+        self.assertNotIn("gemini-2.5-flash", dubs_src)
+        self.assertIn("get_fast_models_chain()", dubs_src)
+
+    def test_call_interaction_with_fallback_caches_unavailable_models(self) -> None:
+        import backend.config as cfg_mod
+
+        prev_cooldown = dict(cfg_mod._MODEL_UNAVAILABLE_COOLDOWN)
+        cfg_mod._MODEL_UNAVAILABLE_COOLDOWN.clear()
+        try:
+            calls: list[str] = []
+
+            class _FakeResp:
+                output_text = "ok"
+
+            class _FakeInteractions:
+                def create(self, *, model: str, **kwargs):
+                    calls.append(model)
+                    if model == "missing-model-404":
+                        raise RuntimeError("HTTP 404 model not found")
+                    return _FakeResp()
+
+            class _FakeClient:
+                interactions = _FakeInteractions()
+
+            r1 = cfg_mod.call_interaction_with_fallback(
+                _FakeClient(),
+                models=["missing-model-404", "healthy-model"],
+                max_retries=2,
+                base_delay=0.01,
+                input="hi",
+            )
+            self.assertEqual(r1.output_text, "ok")
+            self.assertEqual(calls, ["missing-model-404", "healthy-model"])
+            self.assertIn("missing-model-404", cfg_mod._MODEL_UNAVAILABLE_COOLDOWN)
+
+            # Second call must skip the cached 404 model completely
+            calls.clear()
+            r2 = cfg_mod.call_interaction_with_fallback(
+                _FakeClient(),
+                models=["missing-model-404", "healthy-model"],
+                max_retries=2,
+                base_delay=0.01,
+                input="hi again",
+            )
+            self.assertEqual(r2.output_text, "ok")
+            self.assertEqual(calls, ["healthy-model"])
+        finally:
+            cfg_mod._MODEL_UNAVAILABLE_COOLDOWN.clear()
+            cfg_mod._MODEL_UNAVAILABLE_COOLDOWN.update(prev_cooldown)
+
 
 if __name__ == "__main__":
     unittest.main()

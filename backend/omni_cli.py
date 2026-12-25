@@ -78,6 +78,7 @@ from backend.meta_publisher import (
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output
 from backend.global_localization import run_channel_global_localization
 from backend.publish_all import (
+    list_endscreen_plans,
     list_pending_studio_tasks,
     mark_studio_task,
     publish_all_rendered,
@@ -551,7 +552,8 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         tts_engine_preference=eff_tts,
         use_lyria_bgm=eff_lyria,
         flow_mcp_url=(args.flow_url or "").strip() or DEFAULT_FLOW_MCP_URL,
-        image_animation_style=defaults["animation_style"],
+        image_animation_style=(args.animation_style or "").strip() or defaults["animation_style"],
+        enable_comic_dialogue_bubbles=bool(args.comic_bubbles),
         nano_banana_tier="highest",
         parallel_workers=int(args.workers),
         extra_shorts_count=int(args.extra_shorts),
@@ -960,6 +962,11 @@ def cmd_studio_mark(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDat
     return mark_studio_task(args.project_id, args.role, args.lang, args.item, args.status, note=args.note or "", db=db)
 
 
+def cmd_studio_endscreen_plan(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    plans = list_endscreen_plans(db, channel_query=args.channel or "", project_id=args.project_id or "")
+    return {"ok": True, "count": len(plans), "videos": plans}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omni_cli", description="OmniCreator Studio v2 Headless Engine CLI")
     p.add_argument("--db-path", default="", help="Optional SQLite DB path override")
@@ -1042,6 +1049,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_as.add_argument("--workers", type=int, default=4)
     p_as.add_argument("--no-subtitles", action="store_true")
     p_as.add_argument("--no-reuse", action="store_true")
+    p_as.add_argument(
+        "--animation-style",
+        default="",
+        choices=["", "cartoon_2d_full_bleed", "motion_comic_panel_fx", "cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"],
+        help="Override animation style (e.g. motion_comic_panel_fx for previous still comic panels without bubbles).",
+    )
+    p_as.add_argument(
+        "--comic-bubbles",
+        action="store_true",
+        default=False,
+        help="Enable comic dialogue speech bubbles (OFF by default).",
+    )
 
     p_db = sub.add_parser("dub")
     p_db.add_argument("--project-id", required=True)
@@ -1110,10 +1129,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_sm = sub.add_parser("studio-mark", help="Record a Studio browser upload outcome")
     p_sm.add_argument("--project-id", required=True)
     p_sm.add_argument("--role", required=True)
-    p_sm.add_argument("--lang", required=True, help="Language code (e.g. de-DE) or 'all'")
-    p_sm.add_argument("--item", required=True, choices=["audio", "subtitle", "thumbnail"])
+    p_sm.add_argument("--lang", required=True, help="Language code (e.g. de-DE), 'all', or '_video' for end_screen/i_card")
+    p_sm.add_argument("--item", required=True, choices=["audio", "subtitle", "thumbnail", "end_screen", "i_card"])
     p_sm.add_argument("--status", required=True, choices=["done", "failed", "unavailable", "pending"])
     p_sm.add_argument("--note", default="")
+
+    p_ep = sub.add_parser("studio-endscreen-plan", help="Plan YouTube Studio End Screens & i-button cards for uploaded long videos")
+    p_ep.add_argument("--channel", default="")
+    p_ep.add_argument("--project-id", default="")
 
     return p
 
@@ -1144,6 +1167,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "studio-pending": cmd_studio_pending,
         "studio-stage": cmd_studio_stage,
         "studio-mark": cmd_studio_mark,
+        "studio-endscreen-plan": cmd_studio_endscreen_plan,
     }
     try:
         res = handlers[args.cmd](args, cfg, db)

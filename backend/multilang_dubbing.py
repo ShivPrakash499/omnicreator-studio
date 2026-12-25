@@ -51,6 +51,7 @@ from backend.config import (
     FAST_AGENT_MODEL,
     OmniStudioConfig,
     call_interaction_with_fallback,
+    get_fast_models_chain,
     get_genai_client,
     get_niche_profile,
     resolve_current_model,
@@ -440,13 +441,13 @@ def translate_project_for_dub_language(
                 continue
         return None
 
-    model_candidates = [resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"), "gemini-2.5-flash"]
+    model_candidates = get_fast_models_chain()
     for attempt_idx in range(2):
         try:
             client = get_genai_client(cfg.gemini_api_key, location="global")
             inter = call_interaction_with_fallback(
                 client,
-                models=model_candidates if attempt_idx == 0 else list(reversed(model_candidates)),
+                models=model_candidates if attempt_idx == 0 else (model_candidates[1:] + model_candidates[:1]),
                 max_retries=2,
                 input=prompt,
             )
@@ -1111,7 +1112,7 @@ def translate_thumbnail_copy_batch(
         client = get_genai_client(cfg.gemini_api_key, location="global")
         inter = call_interaction_with_fallback(
             client,
-            models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"), "gemini-2.5-flash"],
+            models=get_fast_models_chain(),
             max_retries=2,
             input=prompt,
         )

@@ -196,6 +196,7 @@ from backend.config import (
     get_nano_banana_model_chain,
     is_comic_visual_preset,
     is_dharmagatha_channel,
+    is_character_cast_channel,
     is_stylized_animation_preset,
     is_tutorial_video,
     sanitize_slug,
@@ -1580,20 +1581,19 @@ with st.sidebar:
         if st.button("🔄", key="btn_refresh_projects", help="Sync projects produced by Antigravity v2", use_container_width=True):
             st.rerun()
 
-    recent_projects = db.list_active_projects(limit=30)
-    if recent_projects:
-        st.caption("Active projects (`✨` = Antigravity v2 · Published videos live inside each Channel):")
-        for rp in recent_projects:
-            status_lbl = _friendly_project_status(rp.get("status", ""))
-            is_ag = db.get_setting(f"project_origin_{rp['id']}", "") == "antigravity_v2"
-            fmt_ico = "✨📱" if (is_ag and rp.get("video_format") == "short_only") else ("✨🎬" if is_ag else ("📱" if rp.get("video_format") == "short_only" else "🎬"))
-            lbl = f"{fmt_ico} {rp['topic'][:24]} · {status_lbl}"
-            if st.button(lbl, key=f"load_proj_{rp['id']}", use_container_width=True):
-                with st.status(f"Opening '{rp['topic'][:30]}'...", expanded=False):
-                    _load_project_into_session(rp["id"])
-                st.rerun()
-    else:
-        st.caption("✅ No active drafts! Published videos are archived inside each Channel (**Step 0 → Channels**). Click **➕ New Video Project** to start.")
+    st.caption("📋 Projects live inside each selected Channel under **To-Do & Projects** (sorted by highest completion stage).")
+
+    # Compact monthly quota guardrails indicator (Vertex $30 video cap + Flow 1,500 cr floor)
+    try:
+        from backend.hybrid_video_router import get_quota_guardrail_status
+
+        _q_st = get_quota_guardrail_status(db, query_flow_live=False)
+        st.caption(
+            f"🛡️ **Monthly Guardrails:** Vertex video `${_q_st['vertex_video_usd_month']:.2f} / ${_q_st['vertex_video_cap_usd']:.0f}` "
+            f"(keeps `$10` TTS buffer) · Flow floor `{_q_st['flow_floor']:,} cr`"
+        )
+    except Exception:
+        pass
 
     st.markdown("---")
     if cloud_sync_active:
@@ -2115,7 +2115,11 @@ def _render_zero_cost_visual_builder(
                 )
             o_c1, o_c2 = st.columns(2)
             with o_c1:
-                zc_sync_chars = st.checkbox("🎭 Sync Characters (0 cr)", value=bool((a1.character_bible or "").strip()), key=f"{key_prefix}zc_chars_{pid}")
+                zc_sync_chars = st.checkbox(
+                    "🎭 Sync Characters (0 cr)",
+                    value=bool((a1.character_bible or "").strip()) and is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), a1.niche),
+                    key=f"{key_prefix}zc_chars_{pid}",
+                )
                 zc_skip_att = st.checkbox("⏭️ Skip attached scenes", value=True, key=f"{key_prefix}zc_skip_{pid}")
             with o_c2:
                 zc_thumbs = st.checkbox("🖼️ Also make 0-cr Thumbnails", value=True, key=f"{key_prefix}zc_thumbs_{pid}")
@@ -2741,11 +2745,11 @@ def _render_series_engine_hub() -> None:
                     "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)",
                 ),
                 (
-                    "🧸 3D Stylized Cartoon Series (Little Krishna CGI)",
+                    "🧸 Bal Krishna Vrindavan Series (2D Amar Chitra Katha)",
                     "Vrindavan Tales: Adventures of Bal Krishna",
-                    "Warm Pixar / Reliance 3D CGI animated mythological series filled with playful courage, golden flute magic, and epic leelas across episodes.",
+                    "Clean full-bleed hand-inked 2D Amar Chitra Katha watercolor cartoon series filled with playful Gokul & Vrindavan leelas, toddler mischief, devotional warmth, and epic asura battles with clear life morals.",
                     "Religious & Devotional",
-                    CARTOON_3D_PRESET,
+                    DHARMAGATHA_COMIC_PRESET,
                     "🪔 Indian Devotional & Bhakti (Bansuri Flute, Tanpura, Sitar & Strings)",
                 ),
                 (
@@ -2925,9 +2929,56 @@ def _render_series_engine_hub() -> None:
 
     with st.expander(f"🎭 On-the-Fly Cast Lock Studio · {bible.title} ({len(bible.characters)} Characters)", expanded=True):
         st.caption(
-            "Lock each character's look & generate their reference portrait **once on the fly** ($0 via Flow Nano Banana 3 / 2.1 or Vertex). "
-            "Every future Episode automatically reuses these locked faces & wardrobe!"
+            "Select the **Series Visual Style** first so every generated Character Lock portrait matches your video look "
+            "($0 via Flow Nano Banana 3 / 2.1 or Vertex). Every future Episode automatically reuses these locked faces & wardrobe!"
         )
+        # Series Visual Style Lock bar RIGHT inside Cast Lock Studio!
+        _ser_cin_opts = list(CINEMA_STYLE_PRESETS.keys())
+        _cur_ser_cin = bible.cinema_preset if bible.cinema_preset in _ser_cin_opts else DEFAULT_CINEMA_PRESET
+        _scin_c1, _scin_c2 = st.columns([1.45, 1.0])
+        with _scin_c1:
+            _chosen_ser_cin = st.selectbox(
+                "🎥 Series Visual Style (Controls Character Lock Portraits & Scenes):",
+                options=_ser_cin_opts,
+                index=_ser_cin_opts.index(_cur_ser_cin),
+                key=f"series_cinema_style_{picked_sid}",
+            )
+        _is_ser_comic = bool(
+            is_comic_visual_preset(_chosen_ser_cin)
+            or (bible.sub_niche == "Religious & Devotional" and is_dharmagatha_channel(st.session_state.get("omni_channel_title", ""), bible.sub_niche))
+        )
+        _chosen_ser_vmode = str(getattr(bible, "visual_mode", "cartoon_2d_full_bleed") or "cartoon_2d_full_bleed")
+        with _scin_c2:
+            if _is_ser_comic:
+                _vmode_opts = ["cartoon_2d_full_bleed", "motion_comic_panel_fx"]
+                if _chosen_ser_vmode not in _vmode_opts:
+                    _chosen_ser_vmode = "cartoon_2d_full_bleed"
+                _chosen_ser_vmode = st.selectbox(
+                    "🎨 Comic Animation Format (No Speech Bubbles):",
+                    options=_vmode_opts,
+                    index=_vmode_opts.index(_chosen_ser_vmode),
+                    format_func=lambda v: (
+                        "🎬 2D Cartoon Animation (Full-Bleed · Default)"
+                        if v == "cartoon_2d_full_bleed"
+                        else "🖼️ Still Comic Panels (Bheem vs. Duryodhana · 0 Video Cr)"
+                    ),
+                    key=f"series_visual_mode_{picked_sid}",
+                )
+            else:
+                st.caption("ℹ️ Switch Series Visual Style on the left, then click **🍌 Flow Portrait (0 cr)** on any character card to regenerate portraits in the new style.")
+        if _chosen_ser_cin != bible.cinema_preset or _chosen_ser_vmode != str(getattr(bible, "visual_mode", "cartoon_2d_full_bleed") or "cartoon_2d_full_bleed"):
+            bible.cinema_preset = _chosen_ser_cin
+            bible.visual_mode = _chosen_ser_vmode
+            db.update_series_bible(picked_sid, bible.model_dump())
+            st.session_state["omni_cinema_preset"] = _chosen_ser_cin
+            st.session_state["omni_dharmagatha_visual_mode"] = _chosen_ser_vmode
+            st.toast("Series Visual Style updated! Regenerate any character portrait below to match.", icon="🎨")
+        else:
+            st.session_state["omni_cinema_preset"] = _chosen_ser_cin
+            st.session_state["omni_dharmagatha_visual_mode"] = _chosen_ser_vmode
+        if _is_ser_comic:
+            st.caption("💡 Changing the style updates future scenes immediately — click **🍌 Flow Portrait (0 cr)** on any card below to refresh its portrait in the new style.")
+
         ed_world_rules = st.text_area(
             "🌍 Series World & Era Rules Lock:",
             value=bible.world_rules,
@@ -3095,13 +3146,22 @@ def _render_series_engine_hub() -> None:
         if st.session_state.get(ep_fmt_key) not in ep_fmt_map:
             st.session_state[ep_fmt_key] = default_ser_fmt if default_ser_fmt in ep_fmt_map else "long_and_short"
 
+        # Honor programmatic prefill from the To-Do Series Episodes Dropdown BEFORE instantiating widgets!
+        _pend_ep_num = st.session_state.pop("_pending_series_ep_num", None)
+        _pend_ep_topic = st.session_state.pop("_pending_series_ep_topic", None)
+        if _pend_ep_num is not None:
+            st.session_state[f"series_ep_num_{picked_sid}"] = max(1, int(_pend_ep_num))
+        if _pend_ep_topic is not None:
+            st.session_state[f"series_ep_topic_{picked_sid}"] = str(_pend_ep_topic)
+
         ep_c1, ep_c2, ep_c3, ep_c4 = st.columns([0.65, 1.95, 1.15, 0.9])
         with ep_c1:
+            if f"series_ep_num_{picked_sid}" not in st.session_state:
+                st.session_state[f"series_ep_num_{picked_sid}"] = next_ep_default
             ep_num_in = st.number_input(
                 "Ep #:",
                 min_value=1,
                 max_value=999,
-                value=next_ep_default,
                 step=1,
                 key=f"series_ep_num_{picked_sid}",
             )
@@ -4603,6 +4663,157 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                     st.markdown(f"**📂 {pl_spec['title']}**" + (" ✅" if on_yt else ""))
                     st.caption(pl_spec.get("description", "")[:110])
 
+    # 2B. Phase-Wise Series Episodes Tracker Dropdown (e.g. Bal Krishna 19-Ep Series)
+    _all_series_todo = db.list_series(limit=50)
+    _ch_series_todo: List[Dict[str, Any]] = []
+    for _sr in _all_series_todo:
+        _sb = _sr.get("bible_data") or {}
+        _sr_cid = str(_sb.get("channel_id") or "").strip()
+        if _sr_cid == sel_cid or (
+            not _sr_cid
+            and is_dharmagatha_channel(sel_title, def_niche)
+            and str(_sr.get("sub_niche") or "") == "Religious & Devotional"
+        ):
+            _ch_series_todo.append(_sr)
+
+    if _ch_series_todo:
+        with st.container(border=True):
+            st.markdown("#### 📺 Series Episodes Tracker (Phase-Wise)")
+            _ser_opt_map: Dict[str, Optional[Dict[str, Any]]] = {"__NONE__": None}
+            _ser_lbl_map: Dict[str, str] = {"__NONE__": "— None (Show Individual To-Do Queue Below) —"}
+            for _sr in _ch_series_todo:
+                _sb = _sr.get("bible_data") or {}
+                _p_cnt = len(_sb.get("planned_episodes") or []) or len(db.list_series_episodes(_sr["id"]))
+                _ser_opt_map[_sr["id"]] = _sr
+                _ser_lbl_map[_sr["id"]] = f"📚 {_sr['title']} ({_p_cnt} Episodes)"
+            _sel_ser_todo_id = st.selectbox(
+                "Select a Series:",
+                options=list(_ser_opt_map.keys()),
+                index=1 if len(_ch_series_todo) == 1 else 0,
+                format_func=lambda k: _ser_lbl_map.get(k, k),
+                key=f"todo_series_sel_{sel_cid}",
+            )
+            _sel_ser_rec = _ser_opt_map.get(_sel_ser_todo_id)
+            if _sel_ser_rec:
+                _sel_sid = str(_sel_ser_rec["id"])
+                _sel_bible = SeriesBible.model_validate(_sel_ser_rec["bible_data"])
+                _live_eps = db.list_series_episodes(_sel_sid)
+                _ep_by_num: Dict[int, Dict[str, Any]] = {}
+                _ep_by_slug: Dict[str, Dict[str, Any]] = {}
+                for _le in _live_eps:
+                    _enum = int(_le.get("episode_number") or 0)
+                    if _enum > 0 and _enum not in _ep_by_num:
+                        _ep_by_num[_enum] = _le
+                    _esl = sanitize_slug(str(_le.get("topic") or ""), 48)
+                    if _esl and _esl not in _ep_by_slug:
+                        _ep_by_slug[_esl] = _le
+
+                def _ep_status_pill(proj: Optional[Dict[str, Any]]) -> Tuple[str, bool]:
+                    if not proj:
+                        return "⏳ Planned / To-Do", False
+                    _st_raw = str(proj.get("status") or "").lower()
+                    _has_yt = bool(str(proj.get("youtube_video_id") or proj.get("youtube_url") or "").strip())
+                    if _has_yt or "publish" in _st_raw:
+                        return "✅ Published", True
+                    if "render" in _st_raw or "step3" in _st_raw or "video" in _st_raw:
+                        return "🎬 Video Ready", True
+                    if "step2" in _st_raw or "script" in _st_raw:
+                        return "📜 Script Ready", False
+                    if "step1" in _st_raw or "plan" in _st_raw:
+                        return "📝 Plan Ready", False
+                    return "✏️ Draft", False
+
+                _planned_list = list(_sel_bible.planned_episodes or [])
+                _seen_ep_nums = {int(e.get("episode_number") or 0) for e in _planned_list}
+                for _le in _live_eps:
+                    _en = int(_le.get("episode_number") or 0)
+                    if _en not in _seen_ep_nums:
+                        _planned_list.append({
+                            "episode_number": _en or (len(_planned_list) + 1),
+                            "phase": "Additional Series Episodes",
+                            "section": "",
+                            "title": _le.get("topic") or f"Episode {_en}",
+                            "story": "",
+                            "target_minutes": float(_le.get("target_minutes") or 5.5),
+                        })
+
+                _locked_2d_cnt = sum(
+                    1 for _c in _sel_bible.characters
+                    if bool((_c.portrait_path or "").strip()) and Path(_c.portrait_path).exists()
+                )
+                _total_done_cnt = sum(
+                    1 for _ep in _planned_list
+                    if _ep_status_pill(
+                        _ep_by_num.get(int(_ep.get("episode_number") or 0))
+                        or _ep_by_slug.get(sanitize_slug(str(_ep.get("title") or ""), 48))
+                    )[1]
+                )
+                st.caption(
+                    f"🎨 **Style:** `{_sel_bible.cinema_preset[:52]}` · "
+                    f"**Format:** `{'2D Cartoon Full-Bleed' if _sel_bible.visual_mode == 'cartoon_2d_full_bleed' else 'Still Comic Panels (Clean)'}` · "
+                    f"🔒 **Cast Portraits Locked:** `{_locked_2d_cnt}/{len(_sel_bible.characters)}` · "
+                    f"📊 **Completed:** `{_total_done_cnt}/{len(_planned_list)}`"
+                )
+
+                # Group episodes preserving phase order
+                _phases_order: List[str] = []
+                _phase_buckets: Dict[str, List[Dict[str, Any]]] = {}
+                for _ep in _planned_list:
+                    _ph = str(_ep.get("phase") or "Season Episodes").strip()
+                    if _ph not in _phase_buckets:
+                        _phases_order.append(_ph)
+                        _phase_buckets[_ph] = []
+                    _phase_buckets[_ph].append(_ep)
+
+                for _ph_idx, _ph_name in enumerate(_phases_order):
+                    _ph_eps = _phase_buckets[_ph_name]
+                    _ph_done = sum(
+                        1 for _ep in _ph_eps
+                        if _ep_status_pill(
+                            _ep_by_num.get(int(_ep.get("episode_number") or 0))
+                            or _ep_by_slug.get(sanitize_slug(str(_ep.get("title") or ""), 48))
+                        )[1]
+                    )
+                    with st.expander(f"{_ph_name} ({_ph_done}/{len(_ph_eps)} Completed)", expanded=(_ph_idx == 0)):
+                        _last_sec = ""
+                        for _ep in _ph_eps:
+                            _ep_num = int(_ep.get("episode_number") or 0)
+                            _ep_title = str(_ep.get("title") or "").strip()
+                            _ep_sec = str(_ep.get("section") or "").strip()
+                            if _ep_sec and _ep_sec != _last_sec:
+                                st.markdown(f"**— {_ep_sec} —**")
+                                _last_sec = _ep_sec
+                            _ep_proj = (
+                                _ep_by_num.get(_ep_num)
+                                or _ep_by_slug.get(sanitize_slug(_ep_title, 48))
+                            )
+                            _st_pill, _ = _ep_status_pill(_ep_proj)
+                            with st.container(border=True):
+                                _ec1, _ec2, _ec3 = st.columns([2.7, 0.95, 1.05])
+                                with _ec1:
+                                    st.markdown(f"**Ep {_ep_num:02d} · {_ep_title}**")
+                                    if _ep.get("story"):
+                                        st.caption(str(_ep["story"]))
+                                with _ec2:
+                                    st.caption(f"{_st_pill}\n\n⏱️ {float(_ep.get('target_minutes') or 5.5):.1f} min")
+                                with _ec3:
+                                    if _ep_proj:
+                                        if st.button("📂 Open", use_container_width=True, key=f"ser_todo_open_{_sel_sid}_{_ep_num}"):
+                                            _load_project_into_session(_ep_proj["id"])
+                                            st.rerun()
+                                    else:
+                                        if st.button("🎬 Plan Ep → Step 1", type="primary", use_container_width=True, key=f"ser_todo_plan_{_sel_sid}_{_ep_num}"):
+                                            _apply_channel_defaults_to_session(sel_cid, sel_title, force=True)
+                                            st.session_state["omni_creation_mode"] = "series"
+                                            st.session_state["_pending_series_select_id"] = _sel_sid
+                                            st.session_state["omni_series_id"] = _sel_sid
+                                            st.session_state["_pending_series_ep_num"] = _ep_num
+                                            st.session_state["_pending_series_ep_topic"] = _ep_title
+                                            st.session_state["omni_cinema_preset"] = _sel_bible.cinema_preset
+                                            st.session_state["omni_dharmagatha_visual_mode"] = _sel_bible.visual_mode
+                                            st.session_state["omni_step"] = 1
+                                            st.rerun()
+
     # 3. Video To-Do Queue
     all_todos = db.list_channel_todos(sel_cid)
     todo_cnt = sum(1 for t in all_todos if t.get("status") == "todo")
@@ -4880,8 +5091,40 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                 st.success(f"✅ Added '{new_todo_title.strip()}' to {sel_title}'s To-Do Queue!")
                 st.rerun()
 
-    # 5. Published Studio Projects Reference for this Channel
-    _render_channel_published_studio_archive(sel_cid, sel_title, key_prefix="todo_pub", expanded=False)
+    # 5. All Channel Projects Stacked by Highest Completion Stage (ONLY shown inside selected Channel!)
+    _stage_groups = [
+        (0, "✅ Published"),
+        (1, "🎬 Video Ready (To Publish)"),
+        (2, "📜 Script Ready"),
+        (3, "📝 Plan Ready"),
+        (4, "✏️ Draft"),
+    ]
+    _ch_alias_ids: List[str] = []
+    if bp.get("channel_id"):
+        _ch_alias_ids.append(str(bp["channel_id"]))
+    if bp.get("blueprint_key") == "core_arc":
+        _ch_alias_ids.append("studio_core_arc")
+    elif bp.get("blueprint_key") in ("macrocurve", "trading_titans"):
+        _ch_alias_ids.append("studio_trading_titans")
+    _ch_projs_all = db.list_projects_for_channel(sel_cid, channel_title=sel_title, alias_ids=_ch_alias_ids, limit=80)
+    st.markdown(f"#### 📦 Channel Projects — **{sel_title}** ({len(_ch_projs_all)} · Highest Completion First)")
+    if not _ch_projs_all:
+        st.caption("No studio projects created for this channel yet. Launch one from the To-Do Queue above!")
+    else:
+        for _rank_i, _rank_lbl in _stage_groups:
+            _grp_items = [p for p in _ch_projs_all if int(p.get("_stage_rank", 4)) == _rank_i]
+            if not _grp_items:
+                continue
+            with st.expander(f"{_rank_lbl} ({len(_grp_items)})", expanded=(_rank_i in (1, 2))):
+                for _p in _grp_items[:20]:
+                    _pc1, _pc2, _pc3 = st.columns([3.0, 1.1, 0.9])
+                    _fmt_ico = "📱" if _p.get("video_format") == "short_only" else "🎬"
+                    _pc1.markdown(f"{_fmt_ico} **{_p.get('topic', '')[:72]}**")
+                    _pc2.caption(f"{str(_p.get('updated_at') or '')[:10]} · {_friendly_project_status(_p.get('status', ''))}")
+                    if _pc3.button("Open", key=f"todo_open_proj_{sel_cid}_{_p['id']}", use_container_width=True):
+                        with st.status(f"Opening '{str(_p.get('topic') or '')[:28]}'...", expanded=False):
+                            _load_project_into_session(_p["id"])
+                        st.rerun()
 
 
 def _launch_trend_topic_into_step1(
@@ -5231,6 +5474,58 @@ def _render_channel_trend_researcher_tab(
 # PRE-STEP (STEP 0) — CHANNEL, BRANDING & STRATEGY CALENDAR
 # ==============================================================================
 if step == 0:
+    # Daily Channel Notifications — shows which channels should generate / publish TODAY!
+    _today_dt = datetime.datetime.now()
+    _today_wd = _today_dt.weekday()
+    _today_name = _today_dt.strftime("%A, %d %b %Y")
+    _due_rows: List[Dict[str, Any]] = []
+    for _ch_n in all_studio_channels:
+        _cid_n = str(_ch_n.get("channel_id") or "")
+        _ctitle_n = str(_ch_n.get("channel_title") or _cid_n)
+        _bp_n = match_blueprint_for_channel(_cid_n, _ctitle_n) or {}
+        _pub_days_n = list(_bp_n.get("publish_days") or [0, 3])
+        _is_pub_day = _today_wd in _pub_days_n
+        _ch_projs_n = db.list_projects_for_channel(_cid_n, channel_title=_ctitle_n, limit=25)
+        _ready_cnt = sum(1 for p in _ch_projs_n if int(p.get("_stage_rank", 4)) == 1)
+        _today_pub = sum(
+            1 for p in _ch_projs_n
+            if int(p.get("_stage_rank", 4)) == 0 and str(p.get("updated_at") or "").startswith(_today_dt.strftime("%Y-%m-%d"))
+        )
+        _due_rows.append({
+            "cid": _cid_n,
+            "title": _ctitle_n,
+            "is_long_day": _is_pub_day,
+            "ready_cnt": _ready_cnt,
+            "today_pub": _today_pub,
+            "short_goal": int(_bp_n.get("weekly_shorts_goal") or 5),
+        })
+
+    if _due_rows:
+        with st.container(border=True):
+            st.markdown(f"#### 🔔 Today's Channel Action Desk — **{_today_name}**")
+            _notif_cols = st.columns(min(5, max(1, len(_due_rows))))
+            for _ni, _nr in enumerate(_due_rows[:5]):
+                with _notif_cols[_ni]:
+                    if _nr["today_pub"] > 0:
+                        _badge = "✅ Published Today"
+                        _sub = "Long/Short up · check comments"
+                    elif _nr["ready_cnt"] > 0 and _nr["is_long_day"]:
+                        _badge = f"🚀 Publish Ready ({_nr['ready_cnt']})"
+                        _sub = "Long Video due today!"
+                    elif _nr["is_long_day"]:
+                        _badge = "🎬 Generate Long + Short"
+                        _sub = "Scheduled publish day today"
+                    else:
+                        _badge = "📱 Generate 1 Short"
+                        _sub = f"{_nr['ready_cnt']} ready to publish" if _nr["ready_cnt"] else "Prep next Long video"
+                    st.markdown(f"**{_nr['title'][:18]}**\n\n{_badge}")
+                    st.caption(_sub)
+                    if st.button("Open Queue", key=f"today_open_{_nr['cid']}", use_container_width=True):
+                        st.session_state["omni_channel_id"] = _nr["cid"]
+                        st.session_state["omni_channel_title"] = _nr["title"]
+                        _apply_channel_defaults_to_session(_nr["cid"], _nr["title"], force=False)
+                        st.rerun()
+
     st.markdown(
         '<div class="omni-eyebrow"><span class="omni-eyebrow-dot"></span>AUTOPILOT SETUP · STEP 00</div>'
         '<h2 class="omni-section-h2">Connect Your YouTube Channel &amp; Playlist<span class="accent-dot">.</span></h2>'
@@ -5778,15 +6073,50 @@ elif step == 1:
                         key="input_dur_field",
                     )
 
+            # Visual Style selector right during Step 1 planning so character lock matches before scripting!
+            _s1_cin_opts = list(CINEMA_STYLE_PRESETS.keys())
+            _s1_cur_cin = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
+            if _s1_cur_cin not in _s1_cin_opts:
+                _s1_cur_cin = _s1_cin_opts[0]
+            _chosen_s1_plan_cin = st.selectbox(
+                "🎥 Visual Style (Selected Before Character Lock & Scripting):",
+                options=_s1_cin_opts,
+                index=_s1_cin_opts.index(_s1_cur_cin),
+                help="Locks your visual style up front so character lock portraits, storyboard cues, and scene renders stay 100% consistent.",
+                key="input_cinema_preset_s1_plan",
+            )
+            st.session_state["omni_cinema_preset"] = _chosen_s1_plan_cin
+            if is_comic_visual_preset(_chosen_s1_plan_cin) or is_dharmagatha_channel(st.session_state.get("omni_channel_title", ""), niche_val):
+                _s1_vm_opts = ["cartoon_2d_full_bleed", "motion_comic_panel_fx"]
+                _s1_cur_vm = st.session_state.get("omni_dharmagatha_visual_mode", "cartoon_2d_full_bleed")
+                if _s1_cur_vm not in _s1_vm_opts:
+                    _s1_cur_vm = "cartoon_2d_full_bleed"
+                _s1_vm_pick = st.radio(
+                    "🎨 Comic Animation Format (No Speech Bubbles):",
+                    options=_s1_vm_opts,
+                    index=_s1_vm_opts.index(_s1_cur_vm),
+                    horizontal=True,
+                    format_func=lambda v: (
+                        "🎬 2D Cartoon Animation (Full-Bleed · No Speech Bubbles)"
+                        if v == "cartoon_2d_full_bleed"
+                        else "🖼️ Still Comic Panels — Clean (No Speech Bubbles · 0 Video Credits)"
+                    ),
+                    key="s1_dg_visual_mode",
+                )
+                st.session_state["omni_dharmagatha_visual_mode"] = _s1_vm_pick
+
             bgm_presets_s1 = list(BGM_SCORE_PRESETS.keys())
             cur_bgm_s1 = st.session_state.get("omni_bgm_preset", DEFAULT_BGM_PRESET)
-            bgm_val_s1 = st.selectbox(
-                "🎼 Background Music Style:",
-                options=bgm_presets_s1,
-                index=bgm_presets_s1.index(cur_bgm_s1) if cur_bgm_s1 in bgm_presets_s1 else 0,
-                help="Auto-Match picks music tailored to your topic and category, or choose any style (or upload your own track in Video Studio).",
-                key="input_bgm_preset_s1",
-            )
+            bgm_val_s1 = cur_bgm_s1
+            st.caption(f"🔒 **Channel Audio Locked:** `{str(cur_bgm_s1)[:54]}` *(override only under Advanced below)*")
+            with st.expander("⚙️ Advanced Music Override (Channel Locked by Default)", expanded=False):
+                bgm_val_s1 = st.selectbox(
+                    "🎼 Background Music Style:",
+                    options=bgm_presets_s1,
+                    index=bgm_presets_s1.index(cur_bgm_s1) if cur_bgm_s1 in bgm_presets_s1 else 0,
+                    help="Locked automatically from your Channel Blueprint. Change only for a one-off episode.",
+                    key="input_bgm_preset_s1",
+                )
             st.session_state["omni_bgm_preset"] = bgm_val_s1
 
             run_a1 = st.button(
@@ -6011,28 +6341,29 @@ elif step == 1:
                     b_dict["retention_device"] = br.strip() or b.retention_device
                     updated_beats.append(b_dict)
 
-        cinema_presets = list(CINEMA_STYLE_PRESETS.keys())
         cur_preset = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
-        s1_sty_c1, s1_sty_c2 = st.columns([1.4, 1.0])
-        with s1_sty_c1:
-            chosen_preset_s1 = st.selectbox(
-                "🎥 Visual Style:",
-                options=cinema_presets,
-                index=cinema_presets.index(cur_preset) if cur_preset in cinema_presets else 0,
-                key="input_cinema_preset_s1",
-            )
-            st.session_state["omni_cinema_preset"] = chosen_preset_s1
-        with s1_sty_c2:
-            st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
-            _default_ms_s1 = bool(
-                is_stylized_animation_preset(chosen_preset_s1)
-                or a1.series_id
-                or a1.niche in ("Religious & Devotional", "Horror & Supernatural", "Comic & Graphic Novel", "Stories & Mysteries")
-            )
+        chosen_preset_s1 = cur_preset
+        _cur_vm_cap = st.session_state.get("omni_dharmagatha_visual_mode", "cartoon_2d_full_bleed")
+        _default_ms_s1 = bool(
+            is_stylized_animation_preset(chosen_preset_s1)
+            or a1.series_id
+            or a1.niche in ("Religious & Devotional", "Horror & Supernatural", "Comic & Graphic Novel", "Stories & Mysteries")
+        )
+        enable_multi_spk_s1 = bool(st.session_state.get("omni_multi_speaker", _default_ms_s1))
+        _vm_badge = (
+            f" · {'2D Cartoon Full-Bleed' if _cur_vm_cap == 'cartoon_2d_full_bleed' else 'Still Comic Panels (Clean)'}"
+            if (is_comic_visual_preset(chosen_preset_s1) or is_dharmagatha_channel(st.session_state.get("omni_channel_title", ""), a1.niche))
+            else ""
+        )
+        st.caption(
+            f"🔒 **Selected Visual & Voice Profile:** `{str(cur_preset)[:54]}`{_vm_badge} · "
+            f"{'Multi-Character Voices ON' if enable_multi_spk_s1 else 'Narrator-Only'} *(change Visual Style in the planning box above)*"
+        )
+        with st.expander("⚙️ Advanced Voice Override (Channel Locked by Default)", expanded=False):
             enable_multi_spk_s1 = st.checkbox(
                 "🎭 Multi-Character Spoken Voices (Narrator + Cast)",
-                value=bool(st.session_state.get("omni_multi_speaker", _default_ms_s1)),
-                help="Gives Narrator, Hero, Villain, Mentor & Allies distinct Gemini 3.8 TTS voices + color-coded speaker badges automatically!",
+                value=enable_multi_spk_s1,
+                help="Gives Narrator, Hero, Villain, Mentor & Allies distinct Gemini 3.8 TTS voices automatically!",
                 key="opt_multi_speaker_s1",
             )
             st.session_state["omni_multi_speaker"] = bool(enable_multi_spk_s1)
@@ -6080,7 +6411,15 @@ elif step == 1:
                     committed_a1,
                     cinema_preset=st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
                     series_context=_get_active_series_context(committed_a1),
-                    enable_multi_speaker=bool(st.session_state.get("omni_multi_speaker", False)),
+                    enable_multi_speaker=bool(
+                        st.session_state.get("omni_multi_speaker", False)
+                        and is_character_cast_channel(
+                            str(st.session_state.get("selected_channel_title") or ""),
+                            committed_a1.niche,
+                            st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
+                        )
+                    ),
+                    channel_title=str(st.session_state.get("selected_channel_title") or ""),
                     config=cfg,
                 )
                 st.write("☁️ Saving scenes to your Cloud Studio workspace...")
@@ -6135,15 +6474,18 @@ elif step == 2:
 
         cinema_presets_s2 = list(CINEMA_STYLE_PRESETS.keys())
         cur_p_s2 = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
+        sel_preset_s2 = cur_p_s2
         cp_c1, cp_c2 = st.columns([1.4, 1.0])
         with cp_c1:
-            sel_preset_s2 = st.selectbox(
-                "🎥 Visual Style:",
-                options=cinema_presets_s2,
-                index=cinema_presets_s2.index(cur_p_s2) if cur_p_s2 in cinema_presets_s2 else 0,
-                key="cinema_preset_s2",
-            )
-            st.session_state["omni_cinema_preset"] = sel_preset_s2
+            st.info(f"🔒 **Visual Style Locked:** {cur_p_s2}")
+            with st.expander("⚙️ Override Visual Style", expanded=False):
+                sel_preset_s2 = st.selectbox(
+                    "🎥 Visual Style:",
+                    options=cinema_presets_s2,
+                    index=cinema_presets_s2.index(cur_p_s2) if cur_p_s2 in cinema_presets_s2 else 0,
+                    key="cinema_preset_s2",
+                )
+                st.session_state["omni_cinema_preset"] = sel_preset_s2
         with cp_c2:
             st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
             if st.button("✨ Enhance All Scene Visuals", use_container_width=True):
@@ -6185,7 +6527,11 @@ elif step == 2:
                         cur_a1_s2_rg,
                         cinema_preset=sel_preset_s2,
                         series_context=_get_active_series_context(cur_a1_s2_rg),
-                        enable_multi_speaker=bool(st.session_state.get("omni_multi_speaker", is_stylized_animation_preset(sel_preset_s2))),
+                        enable_multi_speaker=bool(
+                            st.session_state.get("omni_multi_speaker", is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), cur_a1_s2_rg.niche, sel_preset_s2))
+                            and is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), cur_a1_s2_rg.niche, sel_preset_s2)
+                        ),
+                        channel_title=str(st.session_state.get("selected_channel_title") or ""),
                         config=cfg,
                     )
                     st.session_state["agent2_output"] = fresh_a2.model_dump()
@@ -6970,14 +7316,43 @@ elif step == 3:
             st.session_state["agent3_output"] = fresh_proj["agent3_data"]
 
         cur_bgm_pre = st.session_state.get("omni_bgm_preset", DEFAULT_BGM_PRESET)
+        cur_p_s3 = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
+        cinema_preset_s3 = cur_p_s3
+        selected_bgm_preset_s3 = cur_bgm_pre
+        st.caption(
+            f"🔒 **Channel Defaults Locked:** `{str(cur_p_s3)[:46]}` · `{str(cur_bgm_pre)[:42]}` · "
+            "Brand Flash Intro ON · Mid-Video Subscribe + Bell + Down Arrow ON · Clean Full-Bleed Visuals"
+        )
+        _is_dg_or_comic_s3 = bool(
+            is_dharmagatha_channel(st.session_state.get("omni_channel_title", ""), a1.niche)
+            or is_comic_visual_preset(cinema_preset_s3)
+        )
+        selected_dg_anim_style = "cartoon_2d_full_bleed" if _is_dg_or_comic_s3 else "cinematic_ken_burns_fx"
+        if _is_dg_or_comic_s3:
+            _dg_mode_opts = ["cartoon_2d_full_bleed", "motion_comic_panel_fx"]
+            _cur_dg_mode = st.session_state.get("omni_dharmagatha_visual_mode", "cartoon_2d_full_bleed")
+            if _cur_dg_mode not in _dg_mode_opts:
+                _cur_dg_mode = "cartoon_2d_full_bleed"
+            selected_dg_anim_style = st.radio(
+                "🎨 DharmaGatha Visual Format (No Speech Bubbles):",
+                options=_dg_mode_opts,
+                index=_dg_mode_opts.index(_cur_dg_mode),
+                format_func=lambda v: (
+                    "🎬 2D Cartoon Animation (Default · Full-Bleed · No Speech Bubbles · Hybrid Flow 360p + Veo Lite)"
+                    if v == "cartoon_2d_full_bleed"
+                    else "🖼️ Still Comic Panels — Clean (No Speech Bubbles · Previous Bheem vs. Duryodhana Style · 0 Video Credits)"
+                ),
+                horizontal=False,
+                key=f"s3_dg_visual_mode_{pid}",
+            )
+            st.session_state["omni_dharmagatha_visual_mode"] = selected_dg_anim_style
         with st.expander(
-            "🎼 Shared Visual Style, Music & Presenter Settings",
+            "⚙️ Advanced Format Overrides (Channel Locked by Default)",
             expanded=(BGM_SCORE_PRESETS.get(cur_bgm_pre) == "__CUSTOM_UPLOAD__"),
         ):
             rc1, rc2 = st.columns([1.25, 1.0])
             with rc1:
                 cinema_presets_s3 = list(CINEMA_STYLE_PRESETS.keys())
-                cur_p_s3 = st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET)
                 cinema_preset_s3 = st.selectbox(
                     "🎥 Visual Style:",
                     options=cinema_presets_s3,
@@ -7294,12 +7669,18 @@ elif step == 3:
         # ==============================================================
         with tab_nanobanana:
             if is_dharmagatha_channel(active_ch_title_s3, a1.niche) or is_comic_visual_preset(cinema_preset_s3):
-                st.success(
-                    "🎨 **DharmaGatha Mythic Comic Format Active (Bheem vs. Duryodhana Style):** "
-                    "Amar Chitra Katha painterly comic panels · Multi-Character Cast Identity Lock · "
-                    "Motion-Comic Panel Zoom & Ink Border (`motion_comic_panel_fx`) · Multi-Speaker Hindi Character Voices · "
-                    "Bold Orchestral War/Devotional Score (`-7 dB`) + Real Wind/Combat/Temple SFX!"
-                )
+                if selected_dg_anim_style == "motion_comic_panel_fx":
+                    st.success(
+                        "🖼️ **DharmaGatha Still Comic Panels (Clean — No Speech Bubbles · 0 Video Credits):** "
+                        "Previous *Bheem vs. Duryodhana* comic panel style · Amar Chitra Katha 2K stills + smooth zoom/pan & ink border · "
+                        "Multi-Character Lock · **Speech Bubbles OFF** · Multi-Speaker Hindi Voices + War/Devotional Score & SFX!"
+                    )
+                else:
+                    st.success(
+                        "🎬 **DharmaGatha 2D Cartoon Animation (Default · Full-Bleed · No Speech Bubbles):** "
+                        "Amar Chitra Katha 2K panels animated via Hybrid Flow `360p→720p` + Vertex `Veo 3.1 Lite` · "
+                        "Zero panel borders · **Speech Bubbles OFF** · Multi-Character Lock · Toddler Kanhaiya Voice + Bansuri/War BGM!"
+                    )
             elif is_tutorial_s3:
                 st.info(
                     "✨ **Tutorial & Explainer Studio Active:** Renders smoothly using the **2D/3D Code Motion & Three.js Engine** "
@@ -7350,21 +7731,30 @@ elif step == 3:
                     )
                 with zc_o2:
                     is_comic_s3 = is_comic_visual_preset(cinema_preset_s3) or is_dharmagatha_channel(active_ch_title_s3, a1.niche)
-                    anim_opts_s3 = ["motion_comic_panel_fx", "cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"]
+                    anim_opts_s3 = ["cartoon_2d_full_bleed", "motion_comic_panel_fx", "cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"]
+                    _def_anim_idx = (
+                        anim_opts_s3.index(selected_dg_anim_style)
+                        if (is_comic_s3 and selected_dg_anim_style in anim_opts_s3)
+                        else (0 if is_comic_s3 else 2)
+                    )
                     zc_anim_style = st.selectbox(
                         "🎞️ Image Animation Effect:",
                         options=anim_opts_s3,
-                        index=0 if is_comic_s3 else 1,
+                        index=_def_anim_idx,
                         format_func=lambda v: (
-                            "💥 Motion-Comic Panel Zoom, Genre Ink Border & Punchy Grade (Any Genre)"
-                            if v == "motion_comic_panel_fx"
+                            "🎬 Clean Full-Bleed 2D Cartoon (No Border · No Speech Bubbles)"
+                            if v == "cartoon_2d_full_bleed"
                             else (
-                                "🎬 Cinematic 6-Move Ken Burns + Vignette FX"
-                                if v == "cinematic_ken_burns_fx"
+                                "💥 Still Comic Panel FX (Bheem vs. Duryodhana Ink Border · No Speech Bubbles)"
+                                if v == "motion_comic_panel_fx"
                                 else (
-                                    "🔥 Dramatic Zoom + Film Grain FX"
-                                    if v == "dramatic_zoom_fx"
-                                    else "🕊️ Gentle Horizontal Pan & Fade"
+                                    "🎬 Cinematic 6-Move Ken Burns + Vignette FX"
+                                    if v == "cinematic_ken_burns_fx"
+                                    else (
+                                        "🔥 Dramatic Zoom + Film Grain FX"
+                                        if v == "dramatic_zoom_fx"
+                                        else "🕊️ Gentle Horizontal Pan & Fade"
+                                    )
                                 )
                             )
                         ),
@@ -7471,6 +7861,7 @@ elif step == 3:
                             "pixabay_api_key": pb_k_s3,
                             "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
                             "image_animation_style": zc_anim_style,
+                            "enable_comic_dialogue_bubbles": False,
                             "nano_banana_tier": zc_nb_tier,
                             "custom_thumbnail_16x9_path": str(t16_saved_p) if has_t16_ready else None,
                             "custom_thumbnail_9x16_path": str(t9_saved_p) if has_t9_ready else None,
@@ -8538,7 +8929,8 @@ elif step == 3:
                             "use_ai_thumbnail": True,
                             "animate_scene_indices": selected_i2v_ids if (start_render and approved_kf_indices) else None,
                             "cost_limit_usd": active_daily_limit,
-                            "image_animation_style": "motion_comic_panel_fx" if is_comic_visual_preset(cinema_preset_s3) else "cinematic_ken_burns_fx",
+                            "image_animation_style": selected_dg_anim_style if _is_dg_or_comic_s3 else "cinematic_ken_burns_fx",
+                            "enable_comic_dialogue_bubbles": False,
                             "series_lead_portrait_path": series_lead_portrait_s3,
                             "series_cast_portraits": series_cast_portraits_s3,
                             "parallel_workers": int(selected_parallel_workers_s3),

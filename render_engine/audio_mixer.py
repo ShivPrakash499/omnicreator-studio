@@ -768,12 +768,21 @@ GEMINI_CHARACTER_VOICE_ROSTER: Dict[str, Dict[str, str]] = {
         "eq_af": "highpass=f=90,equalizer=f=250:width_type=q:w=1.0:g=1.8,equalizer=f=3200:width_type=q:w=1.1:g=-1.2",
         "color_ass": "&H00D088FF",  # luminous rose
     },
+    "noble_warrior": {
+        "gemini_voice": "Alnilam",
+        "label": "Noble Warrior / Ally (Firm Authoritative Male · Alnilam)",
+        "edge_rate": "-2%",
+        "edge_pitch": "-4Hz",
+        "edge_gender": "male",
+        "eq_af": "highpass=f=55,equalizer=f=130:width_type=q:w=1.0:g=3.6,equalizer=f=240:width_type=q:w=1.1:g=1.8,equalizer=f=2900:width_type=q:w=1.1:g=-2.2,equalizer=f=6800:width_type=q:w=1.3:g=-1.4",
+        "color_ass": "&H0090E8FF",  # crisp celestial gold
+    },
     "youth": {
         "gemini_voice": "Puck",
-        "label": "Youth / Playful Kid / Sidekick (Bright Energetic · Puck)",
+        "label": "Child / Young Boy / Sidekick (Bright Energetic · Puck)",
         "edge_rate": "+3%",
-        "edge_pitch": "+5Hz",
-        "edge_gender": "female",
+        "edge_pitch": "+4Hz",
+        "edge_gender": "male",
         "eq_af": "highpass=f=95,equalizer=f=300:width_type=q:w=1.0:g=1.8,equalizer=f=3400:width_type=q:w=1.1:g=-1.0",
         "color_ass": "&H0080FFA8",  # bright mint-aqua
     },
@@ -792,31 +801,152 @@ GEMINI_VOICE_NAMES_LIST: List[str] = [
     "Charon", "Algenib", "Fenrir", "Orus", "Aoede", "Puck", "Sadaltager", "Kore", "Leda", "Alnilam"
 ]
 
+_ADULT_MALE_VOICES: Tuple[str, ...] = ("Charon", "Algenib", "Fenrir", "Orus", "Sadaltager", "Alnilam")
+_FEMALE_VOICES: Tuple[str, ...] = ("Aoede", "Kore", "Leda", "Zephyr")
+_YOUTH_VOICES: Tuple[str, ...] = ("Puck",)
+
 _NARRATOR_ALIASES = {"narrator", "sutradhar", "सूत्रधार", "storyteller", "host", "voiceover", "vo"}
 
 
+def _clean_speaker_key(name: str) -> str:
+    """Strips stray surrounding quotes, brackets, and extra whitespace from LLM speaker keys."""
+    s = str(name or "").strip()
+    while s and s[0] in ('"', "'", "“", "”", "‘", "’", "[", "(", "`"):
+        s = s[1:].strip()
+    while s and s[-1] in ('"', "'", "“", "”", "‘", "’", "]", ")", "`"):
+        s = s[:-1].strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _voice_is_compatible_with_archetype(voice_name: str, archetype: str) -> bool:
+    """Prevents assigning child/female voices to adult male gods/warriors or vice versa."""
+    if not voice_name or voice_name not in GEMINI_VOICE_NAMES_LIST:
+        return False
+    arch = (archetype or "hero").lower()
+    if arch == "female":
+        return voice_name in _FEMALE_VOICES
+    if arch == "youth":
+        return voice_name in _YOUTH_VOICES
+    # All adult male archetypes: narrator, hero, noble_warrior, villain, mentor, elder
+    return voice_name in _ADULT_MALE_VOICES
+
+
+def _compatible_voice_pool(archetype: str) -> Tuple[str, ...]:
+    arch = (archetype or "hero").lower()
+    if arch == "female":
+        return _FEMALE_VOICES
+    if arch == "youth":
+        return _YOUTH_VOICES
+    return _ADULT_MALE_VOICES
+
+
 def _infer_character_archetype(speaker_name: str, *, role_hint: str = "", character_bible: str = "") -> str:
-    low = f"{speaker_name} {role_hint}".strip().lower()
-    if not low or low in _NARRATOR_ALIASES or any(a in low for a in ("narrat", "सूत्रधार", "sutradhar", "storyteller")):
+    clean_spk = _clean_speaker_key(speaker_name)
+    spk_low = clean_spk.lower()
+    hint_low = str(role_hint or "").strip().lower()
+
+    if not spk_low or spk_low in _NARRATOR_ALIASES or any(a in spk_low for a in ("narrat", "सूत्रधार", "sutradhar", "storyteller")):
         return "narrator"
-    # Check character bible snippet for this speaker if available
+
+    # 1. Explicit child/boy speakers FIRST (NEVER match 'youthful' in adult character descriptions!)
+    if any(
+        k in spk_low
+        for k in ("little krishna", "bal krishna", "baal krishna", "bal hanuman", "baal hanuman", "child", "kid", "kanha", "कान्हा", "बाल कृष्ण", "बाल हनुमान")
+    ):
+        return "youth"
+
+    # 2. Explicit female mythic/character names
+    if any(
+        k in spk_low
+        for k in (
+            "draupadi", "द्रौपदी", "sita", "सीता", "radha", "राधा", "yashoda", "यशोदा",
+            "kunti", "कुंती", "gandhari", "गांधारी", "parvati", "पार्वती", "durga", "दुर्गा",
+            "lakshmi", "लक्ष्मी", "saraswati", "सरस्वती", "kaikeyi", "mandodari", "devi", "देवी",
+            "ananya", "meera", "rhea", "kaveri", "katara",
+        )
+    ) or re.search(r"\b(woman|girl|princess|queen|goddess|mother|female)\b", spk_low):
+        return "female"
+
+    # 3. Explicit elder / patriarch / guru names (checked before mentor/hero so Balarama/Bhishma/Drona get elder bass)
+    if any(
+        k in spk_low
+        for k in (
+            "balarama", "balram", "बलराम", "bhishma", "भीष्म", "dronacharya", "drona", "द्रोण",
+            "dhritarashtra", "धृतराष्ट्र", "dasharatha", "दशरथ", "vidura", "विदुर",
+            "kripacharya", "parashurama", "परशुराम", "grandfather", "maharaj",
+        )
+    ) or re.search(r"\belder\b", spk_low):
+        return "elder"
+
+    # 4. Explicit divine guide / mentor names (Shri Krishna gets resonant Orus, NEVER Puck!)
+    if any(
+        k in spk_low
+        for k in (
+            "shri krishna", "krishna", "श्रीकृष्ण", "कृष्ण", "shiva", "mahadev", "शिव", "महादेव",
+            "vishnu", "विष्णु", "brahma", "ब्रह्मा", "narada", "नारद", "vyasa", "व्यास",
+            "chanakya", "चाणक्य", "vasistha", "vishwamitra", "iroh", "yoda",
+        )
+    ) or re.search(r"\b(sage|rishi|guru|mentor|divine)\b", spk_low):
+        return "mentor"
+
+    # 5. Explicit rival / villain names
+    if any(
+        k in spk_low
+        for k in (
+            "duryodhana", "duryodhan", "दुर्योधन", "ravana", "ravan", "रावण",
+            "kansa", "kans", "कंस", "shakuni", "शकुनि", "dushasana", "दुःशासन",
+            "ashwatthama", "अश्वत्थामा", "hiranyakashipu", "mahishasura", "zuko", "viktor",
+        )
+    ) or re.search(r"\b(villain|rival|antagonist|asura|demon|warden|usurper)\b", spk_low):
+        return "villain"
+
+    # 6. Explicit noble secondary warriors / allies (distinct Alnilam voice!)
+    if any(
+        k in spk_low
+        for k in (
+            "arjuna", "arjun", "अर्जुन", "yudhishthira", "yudhishthir", "युधिष्ठिर",
+            "karna", "karn", "कर्ण", "lakshmana", "lakshman", "लक्ष्मण",
+            "nakula", "नकुल", "sahadeva", "सहदेव", "vibhishana", "sugriva",
+        )
+    ):
+        return "noble_warrior"
+
+    # 7. Explicit primary powerhouse warriors / heroes
+    if any(
+        k in spk_low
+        for k in (
+            "bheem", "bhima", "भीम", "hanuman", "हनुमान", "rama", "ram", "राम",
+            "abhimanyu", "अभिमन्यु", "barbarik", "बर्बरीक", "prahlad", "prithviraj", "shivaji",
+        )
+    ):
+        return "hero"
+
+    # 8. Unknown character name: inspect role_hint & bible line carefully with word boundaries
+    #    (avoid false positives like "youthful" matching "youth" or "divine sparks" matching "mentor"!)
     bible_snip = ""
     if character_bible:
         for line in character_bible.splitlines():
-            if speaker_name.strip().lower() in line.lower():
+            if spk_low and re.search(rf"^\s*{re.escape(spk_low)}\s*[:\-]", line.strip().lower()):
                 bible_snip = line.lower()
                 break
-    blob = f"{low} {bible_snip}"
-    if any(k in blob for k in ("little krishna", "bal krishna", "child", "kid", "boy", "young boy", "aang", "sokka", "youth", "playful", "kanha", "कान्हा", "बाल कृष्ण")):
+        if not bible_snip:
+            for line in character_bible.splitlines():
+                if spk_low and spk_low in line.lower():
+                    bible_snip = line.lower()
+                    break
+    blob = f"{hint_low} {bible_snip}"
+    if re.search(r"\b(child|kid|toddler|young boy|little boy|8-year-old|9-year-old|10-year-old)\b", blob):
         return "youth"
-    if any(k in blob for k in ("villain", "rival", "antagonist", "duryodhan", "दुर्योधन", "kansa", "kans", "कंस", "ravan", "रावण", "zuko", "demon", "asura", "shadow", "dark lord", "usurper", "viktor", "warden")):
-        return "villain"
-    if any(k in blob for k in ("krishna", "कृष्ण", "shri krishna", "mentor", "sage", "guru", "rishi", "divine", "iroh", "yoda", "mahadev", "shiva", "शिव", "vishnu", "guide", "strategist")):
-        return "mentor"
-    if any(k in blob for k in ("female", "woman", "girl", "princess", "queen", "goddess", "devi", "mother", "yashoda", "यशोदा", "radha", "राधा", "draupadi", "द्रौपदी", "sita", "सीता", "katara", "ananya", "meera", "rhea", "kaveri", "she ", "her ")):
+    if re.search(r"\b(female|woman|girl|princess|queen|goddess|mother|lady|wife|sister|daughter)\b", blob):
         return "female"
-    if any(k in blob for k in ("elder", "old ", "grandfather", "bhishma", "भीष्म", "drona", "king", "maharaj", "judge", "veteran", "50-year", "60-year")):
+    if re.search(r"\b(villain|rival|antagonist|demon|asura|tyrant|arrogant prince)\b", blob):
+        return "villain"
+    if re.search(r"\b(elder|grandfather|veteran|patriarch|sage|rishi|60-year|70-year|80-year)\b", blob):
         return "elder"
+    if re.search(r"\b(mentor|divine guide|deity|god of|supreme lord|strategist)\b", blob):
+        return "mentor"
+    if re.search(r"\b(archer|diplomat|noble prince|righteous king|younger brother)\b", blob):
+        return "noble_warrior"
     return "hero"
 
 
@@ -905,7 +1035,7 @@ def build_episode_voice_cast(
         dl_raw = getattr(sc, "dialogue_lines", None) if not isinstance(sc, dict) else sc.get("dialogue_lines")
         vo_raw = getattr(sc, "voiceover_text", "") if not isinstance(sc, dict) else sc.get("voiceover_text", "")
         for item in parse_scene_dialogue_lines(vo_raw, dl_raw):
-            spk = item["speaker"].strip()
+            spk = _clean_speaker_key(item["speaker"])
             sl = spk.lower()
             if sl and sl not in seen_low:
                 seen_low.add(sl)
@@ -916,40 +1046,56 @@ def build_episode_voice_cast(
         from backend.config import parse_characters_from_bible
 
         for ch in parse_characters_from_bible(character_bible):
-            c_name = ch["name"].strip()
+            c_name = _clean_speaker_key(ch["name"])
             cl = c_name.lower()
             if cl and cl not in seen_low:
                 seen_low.add(cl)
                 speakers_order.append((c_name, ""))
 
-    overrides_norm = {str(k).strip().lower(): str(v).strip() for k, v in (cast_overrides or {}).items() if k and v}
+    overrides_norm = {
+        _clean_speaker_key(k).lower(): _clean_speaker_key(v)
+        for k, v in (cast_overrides or {}).items()
+        if _clean_speaker_key(k) and _clean_speaker_key(v)
+    }
     used_voices: set = set()
-    archetype_cycle = ["hero", "villain", "mentor", "female", "youth", "elder"]
     cast_map: Dict[str, Dict[str, str]] = {}
 
     for spk_name, explicit_arch in speakers_order:
-        sl = spk_name.lower()
-        arch = explicit_arch.lower().strip() if explicit_arch in GEMINI_CHARACTER_VOICE_ROSTER else _infer_character_archetype(
-            spk_name, character_bible=character_bible
-        )
+        sl = _clean_speaker_key(spk_name).lower()
+        explicit_arch_l = _clean_speaker_key(explicit_arch).lower()
+        # Infer from speaker name + bible FIRST so verbose LLM role descriptions never misclassify
+        # an adult god/warrior as 'youth'! Only accept explicit_arch if it's an exact roster key.
+        inferred_arch = _infer_character_archetype(spk_name, character_bible=character_bible)
+        if sl in _NARRATOR_ALIASES:
+            arch = "narrator"
+        elif explicit_arch_l in GEMINI_CHARACTER_VOICE_ROSTER and not (
+            explicit_arch_l == "youth" and inferred_arch != "youth"
+        ):
+            arch = explicit_arch_l
+        else:
+            arch = inferred_arch
         prof = dict(GEMINI_CHARACTER_VOICE_ROSTER.get(arch, GEMINI_CHARACTER_VOICE_ROSTER["hero"]))
 
-        # Honor explicit user voice override from Step 2 UI
-        if sl in overrides_norm and overrides_norm[sl]:
-            prof["gemini_voice"] = overrides_norm[sl]
+        # Honor explicit override ONLY when it is valid, age/gender-compatible, and not already taken!
+        cand_ovr = overrides_norm.get(sl, "")
+        if (
+            cand_ovr
+            and _voice_is_compatible_with_archetype(cand_ovr, arch)
+            and (cand_ovr not in used_voices or arch == "narrator")
+        ):
+            prof["gemini_voice"] = cand_ovr
         elif prof["gemini_voice"] in used_voices and arch != "narrator":
-            # Avoid duplicate voices across distinct characters whenever possible
-            for alt_arch in archetype_cycle:
-                cand_v = GEMINI_CHARACTER_VOICE_ROSTER[alt_arch]["gemini_voice"]
+            # Avoid duplicate voices while staying STRICTLY within age/gender-compatible pool!
+            pool = _compatible_voice_pool(arch)
+            for cand_v in pool:
                 if cand_v not in used_voices:
-                    prof = dict(GEMINI_CHARACTER_VOICE_ROSTER[alt_arch])
-                    arch = alt_arch
+                    prof["gemini_voice"] = cand_v
                     break
 
         used_voices.add(prof["gemini_voice"])
         prof["archetype"] = arch
         prof["edge_voice"] = female_edge if prof.get("edge_gender") == "female" else male_edge
-        prof["display_name"] = "सूत्रधार" if (is_hindi_like and sl in _NARRATOR_ALIASES) else spk_name
+        prof["display_name"] = "सूत्रधार" if (is_hindi_like and sl in _NARRATOR_ALIASES) else _clean_speaker_key(spk_name)
         cast_map[sl] = prof
     return cast_map
 
@@ -1014,7 +1160,7 @@ def synthesize_multi_speaker_scene_voiceover(
     engines_used: List[str] = []
 
     for idx, ln in enumerate(lines):
-        spk = ln["speaker"].strip()
+        spk = _clean_speaker_key(ln["speaker"])
         sl = spk.lower()
         prof = profiles.get(sl)
         if prof is None:
@@ -1025,6 +1171,17 @@ def synthesize_multi_speaker_scene_voiceover(
 
         line_wav = output_wav_path.with_suffix(f".spk_{idx:02d}.wav")
         line_dm = delivery_mode if sl in ("narrator", "sutradhar", "सूत्रधार", "host") else "standard"
+        # Locked toddler Kanhaiya voice (User-approved Option 2: Achernar + coupled formant/pitch lift)
+        is_toddler_krishna = any(
+            tok in sl
+            for tok in ("bal krishna", "bal_krishna", "little krishna", "toddler krishna", "kanhaiya", "kanha", "बाल कृष्ण", "कन्हैया", "कान्हा", "नन्हे कृष्ण")
+        )
+        v_override = "Achernar" if is_toddler_krishna else prof.get("gemini_voice")
+        eq_override = (
+            "highpass=f=100"
+            if is_toddler_krishna
+            else prof.get("eq_af")
+        )
         lp, ldur, leng = synthesize_scene_voiceover(
             ln["text"],
             ln["text"],
@@ -1035,13 +1192,37 @@ def synthesize_multi_speaker_scene_voiceover(
             prefer_fast_local_tts=prefer_fast_local_tts,
             tts_engine_preference=tts_engine_preference,
             flow_mcp_url=flow_mcp_url,
-            voice_override=prof.get("gemini_voice"),
+            voice_override=v_override,
             edge_voice_override=prof.get("edge_voice"),
             edge_rate_override=prof.get("edge_rate"),
-            edge_pitch_override=prof.get("edge_pitch"),
-            eq_filter_override=prof.get("eq_af"),
+            edge_pitch_override="+10Hz" if is_toddler_krishna else prof.get("edge_pitch"),
+            eq_filter_override=eq_override,
             delivery_mode=line_dm,
         )
+        if is_toddler_krishna and Path(lp).exists() and not str(leng).startswith("edge_tts"):
+            try:
+                ffmpeg_tk = imageio_ffmpeg.get_ffmpeg_exe()
+                tk_tmp = Path(lp).with_suffix(".toddler.wav")
+                subprocess.run(
+                    [
+                        ffmpeg_tk, "-y", "-i", str(lp),
+                        "-af", (
+                            "asetrate=24000*1.12,aresample=24000,atempo=0.92,"
+                            "highpass=f=130,equalizer=f=320:width_type=q:w=1.1:g=1.2,"
+                            "equalizer=f=3600:width_type=q:w=1.2:g=-1.8,"
+                            "loudnorm=I=-16.0:TP=-1.5:LRA=9"
+                        ),
+                        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                        str(tk_tmp),
+                    ],
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if tk_tmp.exists() and tk_tmp.stat().st_size > 1024:
+                    tk_tmp.replace(lp)
+            except Exception:
+                pass
         with wave.open(str(lp), "rb") as wf_l:
             raw_l = wf_l.readframes(wf_l.getnframes())
         actual_l_dur = (len(raw_l) // 2) / float(sr)
@@ -2151,3 +2332,97 @@ def concat_wav_segments(wav_paths: List[Path], output_wav: Path) -> Path:
                         break
                     out_wf.writeframes(buf)
     return output_wav
+
+
+_BATTLE_MOOD_KEYWORDS = (
+    "asura", "demon", "battle", "fight", "combat", "war", "attack", "storm", "whirlwind",
+    "fire", "kaliya", "putana", "bakasura", "aghasura", "trinavarta", "shakatasura",
+    "dhenukasura", "pralambasura", "aristasura", "keshi", "vatsasura", "roar", "thunder",
+    "युद्ध", "असुर", "राक्षस", "प्रलय", "क्रोध", "तूफान", "आक्रमण", "वध", "अग्नि", "कालिया", "महाबली",
+)
+
+
+def detect_scene_is_battle_mood(scene_text: str) -> bool:
+    """Returns True when a scene cue describes an Asura fight, storm, or intense battle beat."""
+    low = (scene_text or "").lower()
+    return any(tok in low for tok in _BATTLE_MOOD_KEYWORDS)
+
+
+def build_mood_adaptive_bgm_stem(
+    output_wav_path: Path,
+    *,
+    devotional_wav: Path,
+    battle_wav: Path,
+    scene_timeline: List[Dict[str, Any]],
+    total_duration_sec: float,
+    crossfade_sec: float = 1.6,
+) -> Path:
+    """
+    Smoothly crossfades between cached Vrindavan Devotional Bansuri (`devotional_wav`) and
+    cached Epic War Drums/Shankh (`battle_wav`) across contiguous scene mood segments so
+    playful Gokul scenes play warm flute while Asura battles shift cleanly into epic war score!
+    """
+    output_wav_path = Path(output_wav_path)
+    output_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    if not Path(devotional_wav).exists() and not Path(battle_wav).exists():
+        raise FileNotFoundError("Neither devotional nor battle BGM stem exists.")
+    if not Path(battle_wav).exists():
+        return Path(devotional_wav)
+    if not Path(devotional_wav).exists():
+        return Path(battle_wav)
+
+    sr = 24000
+    n_total = max(sr, int(round(float(total_duration_sec) * sr)))
+    fade_n = max(1, int(round(float(crossfade_sec) * sr)))
+
+    def _load_looped_pcm(p: Path) -> array.array:
+        import array as _arr
+        raw_p = p
+        if p.suffix.lower() != ".wav":
+            tmp_w = output_wav_path.with_suffix(".tmp_loop.wav")
+            _convert_any_audio_to_wav24k(p, tmp_w)
+            raw_p = tmp_w
+        samples = _arr.array("h")
+        with wave.open(str(raw_p), "rb") as wf:
+            ch = wf.getnchannels()
+            data = _arr.array("h", wf.readframes(wf.getnframes()))
+            if ch > 1:
+                data = _arr.array("h", (data[i] for i in range(0, len(data), ch)))
+        if not data:
+            return _arr.array("h", [0] * n_total)
+        while len(samples) < n_total:
+            need = n_total - len(samples)
+            samples.extend(data[:need])
+        return samples
+
+    import array
+    dev_s = _load_looped_pcm(Path(devotional_wav))
+    bat_s = _load_looped_pcm(Path(battle_wav))
+
+    # Build target battle weight envelope [0.0 = devotional, 1.0 = battle]
+    target = [0.0] * n_total
+    for seg in (scene_timeline or []):
+        st = max(0.0, float(seg.get("start_sec") or 0.0))
+        dur = max(0.0, float(seg.get("duration_sec") or seg.get("actual_audio_duration_sec") or 0.0))
+        txt = f"{seg.get('voiceover_text', '')} {seg.get('sfx_cue', '')} {seg.get('visual_prompt_veo_omni', '')} {seg.get('chapter_label', '')}"
+        w_val = 1.0 if detect_scene_is_battle_mood(txt) else 0.0
+        i0 = max(0, min(n_total, int(round(st * sr))))
+        i1 = max(i0, min(n_total, int(round((st + dur) * sr))))
+        for i in range(i0, i1):
+            target[i] = w_val
+
+    # Smooth exponential crossfade across mood changes
+    alpha = 1.0 - math.exp(-3.0 / float(fade_n))
+    cur_w = target[0]
+    out_arr = array.array("h", [0] * n_total)
+    for i in range(n_total):
+        cur_w += alpha * (target[i] - cur_w)
+        val = dev_s[i] * (1.0 - cur_w) + bat_s[i] * cur_w
+        out_arr[i] = int(max(-32767, min(32767, round(val))))
+
+    with wave.open(str(output_wav_path), "wb") as wf_o:
+        wf_o.setnchannels(1)
+        wf_o.setsampwidth(2)
+        wf_o.setframerate(sr)
+        wf_o.writeframes(out_arr.tobytes())
+    return output_wav_path

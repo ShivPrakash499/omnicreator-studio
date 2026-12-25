@@ -61,6 +61,7 @@ from backend.config import (
     get_vertex_adc_credentials,
     is_3d_cartoon_preset,
     is_anime_2d_preset,
+    is_character_cast_channel,
     is_comic_visual_preset,
     is_stylized_animation_preset,
     is_tutorial_video,
@@ -1793,6 +1794,10 @@ def _animate_still_image_cinematic(
                 f"drawbox=x=0:y=0:w={w}:h={h}:color=0x090D16@1.0:t={b_outer},"
                 f"drawbox=x={b_inner_off}:y={b_inner_off}:w={w - b_inner_off * 2}:h={h - b_inner_off * 2}:color={accent_box_hex}@0.90:t=3"
             )
+        elif style == "cartoon_2d_full_bleed":
+            # Clean full-bleed 2D cartoon fallback (crisp ink sharpening + rich color, ZERO panel border!)
+            pre_fx = "unsharp=5:5:0.75:5:5:0.0,eq=contrast=1.08:saturation=1.14"
+            post_fx = "vignette=PI/6"
         elif style == "dramatic_zoom_fx":
             pre_fx = "eq=contrast=1.09:saturation=1.14"
             post_fx = "noise=alls=3:allf=t+u,vignette=PI/4"
@@ -2220,6 +2225,42 @@ def _overlay_host_pip_on_clip(
     return output_mp4
 
 
+def _ensure_concat_safe_clip(clip_path: Path, out_path: Path, *, fps: int = 24, width: int = 1920, height: int = 1080) -> Path:
+    """
+    Guarantees a clip (such as a cached/custom channel intro) matches scene clips' exact concat-demuxer
+    stream params (`video_track_timescale=24000`, `-bf 0`, closed GOP `-g fps`, `setsar=1`, `bt709`, `yuv420p`)
+    so FFmpeg's concat demuxer never collapses or freezes on a faded frame!
+    """
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    try:
+        probe = subprocess.run([ffmpeg_exe, "-i", str(clip_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        err = probe.stderr or ""
+        if "24k tbn" in err and "bt709" in err and "yuv420p" in err and "SAR 1:1" in err:
+            return clip_path
+    except Exception:
+        pass
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with _FFMPEG_ENCODE_LOCK:
+        subprocess.run(
+            [
+                ffmpeg_exe, "-y", "-i", str(clip_path),
+                "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p",
+                "-r", str(fps),
+                "-video_track_timescale", "24000",
+                "-bf", "0", "-g", str(fps),
+                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+                *_LOW_RAM_X264_ARGS,
+                "-an",
+                str(out_path),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    return out_path if (out_path.exists() and out_path.stat().st_size > 8192) else clip_path
+
+
 def _mux_continuous_audio_and_burn_ass(
     concat_txt_or_video: Path,
     continuous_master_wav: Path,
@@ -2229,15 +2270,19 @@ def _mux_continuous_audio_and_burn_ass(
     fps: int = 24,
     is_concat_list: bool = True,
     burn_subtitles: bool = True,
+    flash_cut_times: Optional[List[float]] = None,
+    width: int = 1920,
+    height: int = 1080,
 ) -> Path:
     """
     Single-pass frame-exact broadcast stitch & mux (ZERO `-c:v copy` overlap or drift!):
     - Decodes the frame-locked concat list directly into ONE continuous CFR `fps` H.264 stream
-    - Optionally burns word-level active-highlight `.ass` subtitles (set `burn_subtitles=False`
-      for clean Multi-Language Audio / MrBeast MLA videos using YouTube native CC tracks!)
+    - Optionally composites fast C-level warm-white flash bloom transitions across `flash_cut_times`
+    - Optionally burns word-level active-highlight `.ass` subtitles
     - Muxes ONE continuous 44.1kHz STEREO AAC-LC (`192k`) audio stream with `-movflags +faststart`.
     """
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    ass_filter = ""
     if burn_subtitles and ass_path is not None and Path(ass_path).exists():
         escaped_ass = _ffmpeg_ass_filter_escape(ass_path)
         fonts_dir = Path("assets/fonts")
@@ -2246,9 +2291,37 @@ def _mux_continuous_audio_and_burn_ass(
             if fonts_dir.exists()
             else f"ass='{escaped_ass}'"
         )
-        vf_str = f"fps={fps},{ass_filter},format=yuv420p"
+
+    valid_cuts = [float(tc) for tc in (flash_cut_times or []) if float(tc) > 0.2]
+    if valid_cuts:
+        fl_pre, fl_post = 0.14, 0.24
+        fl_dur = fl_pre + fl_post
+        fc_parts: List[str] = [f"[0:v]fps={fps},format=yuv420p[vbase]"]
+        splits = "".join(f"[flr{i}]" for i in range(len(valid_cuts)))
+        fc_parts.append(
+            f"color=c=0xFFF9EC:s={width}x{height}:r={fps}:d={fl_dur:.4f},format=rgba,"
+            f"fade=t=in:st=0:d={fl_pre:.4f}:alpha=1,"
+            f"fade=t=out:st={fl_pre:.4f}:d={fl_post:.4f}:alpha=1,"
+            + (f"split={len(valid_cuts)}{splits}" if len(valid_cuts) > 1 else "null[flr0]")
+        )
+        cur_v = "vbase"
+        for i, tc in enumerate(valid_cuts):
+            ts = max(0.0, tc - fl_pre)
+            nxt = f"vf{i}"
+            fc_parts.append(f"[flr{i}]setpts=PTS+{ts:.4f}/TB[fl{i}]")
+            fc_parts.append(f"[{cur_v}][fl{i}]overlay=0:0:eof_action=pass:enable='between(t,{ts:.4f},{ts + fl_dur:.4f})'[{nxt}]")
+            cur_v = nxt
+        if ass_filter:
+            fc_parts.append(f"[{cur_v}]{ass_filter},format=yuv420p[vout]")
+        else:
+            fc_parts.append(f"[{cur_v}]format=yuv420p[vout]")
+        vid_filter_args = ["-filter_complex", ";".join(fc_parts), "-map", "[vout]", "-map", "1:a:0"]
+        vid_filter_noass_args = ["-vf", f"fps={fps},format=yuv420p", "-map", "0:v:0", "-map", "1:a:0"]
     else:
-        vf_str = f"fps={fps},format=yuv420p"
+        vf_str = f"fps={fps},{ass_filter},format=yuv420p" if ass_filter else f"fps={fps},format=yuv420p"
+        vid_filter_args = ["-map", "0:v:0", "-map", "1:a:0", "-vf", vf_str]
+        vid_filter_noass_args = ["-map", "0:v:0", "-map", "1:a:0", "-vf", f"fps={fps},format=yuv420p"]
+
     vid_in_args = (
         ["-f", "concat", "-safe", "0", "-i", str(concat_txt_or_video)]
         if is_concat_list
@@ -2261,8 +2334,7 @@ def _mux_continuous_audio_and_burn_ass(
                     ffmpeg_exe, "-y",
                     *vid_in_args,
                     "-i", str(continuous_master_wav),
-                    "-map", "0:v:0", "-map", "1:a:0",
-                    "-vf", vf_str,
+                    *vid_filter_args,
                     "-r", str(fps),
                     "-c:v", "libx264", "-preset", "superfast", "-crf", "21", "-pix_fmt", "yuv420p",
                     *_LOW_RAM_X264_ARGS,
@@ -2280,9 +2352,9 @@ def _mux_continuous_audio_and_burn_ass(
             return output_mp4
     except subprocess.CalledProcessError as exc:
         err_tail = (exc.stderr or b"").decode("utf-8", errors="ignore")[-320:]
-        logger.warning("FFmpeg ASS burn pass failed (%s); stitching clean CFR video + stereo audio without ASS.", err_tail)
+        logger.warning("FFmpeg ASS/flash burn pass failed (%s); stitching clean CFR video + stereo audio.", err_tail)
     except Exception as exc:
-        logger.warning("FFmpeg ASS burn pass failed (%s); stitching clean CFR video + stereo audio without ASS.", exc)
+        logger.warning("FFmpeg ASS/flash burn pass failed (%s); stitching clean CFR video + stereo audio.", exc)
 
     # Guaranteed FFmpeg 4.x-9.x compatible fallback WITH clean CFR re-encode & full 44.1kHz stereo audio
     with _FFMPEG_ENCODE_LOCK:
@@ -2291,8 +2363,7 @@ def _mux_continuous_audio_and_burn_ass(
                 ffmpeg_exe, "-y",
                 *vid_in_args,
                 "-i", str(continuous_master_wav),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-vf", f"fps={fps},format=yuv420p",
+                *vid_filter_noass_args,
                 "-r", str(fps),
                 "-c:v", "libx264", "-preset", "superfast", "-crf", "21", "-pix_fmt", "yuv420p",
                 *_LOW_RAM_X264_ARGS,
@@ -2587,6 +2658,8 @@ def run_agent3_media_pipeline(
     threejs_generate_custom_js: Optional[bool] = None,
     threejs_show_callout: bool = False,
     enable_channel_intro: bool = True,
+    enable_comic_dialogue_bubbles: bool = False,
+    enable_subscribe_cta_overlay: bool = True,
     channel_title_override: str = "",
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
@@ -2681,13 +2754,24 @@ def run_agent3_media_pipeline(
         progress_pct=5,
         message=f"Recording narration (0/{total_scenes} scenes)...",
     )
+    proj_rec_for_role = database.get_project(project_id) if project_id else None
+    ch_title_effective = (
+        (channel_title_override or "").strip()
+        or str((proj_rec_for_role or {}).get("target_channel_title") or "").strip()
+    )
+    allow_character_cast = is_character_cast_channel(ch_title_effective, agent1.niche, cinema_preset)
+
     voice_results: Dict[int, Tuple[Path, float, str]] = {}
     scene_speaker_segments: Dict[int, List[Dict[str, Any]]] = {}
-    episode_voice_cast = build_episode_voice_cast(
-        scenes,
-        character_bible=agent1.character_bible,
-        language_tone=agent1.language_tone,
-        cast_overrides=getattr(agent2, "voice_cast", None) or None,
+    episode_voice_cast = (
+        build_episode_voice_cast(
+            scenes,
+            character_bible=agent1.character_bible,
+            language_tone=agent1.language_tone,
+            cast_overrides=getattr(agent2, "voice_cast", None) or None,
+        )
+        if allow_character_cast
+        else {}
     )
 
     # Quantize every scene to an EXACT integer frame count (`24000 Hz / 24 fps = 1000 samples/frame EXACTLY`)!
@@ -2704,21 +2788,37 @@ def run_agent3_media_pipeline(
             or "climax" in bp_low
             or "climax" in ch_low
         )
-        p, dur, eng, spk_segs = synthesize_multi_speaker_scene_voiceover(
-            sc.voiceover_text,
-            sc.ssml_voice_cues,
-            wav_p,
-            dialogue_lines=getattr(sc, "dialogue_lines", None) or None,
-            language_tone=agent1.language_tone,
-            target_duration_sec=sc.duration_sec,
-            cast_profiles=episode_voice_cast,
-            character_bible=agent1.character_bible,
-            config=cfg,
-            prefer_fast_local_tts=prefer_fast_local_tts,
-            tts_engine_preference=tts_engine_preference,
-            flow_mcp_url=flow_mcp_url,
-            delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
-        )
+        if allow_character_cast:
+            p, dur, eng, spk_segs = synthesize_multi_speaker_scene_voiceover(
+                sc.voiceover_text,
+                sc.ssml_voice_cues,
+                wav_p,
+                dialogue_lines=getattr(sc, "dialogue_lines", None) or None,
+                language_tone=agent1.language_tone,
+                target_duration_sec=sc.duration_sec,
+                cast_profiles=episode_voice_cast,
+                character_bible=agent1.character_bible,
+                config=cfg,
+                prefer_fast_local_tts=prefer_fast_local_tts,
+                tts_engine_preference=tts_engine_preference,
+                flow_mcp_url=flow_mcp_url,
+                delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
+            )
+        else:
+            # Non-DharmaGatha channels are STRICTLY Narrator-only: never parse inline `Label:` text as a character!
+            p, dur, eng = synthesize_scene_voiceover(
+                sc.voiceover_text,
+                sc.ssml_voice_cues,
+                wav_p,
+                language_tone=agent1.language_tone,
+                target_duration_sec=sc.duration_sec,
+                config=cfg,
+                prefer_fast_local_tts=prefer_fast_local_tts,
+                tts_engine_preference=tts_engine_preference,
+                flow_mcp_url=flow_mcp_url,
+                delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
+            )
+            spk_segs = []
         n_frames = max(cfg.fps * 3, int(math.ceil((dur + 0.35) * cfg.fps)))
         exact_dur = n_frames / float(cfg.fps)
         return sc.scene_index, p, exact_dur, n_frames, eng, spk_segs
@@ -2770,7 +2870,9 @@ def run_agent3_media_pipeline(
                 width=target_w,
                 height=target_h,
                 fps=cfg.fps,
-                duration_sec=3.0,
+                duration_sec=4.0,
+                welcome_text="W E L C O M E   T O",
+                edge_fade=False,
             )
         except Exception as intro_exc:
             logger.warning("Channel theme intro bumper skipped: %s", intro_exc)
@@ -3237,7 +3339,8 @@ def run_agent3_media_pipeline(
         for s in scenes
     )
     if (
-        not tutorial_video_mode
+        allow_character_cast
+        and not tutorial_video_mode
         and render_quality not in ("fast_studio_preview", "zero_cost_studio")
         and needs_ai_visuals
         and cfg.has_valid_gemini_key
@@ -3509,6 +3612,114 @@ def run_agent3_media_pipeline(
             logger.debug("Stage 3 hero thumbnail upgrade skipped: %s", _st3_th_exc)
 
     # ------------------------------------------------------------------
+    # STAGE 3B: Universal Comic-Style Speech Bubbles (DharmaGatha + ANY Future Comic Channel!)
+    # ------------------------------------------------------------------
+    if (
+        (not is_short_only)
+        and enable_comic_dialogue_bubbles
+        and allow_character_cast
+        and is_stylized_animation_preset(cinema_preset)
+        and scene_speaker_segments
+    ):
+        try:
+            from render_engine.comic_dialogue_bubble import (
+                composite_comic_bubbles_on_clip,
+                extract_frame_for_vision,
+                get_character_bubble_style,
+                locate_speaking_character_xy,
+                render_comic_dialogue_overlays,
+            )
+
+            _narrator_set = {"narrator", "sutradhar", "सूत्रधार", "storyteller", "host", "voiceover", "vo"}
+            bubble_tasks: List[Dict[str, Any]] = []
+            bubble_dir = renders_dir / "comic_bubbles"
+            for sc in scenes:
+                segs = scene_speaker_segments.get(sc.scene_index) or []
+                vp_sc = Path(visual_results[sc.scene_index][0])
+                if not vp_sc.exists():
+                    continue
+                for s_i, sg in enumerate(segs):
+                    raw_spk = str(sg.get("raw_speaker") or sg.get("speaker") or "").strip().strip('"\'“”[]`')
+                    txt_d = str(sg.get("text") or "").strip()
+                    if not raw_spk or not txt_d or raw_spk.lower() in _narrator_set:
+                        continue
+                    src_img_cand = None
+                    for cand_p in (
+                        clips_16_dir / f"scene_{sc.scene_index:03d}_vis.png",
+                        clips_16_dir / f"scene_{sc.scene_index:03d}_keyframe.png",
+                    ):
+                        if cand_p.exists():
+                            src_img_cand = cand_p
+                            break
+                    if src_img_cand is None and sc.custom_asset_path and Path(sc.custom_asset_path).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                        if Path(sc.custom_asset_path).exists():
+                            src_img_cand = Path(sc.custom_asset_path)
+                    if src_img_cand is None:
+                        src_img_cand = extract_frame_for_vision(vp_sc, bubble_dir / f"s{sc.scene_index:03d}_frame.png", at_sec=max(0.2, float(sg.get("start_sec", 0.2))))
+                    bubble_tasks.append({
+                        "scene_index": sc.scene_index,
+                        "seg_ref": sg,
+                        "seg_idx": s_i,
+                        "raw_speaker": raw_spk,
+                        "text": txt_d,
+                        "img_path": src_img_cand,
+                        "start_sec": max(0.08, float(sg.get("start_sec", 0.0))),
+                        "end_sec": min(scene_frame_counts[sc.scene_index] / float(cfg.fps) - 0.08, float(sg.get("end_sec", 2.0)) + 0.12),
+                        "out_png": bubble_dir / f"s{sc.scene_index:03d}_b{s_i:02d}.png",
+                    })
+
+            if bubble_tasks:
+                bubble_dir.mkdir(parents=True, exist_ok=True)
+
+                def _locate_one(bt: Dict[str, Any]) -> Dict[str, Any]:
+                    loc = (
+                        locate_speaking_character_xy(bt["img_path"], bt["raw_speaker"], config=cfg)
+                        if bt["img_path"] is not None
+                        else {"target_x": 0.5, "target_y": 0.28, "placement": "top_left"}
+                    )
+                    st_b = get_character_bubble_style(bt["raw_speaker"], agent1.language_tone)
+                    return {
+                        "out_png": str(bt["out_png"].resolve()),
+                        "width": target_w,
+                        "height": target_h,
+                        "speaker_label": st_b["label"],
+                        "dialogue_text": bt["text"],
+                        "accent_color": st_b["accent"],
+                        "target_x": loc["target_x"],
+                        "target_y": loc["target_y"],
+                        "placement": loc["placement"],
+                        "max_width": int(round(560 * (target_w / 1920.0))),
+                    }
+
+                with ThreadPoolExecutor(max_workers=min(4, len(bubble_tasks))) as loc_pool:
+                    specs_batch = list(loc_pool.map(_locate_one, bubble_tasks))
+                render_comic_dialogue_overlays(specs_batch)
+
+                # Group rendered bubbles per scene and composite in ONE FFmpeg pass per scene!
+                by_scene: Dict[int, List[Tuple[Path, float, float, Dict[str, Any]]]] = {}
+                for bt in bubble_tasks:
+                    if bt["out_png"].exists():
+                        by_scene.setdefault(bt["scene_index"], []).append(
+                            (bt["out_png"], bt["start_sec"], bt["end_sec"], bt["seg_ref"])
+                        )
+                for s_idx, items in by_scene.items():
+                    base_v = Path(visual_results[s_idx][0])
+                    out_v = clips_16_dir / f"scene_{s_idx:03d}_vis_bubbled.mp4"
+                    composite_comic_bubbles_on_clip(
+                        base_v,
+                        [(p, st_s, en_s) for p, st_s, en_s, _ in items],
+                        out_v,
+                        fps=cfg.fps,
+                    )
+                    if out_v.exists() and out_v.stat().st_size > 4096:
+                        out_v.replace(base_v)
+                        for _, _, _, sg_r in items:
+                            sg_r["has_comic_bubble"] = True
+                logger.info("Applied %d comic speech bubbles across %d scene(s).", len(bubble_tasks), len(by_scene))
+        except Exception as _cb_exc:
+            logger.warning("Comic speech bubble overlay skipped: %s", _cb_exc)
+
+    # ------------------------------------------------------------------
     # STAGE 4: Topic-Matched Lyria Film Score + Frame-Synced Foley SFX + Smooth RMS Mixing (Zero Cut-Ting!)
     # ------------------------------------------------------------------
     effective_duck_db = float(bgm_duck_db) if bgm_duck_db is not None else float(cfg.bgm_duck_db)
@@ -3641,11 +3852,13 @@ def run_agent3_media_pipeline(
 
         spk_segs_s = scene_speaker_segments.get(sc.scene_index)
         if spk_segs_s:
+            # Skip bottom burned subtitles for lines that already appear inside an on-screen comic speech bubble!
+            sub_segs = [sg for sg in spk_segs_s if not sg.get("has_comic_bubble")]
             words = extract_multi_speaker_word_timestamps(
-                spk_segs_s,
+                sub_segs,
                 scene_start_offset_sec=offset,
                 scene_id=sc.scene_index,
-            )
+            ) if sub_segs else []
         else:
             words = extract_scene_word_timestamps(
                 wav_p,
@@ -3796,8 +4009,15 @@ def run_agent3_media_pipeline(
         concat_16_lines: List[str] = []
         for pos_s, (sc, vp, ap) in enumerate(zip(scenes, vid_16_list, aud_16_list)):
             if pos_s == 1 and intro_mp4_path and intro_wav_path and intro_frames > 0:
+                safe_intro_mp4 = _ensure_concat_safe_clip(
+                    intro_mp4_path,
+                    renders_dir / "intro_concat_safe.mp4",
+                    fps=cfg.fps,
+                    width=target_w,
+                    height=target_h,
+                )
                 stitched_aud_16.append(intro_wav_path)
-                concat_16_lines.append(f"file '{intro_mp4_path.resolve().as_posix()}'")
+                concat_16_lines.append(f"file '{safe_intro_mp4.resolve().as_posix()}'")
                 concat_16_lines.append(f"duration {intro_frames / float(cfg.fps):.6f}")
             stitched_aud_16.append(ap)
             exact_d = scene_frame_counts[sc.scene_index] / float(cfg.fps)
@@ -3805,6 +4025,17 @@ def run_agent3_media_pipeline(
             concat_16_lines.append(f"duration {exact_d:.6f}")
 
         concat_wav_segments(stitched_aud_16, full_master_16_wav)
+        flash_cuts_16: List[float] = []
+        if intro_mp4_path and intro_wav_path and intro_frames > 0 and len(scenes) >= 2:
+            t_cut_in = scene_frame_counts[scenes[0].scene_index] / float(cfg.fps)
+            t_cut_out = t_cut_in + (intro_frames / float(cfg.fps))
+            flash_cuts_16 = [t_cut_in, t_cut_out]
+            try:
+                from render_engine.channel_intro import overlay_intro_flash_sfx_on_wav
+
+                overlay_intro_flash_sfx_on_wav(full_master_16_wav, flash_cuts_16, sr=24000)
+            except Exception as _sfx_exc:
+                logger.warning("Intro flash whoosh SFX overlay skipped: %s", _sfx_exc)
         concat_16_txt = renders_dir / "concat_16x9.txt"
         concat_16_txt.write_text("\n".join(concat_16_lines) + "\n", encoding="utf-8")
 
@@ -3820,7 +4051,47 @@ def run_agent3_media_pipeline(
             fps=cfg.fps,
             is_concat_list=True,
             burn_subtitles=bool(burn_subtitles),
+            flash_cut_times=flash_cuts_16,
+            width=target_w,
+            height=target_h,
         )
+        # Apply Mid-Video Bottom-Right SUBSCRIBE + Ringing Bell + Thick Red Arrow CTA Overlay on all long-form videos!
+        if (not is_short_only) and enable_subscribe_cta_overlay and total_actual_duration >= 90.0:
+            try:
+                from render_engine.subscribe_cta_overlay import composite_subscribe_cta_on_video
+
+                cta_ch_name = (
+                    (channel_title_override or "").strip()
+                    or str((database.get_project(project_id) or {}).get("target_channel_title") or "").strip()
+                    or ("DharmaGatha" if is_dharmagatha_channel(agent1.topic, agent1.niche) else "Our Channel")
+                )
+                cta_is_hi = ("hindi" in (agent1.language_tone or "").lower()) or ("hinglish" in (agent1.language_tone or "").lower())
+                # Aim cleanly at the mid-video Micro_Retention_Loop scene (or ~48% mark if none tagged)
+                cta_start = total_actual_duration * 0.48
+                cursor_cta = 0.0
+                for pos_c, sc_c in enumerate(scenes):
+                    if pos_c == 1 and intro_frames > 0:
+                        cursor_cta += intro_frames / float(cfg.fps)
+                    sc_dur_c = scene_frame_counts[sc_c.scene_index] / float(cfg.fps)
+                    if "micro_retention" in str(sc_c.beat_phase or "").lower() and cursor_cta >= total_actual_duration * 0.28:
+                        cta_start = cursor_cta + 0.5
+                        break
+                    cursor_cta += sc_dur_c
+                cta_start = max(12.0, min(total_actual_duration - 10.0, cta_start))
+                composite_subscribe_cta_on_video(
+                    final_16x9_mp4,
+                    final_16x9_mp4,
+                    start_sec=cta_start,
+                    channel_name=cta_ch_name,
+                    is_hindi=cta_is_hi,
+                    duration_sec=6.5,
+                    fps=cfg.fps,
+                    width=target_w,
+                    height=target_h,
+                )
+                logger.info("Applied mid-video Subscribe+Bell+Arrow CTA overlay at %.1fs for %s", cta_start, cta_ch_name)
+            except Exception as _cta_exc:
+                logger.warning("Subscribe CTA overlay skipped: %s", _cta_exc)
         final_16x9_mp4_str = str(final_16x9_mp4)
         ass_16_path_str = str(ass_16_path)
         database.upsert_job(

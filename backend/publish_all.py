@@ -417,9 +417,12 @@ def publish_project_everywhere(
             "watch_url": out.watch_url,
             "studio_url": out.studio_url,
             "studio_languages_url": f"https://studio.youtube.com/video/{out.video_id}/translations",
+            "studio_editor_url": f"https://studio.youtube.com/video/{out.video_id}/editor",
             "scheduled_at_utc": slots.get(role, ""),
             "studio_tasks": _build_studio_tasks(dub_man, role, plan),
         }
+        if not is_short:
+            entry["end_screen_tasks"] = {"end_screen": "pending", "i_card": "pending"}
         try:
             loc = push_youtube_localizations_and_captions(
                 out.video_id,
@@ -582,6 +585,7 @@ def publish_all_rendered(
                 break
             result["failed"].append({"project_id": pid, "error": str(exc)[:400]})
     result["studio_pending"] = list_pending_studio_tasks(database)
+    result["endscreen_plans"] = list_endscreen_plans(database, channel_query=channel_query)
     result["ok"] = not result["failed"]
     return result
 
@@ -676,8 +680,10 @@ def mark_studio_task(
     db: Optional[OmniDatabase] = None,
 ) -> Dict[str, Any]:
     """Records the browser outcome: status in {done, failed, unavailable, pending}."""
+    if item in ("end_screen", "i_card"):
+        return mark_endscreen_task(project_id, role, item, status, note=note, db=db)
     if item not in STUDIO_ITEMS:
-        raise ValueError(f"item must be one of {STUDIO_ITEMS}")
+        raise ValueError(f"item must be one of {STUDIO_ITEMS} or ('end_screen', 'i_card')")
     database = db or get_db()
     for pid, pdir, man in _iter_publish_manifests(database, project_id):
         for v in man.get("videos") or []:
@@ -694,3 +700,235 @@ def mark_studio_task(
             save_publish_manifest(pdir, man)
             return {"ok": True, "project_id": pid, "role": role, "lang": lang_code, "item": item, "status": status}
     raise ValueError(f"No published video with role '{role}' found for project {project_id}")
+
+
+# ==============================================================================
+# 6. YOUTUBE STUDIO END SCREEN & `i`-BUTTON CARD PLANNER
+# ==============================================================================
+def _fmt_mmss(sec: float) -> str:
+    s = max(0, int(round(float(sec or 0.0))))
+    return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def _collect_published_long_videos(database: OmniDatabase) -> List[Dict[str, Any]]:
+    """Collects every uploaded long-form video from SQLite + publish_manifest.json."""
+    out: List[Dict[str, Any]] = []
+    seen_pids: set = set()
+    for row in database.list_projects(limit=2000):
+        pid = str(row["id"])
+        rec = database.get_project(pid) or {}
+        a1d = rec.get("agent1_data") or {}
+        a3d = rec.get("agent3_data") or {}
+        if str(a1d.get("video_format") or a3d.get("video_format") or "long_and_short") == "short_only":
+            continue
+        pdir_str = str(a3d.get("project_dir") or "")
+        pdir = Path(pdir_str) if pdir_str else None
+        man = load_publish_manifest(pdir) if pdir else {}
+        long_entry = next((v for v in (man.get("videos") or []) if v.get("role") == "long" and v.get("video_id")), None)
+        vid = str((long_entry or {}).get("video_id") or rec.get("youtube_video_id") or "").strip()
+        if not vid or pid in seen_pids:
+            continue
+        seen_pids.add(pid)
+        total_dur = float(a3d.get("final_duration_sec") or a3d.get("total_actual_duration_sec") or a3d.get("total_duration_sec") or 0.0)
+        cue_sec = a3d.get("i_card_cue_sec")
+        if cue_sec is None and total_dur > 45.0:
+            cue_sec = round(total_dur * 0.48, 1)
+        elif cue_sec is None:
+            cue_sec = 0.0
+        out.append({
+            "project_id": pid,
+            "channel_id": str(rec.get("target_channel_id") or man.get("channel_id") or ""),
+            "channel_title": str(rec.get("target_channel_title") or man.get("channel_title") or ""),
+            "playlist_id": str(rec.get("target_playlist_id") or man.get("playlist_id") or ""),
+            "series_id": str(a1d.get("series_id") or ""),
+            "title": str(a1d.get("selected_title") or rec.get("topic") or ""),
+            "video_id": vid,
+            "watch_url": f"https://www.youtube.com/watch?v={vid}",
+            "studio_editor_url": f"https://studio.youtube.com/video/{vid}/editor",
+            "studio_edit_url": f"https://studio.youtube.com/video/{vid}/edit",
+            "total_duration_sec": round(total_dur, 1),
+            "i_card_cue_sec": round(float(cue_sec), 1),
+            "i_card_cue_label": str(a3d.get("i_card_cue_label") or ""),
+            "updated_at": str(rec.get("updated_at") or ""),
+            "project_dir": pdir_str,
+            "end_screen_tasks": dict((long_entry or {}).get("end_screen_tasks") or {"end_screen": "pending", "i_card": "pending"}),
+        })
+    return out
+
+
+def _pick_related_long_videos(target: Dict[str, Any], pool: List[Dict[str, Any]], *, limit: int = 2) -> List[Dict[str, str]]:
+    """Selects up to `limit` best same-channel companion videos (series/playlist match first, then newest)."""
+    ch_id = (target.get("channel_id") or "").strip().lower()
+    ch_title = (target.get("channel_title") or "").strip().lower()
+    pl_id = (target.get("playlist_id") or "").strip()
+    ser_id = (target.get("series_id") or "").strip()
+
+    def _same_channel(cand: Dict[str, Any]) -> bool:
+        if cand["video_id"] == target["video_id"]:
+            return False
+        if ch_id and (cand.get("channel_id") or "").strip().lower() == ch_id:
+            return True
+        if ch_title and (cand.get("channel_title") or "").strip().lower() == ch_title:
+            return True
+        return False
+
+    cands = [c for c in pool if _same_channel(c)]
+
+    def _score(c: Dict[str, Any]) -> tuple:
+        same_ser = 1 if (ser_id and c.get("series_id") == ser_id) else 0
+        same_pl = 1 if (pl_id and c.get("playlist_id") == pl_id) else 0
+        return (same_ser, same_pl, c.get("updated_at") or "")
+
+    cands.sort(key=_score, reverse=True)
+    return [
+        {
+            "project_id": c["project_id"],
+            "video_id": c["video_id"],
+            "title": c["title"],
+            "watch_url": c["watch_url"],
+            "reason": "same_series" if (ser_id and c.get("series_id") == ser_id) else ("same_playlist" if (pl_id and c.get("playlist_id") == pl_id) else "same_channel"),
+        }
+        for c in cands[:limit]
+    ]
+
+
+def build_video_endscreen_and_card_plan(
+    project_id: str,
+    *,
+    db: Optional[OmniDatabase] = None,
+) -> Dict[str, Any]:
+    """Builds the exact YouTube Studio End Screen & `i`-button Card configuration plan for one uploaded long video."""
+    database = db or get_db()
+    pool = _collect_published_long_videos(database)
+    target = next((v for v in pool if v["project_id"] == project_id), None)
+    if target is None:
+        raise ValueError(f"No uploaded long-form video found for project {project_id}")
+    related = _pick_related_long_videos(target, pool, limit=2)
+    dur = float(target["total_duration_sec"] or 0.0)
+    es_start = max(0.0, round(dur - 18.0, 1)) if dur > 25.0 else 0.0
+    es_end = round(dur, 1) if dur > 0.0 else 0.0
+    i_card_target = related[0] if related else None
+    return {
+        "project_id": target["project_id"],
+        "channel_title": target["channel_title"],
+        "title": target["title"],
+        "video_id": target["video_id"],
+        "watch_url": target["watch_url"],
+        "studio_editor_url": target["studio_editor_url"],
+        "studio_edit_url": target["studio_edit_url"],
+        "total_duration_sec": dur,
+        "end_screen": {
+            "window_start_sec": es_start,
+            "window_end_sec": es_end,
+            "window_mmss": f"{_fmt_mmss(es_start)} - {_fmt_mmss(es_end)}" if es_end > 0 else "last 18s",
+            "elements": [
+                {"type": "specific_video", "target": related[0]} if related else {"type": "best_for_viewer"},
+                {"type": "best_for_viewer" if len(related) < 2 else "specific_video", "target": related[1] if len(related) >= 2 else None},
+                {"type": "subscribe"},
+            ],
+            "status": target["end_screen_tasks"].get("end_screen", "pending"),
+        },
+        "i_card": {
+            "cue_sec": target["i_card_cue_sec"],
+            "cue_mmss": _fmt_mmss(target["i_card_cue_sec"]),
+            "cue_label": target["i_card_cue_label"],
+            "target": i_card_target,
+            "status": target["end_screen_tasks"].get("i_card", "pending"),
+        },
+        "related_videos": related,
+    }
+
+
+def list_endscreen_plans(
+    db: Optional[OmniDatabase] = None,
+    *,
+    channel_query: str = "",
+    project_id: str = "",
+) -> List[Dict[str, Any]]:
+    """Lists End Screen & `i`-button Card plans for uploaded long-form videos."""
+    database = db or get_db()
+    pool = _collect_published_long_videos(database)
+    ch_q = (channel_query or "").strip().lower()
+    out: List[Dict[str, Any]] = []
+    for target in pool:
+        if project_id and target["project_id"] != project_id:
+            continue
+        if ch_q and ch_q not in (target.get("channel_title") or "").lower() and ch_q not in (target.get("channel_id") or "").lower():
+            continue
+        related = _pick_related_long_videos(target, pool, limit=2)
+        dur = float(target["total_duration_sec"] or 0.0)
+        es_start = max(0.0, round(dur - 18.0, 1)) if dur > 25.0 else 0.0
+        es_end = round(dur, 1) if dur > 0.0 else 0.0
+        out.append({
+            "project_id": target["project_id"],
+            "channel_title": target["channel_title"],
+            "title": target["title"],
+            "video_id": target["video_id"],
+            "watch_url": target["watch_url"],
+            "studio_editor_url": target["studio_editor_url"],
+            "studio_edit_url": target["studio_edit_url"],
+            "total_duration_sec": dur,
+            "end_screen": {
+                "window_start_sec": es_start,
+                "window_end_sec": es_end,
+                "window_mmss": f"{_fmt_mmss(es_start)} - {_fmt_mmss(es_end)}" if es_end > 0 else "last 18s",
+                "elements": [
+                    {"type": "specific_video", "target": related[0]} if related else {"type": "best_for_viewer"},
+                    {"type": "best_for_viewer" if len(related) < 2 else "specific_video", "target": related[1] if len(related) >= 2 else None},
+                    {"type": "subscribe"},
+                ],
+                "status": target["end_screen_tasks"].get("end_screen", "pending"),
+            },
+            "i_card": {
+                "cue_sec": target["i_card_cue_sec"],
+                "cue_mmss": _fmt_mmss(target["i_card_cue_sec"]),
+                "cue_label": target["i_card_cue_label"],
+                "target": related[0] if related else None,
+                "status": target["end_screen_tasks"].get("i_card", "pending"),
+            },
+            "related_videos": related,
+        })
+    return out
+
+
+def mark_endscreen_task(
+    project_id: str,
+    role: str,
+    item: str,
+    status: str,
+    *,
+    note: str = "",
+    db: Optional[OmniDatabase] = None,
+) -> Dict[str, Any]:
+    """Marks `end_screen` or `i_card` completion inside the project's `publish_manifest.json`."""
+    if item not in ("end_screen", "i_card"):
+        raise ValueError("item must be 'end_screen' or 'i_card'")
+    database = db or get_db()
+    rec = database.get_project(project_id) or {}
+    pdir_str = str((rec.get("agent3_data") or {}).get("project_dir") or "")
+    if not pdir_str:
+        raise ValueError(f"Project {project_id} has no project_dir")
+    pdir = Path(pdir_str)
+    man = load_publish_manifest(pdir)
+    target_v = next((v for v in (man.get("videos") or []) if v.get("role") == role), None)
+    if target_v is None:
+        vid = str(rec.get("youtube_video_id") or "").strip()
+        if not vid or role != "long":
+            raise ValueError(f"No published video with role '{role}' found for project {project_id}")
+        target_v = {
+            "role": "long",
+            "is_short": False,
+            "video_id": vid,
+            "watch_url": f"https://www.youtube.com/watch?v={vid}",
+            "studio_editor_url": f"https://studio.youtube.com/video/{vid}/editor",
+            "studio_languages_url": f"https://studio.youtube.com/video/{vid}/translations",
+            "studio_tasks": {},
+            "end_screen_tasks": {},
+        }
+        man.setdefault("videos", []).append(target_v)
+    tasks = target_v.setdefault("end_screen_tasks", {})
+    tasks[item] = status
+    if note:
+        tasks[f"{item}_note"] = note[:300]
+    save_publish_manifest(pdir, man)
+    return {"ok": True, "project_id": project_id, "role": role, "item": item, "status": status}

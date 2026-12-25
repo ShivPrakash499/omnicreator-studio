@@ -56,8 +56,9 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_cinema_preset": DEFAULT_CINEMA_PRESET,
         "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.0,
-        "weekly_long_goal": 2,
+        "weekly_long_goal": 3,
         "weekly_shorts_goal": 7,
+        "publish_days": [1, 3, 6],
         "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "System Design, Distributed Architecture & AI Mechanics — visualized from first principles.\n\n"
@@ -147,7 +148,8 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
-        "weekly_shorts_goal": 7,
+        "weekly_shorts_goal": 5,
+        "publish_days": [0, 4],
         "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "Personal Finance, US Tax Math & Macroeconomics — visualized with zero hype.\n\n"
@@ -237,7 +239,8 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
-        "weekly_shorts_goal": 7,
+        "weekly_shorts_goal": 5,
+        "publish_days": [1, 4],
         "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "Physics, Engineering & How Things Actually Work — visualized in 3D.\n\n"
@@ -326,7 +329,8 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_animation_style": "cinematic_ken_burns_fx",
         "default_target_minutes": 7.5,
         "weekly_long_goal": 2,
-        "weekly_shorts_goal": 7,
+        "weekly_shorts_goal": 5,
+        "publish_days": [2, 5],
         "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "Geopolitics, Global Logistics & Business Case Studies — explained through animated maps & data.\n\n"
@@ -406,15 +410,17 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_language": "Hindi (Expressive Storytelling)",
         "default_voice_id": "hi-IN-MadhurNeural",
         "default_voice_rate": "-2%",
-        "default_bgm_preset": "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)",
+        "default_bgm_preset": "🪔 Indian Devotional & Bhakti (Bansuri Flute, Tanpura, Sitar & Strings)",
         "default_sfx_profile": "mythic_comic",
         "default_video_engine": "comic_motion_studio",
         "default_video_format": "long_and_short",
         "default_cinema_preset": DHARMAGATHA_COMIC_PRESET,
-        "default_animation_style": "motion_comic_panel_fx",
-        "default_target_minutes": 7.0,
-        "weekly_long_goal": 2,
+        "default_animation_style": "cartoon_2d_full_bleed",
+        "default_enable_comic_bubbles": False,
+        "default_target_minutes": 5.5,
+        "weekly_long_goal": 3,
         "weekly_shorts_goal": 7,
+        "publish_days": [0, 3, 5],
         "default_dub_languages": ["ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN"],
         "description": (
             "महाभारत, रामायण, शिव पुराण और सनातन धर्म की अनसुनी गाथाएँ — भारतीय कॉमिक और ग्राफिक नॉवेल शैली में!\n\n"

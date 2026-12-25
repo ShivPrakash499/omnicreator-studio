@@ -50,7 +50,7 @@ from backend.config import (
 
 logger = logging.getLogger("omni_studio.channel_intro")
 
-INTRO_CACHE_VERSION = "v4_drum_ident"
+INTRO_CACHE_VERSION = "v6_welcome_flash"
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -409,11 +409,11 @@ def _build_drum_logo_ident_cues(n_samples: int, sr: int, duration_sec: float, au
     Replaces noisy whooshes with crisp, studio-grade, genre-matched **drum-beat & musical logo reveal/exit cues**:
       - Logo Appears (`0.125s -> 0.500s`): rhythmic drum pickup locking sharply onto Beat 1 (`0.500s`) right as the
         profile pic emblem snaps into full focus!
-      - Logo Disappears (`2.375s -> 2.500s`): crisp rhythmic exit pickup + final drum button hit right as the logo
-        contracts & clears cleanly into Scene 2!
+      - Logo Disappears (`~duration_sec - 0.605s -> duration_sec - 0.48s`): crisp rhythmic exit pickup + final drum
+        button hit right as the logo contracts & clears cleanly into Scene 2!
     """
     cues = np.zeros(n_samples, dtype=np.float64)
-    t_exit_btn = min(duration_sec - 0.46, 2.500)
+    t_exit_btn = max(1.6, float(duration_sec) - 0.48)
     t_exit_pre = t_exit_btn - 0.125
 
     if audio_style == "tech_chime":
@@ -661,28 +661,27 @@ def _synthesize_intro_sting_wav(
     lyria_prompt: str = "",
     use_vertex_lyria: bool = True,
     lyria_master_cache: Optional[Path] = None,
+    include_drum_cues: bool = False,
 ) -> Tuple[Path, str]:
     """
-    Broadcast-grade 3.0s signature intro WAV (`v4_drum_ident` — ZERO harsh whooshes!):
-      1. Logo Appears (`0.125s -> 0.500s`): Tight rhythmic drum pickup snapping cleanly onto Beat 1 (`0.500s`)
-      2. Main Groove (`0.500s -> 2.480s`): Beat-aligned Reference-Matched Vertex AI `lyria-002` channel score
-      3. Logo Disappears (`2.375s -> 2.500s`): Crisp drum-beat exit pickup + final button hit resolving smoothly!
+    Broadcast-grade 4.0s signature intro WAV (`v6_welcome_flash`):
+      - Clean beat-aligned Reference-Matched Vertex AI `lyria-002` channel score!
+      - Cross-boundary cinematic whoosh-flash SFX (`synth_cinematic_flash_whoosh`) is overlaid
+        precisely over both cut frames during master stitch (`overlay_intro_flash_sfx_on_wav`).
     """
     sr = 24000
     n = max(1, int(round(duration_sec * sr)))
     t = np.arange(n, dtype=np.float64) / float(sr)
 
     music_bed = np.zeros(n, dtype=np.float64)
-    engine_lbl = "fallback_drum_ident"
-    t_beat1 = 0.468 if audio_style == "finance_chord" else (0.517 if audio_style == "science_sparkle" else 0.500)
-    t_exit_btn = min(duration_sec - 0.46, 2.500)
+    engine_lbl = "fallback_clean_groove"
 
     if use_vertex_lyria and lyria_prompt:
         lyria_tmp = wav_path.with_suffix(".lyria_bed.wav")
         got_lyria = _generate_vertex_lyria_sting(
             lyria_prompt,
             lyria_tmp,
-            duration_sec=max(1.8, duration_sec - t_beat1 + 0.12),
+            duration_sec=max(1.8, float(duration_sec) + 0.08),
             master_cache_path=lyria_master_cache,
         )
         if got_lyria is not None:
@@ -690,46 +689,42 @@ def _synthesize_intro_sting_wav(
                 with wave.open(str(got_lyria), "rb") as wf_l:
                     raw_bytes = wf_l.readframes(wf_l.getnframes())
                 arr = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float64) / 32768.0
-                # Place beat-aligned Lyria downbeat RIGHT onto Beat 1 (`t_beat1`)!
-                idx_b1 = max(0, int(round((t_beat1 - 0.010) * sr)))
-                avail = max(0, n - idx_b1)
-                copy_len = min(len(arr), avail)
+                copy_len = min(len(arr), n)
                 if copy_len > 0:
-                    music_bed[idx_b1 : idx_b1 + copy_len] = arr[:copy_len]
-                active_seg = music_bed[idx_b1 : min(n, int(round((t_exit_btn - 0.04) * sr)))]
-                rms = float(np.sqrt(np.mean(active_seg ** 2))) if len(active_seg) else 1.0
+                    music_bed[:copy_len] = arr[:copy_len]
+                rms = float(np.sqrt(np.mean(music_bed ** 2))) if len(music_bed) else 1.0
                 if rms > 1e-5:
-                    music_bed = music_bed * (0.21 / rms)
+                    music_bed = music_bed * (0.22 / rms)
 
-                # Crisp 22ms musical entry right under Beat 1 drum hit, clean tail-off right under Exit Button!
-                bed_env = np.zeros(n, dtype=np.float64)
-                in_end = min(n, idx_b1 + int(0.024 * sr))
-                out_a = max(in_end, min(n, int((t_exit_btn - 0.03) * sr)))
-                out_b = max(out_a + 1, min(n, int((t_exit_btn + 0.16) * sr)))
-                if in_end > idx_b1:
-                    bed_env[idx_b1:in_end] = np.linspace(0.0, 1.0, in_end - idx_b1)
-                bed_env[in_end:out_a] = 1.0
-                bed_env[out_a:out_b] = np.cos(np.linspace(0.0, np.pi * 0.5, out_b - out_a)) ** 1.4
+                bed_env = np.ones(n, dtype=np.float64)
+                fi = min(n // 6, int(0.08 * sr))
+                fo = min(n // 5, int(0.24 * sr))
+                if fi > 0:
+                    bed_env[:fi] = np.linspace(0.0, 1.0, fi)
+                if fo > 0:
+                    bed_env[-fo:] = np.cos(np.linspace(0.0, np.pi * 0.5, fo)) ** 1.4
                 music_bed *= bed_env
-                engine_lbl = f"vertex_lyria({VERTEX_LYRIA_MODEL})+drum_logo_ident"
+                engine_lbl = f"vertex_lyria({VERTEX_LYRIA_MODEL})_welcome_flash"
             except Exception as exc:
                 logger.warning("Could not mix Lyria intro bed: %s", exc)
             finally:
                 lyria_tmp.unlink(missing_ok=True)
 
-    if engine_lbl == "fallback_drum_ident":
-        for t0, f, amp in [(0.50, 329.63, 0.14), (0.75, 392.00, 0.14), (1.00, 493.88, 0.15), (1.25, 659.25, 0.15)]:
+    if engine_lbl == "fallback_clean_groove":
+        for t0, f, amp in [(0.15, 329.63, 0.14), (0.55, 392.00, 0.14), (0.95, 493.88, 0.15), (1.35, 659.25, 0.15)]:
             dt = np.maximum(0.0, t - t0)
             act = (t >= t0).astype(np.float64)
-            env = (1.0 - np.exp(-dt * 75.0)) * np.exp(-dt * 1.45)
+            env = (1.0 - np.exp(-dt * 75.0)) * np.exp(-dt * 1.15)
             music_bed += act * amp * env * (np.sin(2.0 * np.pi * f * dt) + 0.22 * np.sin(4.0 * np.pi * f * dt))
 
-    # Crisp studio drum-beat Logo Appear & Logo Exit cues (ZERO noisy whooshes!)
-    drum_cues = _build_drum_logo_ident_cues(n, sr, duration_sec, audio_style)
-    sig = music_bed + 0.56 * drum_cues
+    if include_drum_cues:
+        drum_cues = _build_drum_logo_ident_cues(n, sr, duration_sec, audio_style)
+        sig = music_bed + 0.42 * drum_cues
+    else:
+        sig = music_bed
 
-    fade_in = min(n // 10, int(0.012 * sr))
-    fade_out = min(n // 6, int(0.10 * sr))
+    fade_in = min(n // 10, int(0.03 * sr))
+    fade_out = min(n // 6, int(0.14 * sr))
     if fade_in > 0:
         sig[:fade_in] *= np.linspace(0.0, 1.0, fade_in)
     if fade_out > 0:
@@ -737,7 +732,7 @@ def _synthesize_intro_sting_wav(
 
     peak = float(np.max(np.abs(sig))) if n else 1.0
     if peak > 1e-6:
-        sig = np.tanh((sig / peak) * 1.18) * (0.50 / math.tanh(1.18))
+        sig = np.tanh((sig / peak) * 1.18) * (0.48 / math.tanh(1.18))
 
     pcm = np.clip(sig * 32767.0, -32767, 32767).astype(np.int16)
     wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -843,12 +838,29 @@ def _generate_vertex_veo_brand_bg(
     return None, "veo_failed"
 
 
-def _read_video_frames_rgb(mp4_path: Path, width: int, height: int, n_frames: int) -> List[np.ndarray]:
+def _read_video_frames_rgb(mp4_path: Path, width: int, height: int, n_frames: int, *, fps: int = 24) -> List[np.ndarray]:
+    """Reads `n_frames` RGB frames from `mp4_path`, smoothly time-stretching if the clip is shorter (0 credits!)."""
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    probe = subprocess.run([ffmpeg_exe, "-i", str(mp4_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    src_dur = 0.0
+    for line in (probe.stderr or "").splitlines():
+        if "Duration:" in line:
+            try:
+                tpart = line.split("Duration:", 1)[1].split(",", 1)[0].strip()
+                hh, mm, ss = tpart.split(":")
+                src_dur = int(hh) * 3600.0 + int(mm) * 60.0 + float(ss)
+            except Exception:
+                src_dur = 0.0
+            break
+    target_dur = n_frames / float(max(1, fps))
+    stretch = (target_dur / src_dur) if (src_dur > 0.4 and target_dur > src_dur + 0.08) else 1.0
+    vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+    if stretch > 1.02:
+        vf = f"setpts={min(2.2, stretch):.5f}*PTS,fps={fps},{vf}"
     res = subprocess.run(
         [
             ffmpeg_exe, "-i", str(mp4_path),
-            "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
+            "-vf", vf,
             "-frames:v", str(n_frames),
             "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-",
@@ -906,6 +918,209 @@ def _prepare_circular_logo(profile_pic_path: Optional[Path], size_px: int, accen
         return None
 
 
+def synth_cinematic_flash_whoosh(
+    sr: int = 24000,
+    duration_sec: float = 0.56,
+    *,
+    peak_pos: float = 0.48,
+    crest_hz: float = 3800.0,
+    sub_start_hz: float = 64.0,
+    sub_end_hz: float = 38.0,
+    seed: int = 412,
+) -> np.ndarray:
+    """
+    100% original procedural cinematic whoosh-flash transition SFX inspired by modern
+    YouTube editor SFX packs (sweeping broadband air + warm sub-bass impact + crisp flash snap).
+    Zero tonal whistle, zero harsh hiss, peaking cleanly at `peak_pos * duration_sec`!
+    """
+    n = max(64, int(round(float(duration_sec) * sr)))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    u = np.clip(t / max(1e-6, float(duration_sec)), 0.0, 1.0)
+    rng = np.random.default_rng(seed)
+
+    # 1. Pink-weighted organic broadband air shaped by time-varying STFT low-pass sweep
+    white = rng.normal(0.0, 1.0, n)
+    spec_w = np.fft.rfft(white)
+    freqs_w = np.fft.rfftfreq(n, d=1.0 / float(sr))
+    # Gentle -3dB/oct pink tilt so air feels warm and cinema-thick, never thin white fizz
+    pink_tilt = 1.0 / np.maximum(1.0, np.sqrt(freqs_w / 180.0))
+    pink = np.fft.irfft(spec_w * pink_tilt, n=n)
+    pink /= max(1e-6, float(np.std(pink)))
+
+    # Time-varying cosine-windowed STFT filter sweep: dark(160Hz) -> bright crest -> dark(220Hz)
+    win_len = 256
+    hop = 64
+    hann = np.hanning(win_len)
+    padded = np.pad(pink, (win_len // 2, win_len // 2 + hop))
+    out_air = np.zeros_like(padded)
+    norm_env = np.zeros_like(padded)
+    f_bins = np.fft.rfftfreq(win_len, d=1.0 / float(sr))
+
+    pos = 0
+    while pos + win_len <= len(padded):
+        u_c = float(np.clip((pos + win_len * 0.5 - win_len * 0.5) / max(1.0, n), 0.0, 1.0))
+        if u_c <= peak_pos:
+            shape_c = (u_c / max(0.05, peak_pos)) ** 1.65
+        else:
+            shape_c = ((1.0 - u_c) / max(0.05, 1.0 - peak_pos)) ** 1.25
+        f_hi = 170.0 + (crest_hz - 170.0) * shape_c
+        f_lo = 65.0 + 180.0 * shape_c
+        # Smooth band-pass mask in frequency domain
+        lp = 1.0 / (1.0 + (f_bins / max(80.0, f_hi)) ** 4)
+        hp = (f_bins / max(20.0, f_lo)) ** 2 / (1.0 + (f_bins / max(20.0, f_lo)) ** 2)
+        seg = padded[pos : pos + win_len] * hann
+        filt_seg = np.fft.irfft(np.fft.rfft(seg) * (lp * hp), n=win_len) * hann
+        out_air[pos : pos + win_len] += filt_seg
+        norm_env[pos : pos + win_len] += hann ** 2
+        pos += hop
+
+    air = out_air[win_len // 2 : win_len // 2 + n] / np.maximum(1e-4, norm_env[win_len // 2 : win_len // 2 + n])
+    air /= max(1e-6, float(np.max(np.abs(air))))
+
+    # Asymmetric air envelope rising briskly to flash apex, breathing down cleanly
+    env_air = np.where(
+        u <= peak_pos,
+        np.maximum(0.0, np.sin(0.5 * np.pi * np.clip(u / max(0.05, peak_pos), 0.0, 1.0))) ** 1.7,
+        np.maximum(0.0, np.cos(0.5 * np.pi * np.clip((u - peak_pos) / max(0.05, 1.0 - peak_pos), 0.0, 1.0))) ** 1.35,
+    )
+    whoosh_air = 0.72 * air * env_air
+
+    # 2. Warm cinema sub-bass thump dropping right at the flash apex (heavyweight theatrical hit)
+    t_apex = peak_pos * float(duration_sec)
+    dt = np.maximum(0.0, t - t_apex)
+    act_sub = (t >= t_apex - 0.012).astype(np.float64)
+    f_sub = sub_end_hz + (sub_start_hz - sub_end_hz) * np.exp(-dt / 0.045)
+    ph_sub = 2.0 * np.pi * np.cumsum(f_sub) / float(sr)
+    env_sub = act_sub * (1.0 - np.exp(-np.maximum(0.0, t - (t_apex - 0.012)) / 0.006)) * np.exp(-dt / 0.145)
+    sub_boom = 0.68 * np.sin(ph_sub) * env_sub
+
+    # 3. Crisp silky flash-pop air transient peaking right on the white-flash cut frame!
+    flash_noise = _fft_bandpass(rng.normal(0.0, 1.0, n), sr, 1500.0, 6200.0)
+    flash_noise /= max(1e-6, float(np.max(np.abs(flash_noise))))
+    env_flash = act_sub * (1.0 - np.exp(-np.maximum(0.0, t - (t_apex - 0.012)) / 0.0025)) * np.exp(-dt / 0.042)
+    flash_pop = 0.34 * flash_noise * env_flash
+
+    sig = whoosh_air + sub_boom + flash_pop
+    pk = float(np.max(np.abs(sig)))
+    if pk > 1e-6:
+        sig = np.tanh((sig / pk) * 1.28) / math.tanh(1.28)
+    return sig
+
+
+def overlay_intro_flash_sfx_on_wav(
+    master_wav_path: Path,
+    cut_times_sec: List[float],
+    *,
+    sr: int = 24000,
+) -> Path:
+    """
+    Overlays reference-matched original cinematic whoosh-flash SFX directly onto a stitched
+    24kHz mono PCM master WAV so the airy sweep + sub-bass boom + crisp flash snap peak
+    EXACTLY on every intro flash transition frame (`cut_times_sec = [t_cut_in, t_cut_out]`).
+    """
+    if not cut_times_sec or not Path(master_wav_path).exists():
+        return master_wav_path
+    with wave.open(str(master_wav_path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        file_sr = wf.getframerate() or sr
+        raw = wf.readframes(wf.getnframes())
+    if ch != 1 or sw != 2 or not raw:
+        return master_wav_path
+    arr = np.frombuffer(raw, dtype=np.int16).astype(np.float64) / 32768.0
+    for idx, tc in enumerate(cut_times_sec):
+        is_in = (idx % 2 == 0)
+        dur = 0.62 if is_in else 0.58
+        peak_pos = 0.45 if is_in else 0.46
+        sfx = synth_cinematic_flash_whoosh(
+            sr=file_sr,
+            duration_sec=dur,
+            peak_pos=peak_pos,
+            crest_hz=4200.0 if is_in else 3500.0,
+            sub_start_hz=68.0 if is_in else 62.0,
+            sub_end_hz=36.0 if is_in else 38.0,
+            seed=501 + idx,
+        )
+        _place_hit(arr, file_sr, float(tc) - dur * peak_pos, sfx, gain=0.66 if is_in else 0.62)
+    pk = float(np.max(np.abs(arr))) if len(arr) else 1.0
+    if pk > 0.94:
+        arr = arr * (0.92 / pk)
+    pcm = np.clip(arr * 32767.0, -32767, 32767).astype(np.int16)
+    with wave.open(str(master_wav_path), "wb") as wf_o:
+        wf_o.setnchannels(1)
+        wf_o.setsampwidth(2)
+        wf_o.setframerate(file_sr)
+        wf_o.writeframes(pcm.tobytes())
+    return master_wav_path
+
+
+def apply_intro_flash_transition(
+    scene1_mp4: Path,
+    intro_mp4: Path,
+    scene2_mp4: Path,
+    master_wav: Path,
+    out_mp4: Path,
+    *,
+    s1_dur: float,
+    intro_dur: float,
+    flash_pre_sec: float = 0.14,
+    flash_post_sec: float = 0.24,
+    fps: int = 24,
+    width: int = 1920,
+    height: int = 1080,
+) -> Path:
+    """
+    Concatenates `Scene 1 -> Intro -> Scene 2` seamlessly and composites a fast C-level
+    **warm-white cinematic flash bloom** directly over both cut boundaries (`s1_dur` and
+    `s1_dur + intro_dur`) with zero per-pixel `geq` overhead.
+    """
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    t_cut1 = float(s1_dur)
+    t_cut2 = float(s1_dur) + float(intro_dur)
+    fl_dur = flash_pre_sec + flash_post_sec
+    t1_s = max(0.0, t_cut1 - flash_pre_sec)
+    t2_s = max(0.0, t_cut2 - flash_pre_sec)
+    warm_hex = "0xFFF9EC"
+    fc = (
+        f"[0:v]setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p[v0];"
+        f"[1:v]setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p[v1];"
+        f"[2:v]setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p[v2];"
+        f"[v0][v1][v2]concat=n=3:v=1:a=0,format=yuv420p[base];"
+        f"color=c={warm_hex}:s={width}x{height}:r={fps}:d={fl_dur:.4f},format=rgba,"
+        f"fade=t=in:st=0:d={flash_pre_sec:.4f}:alpha=1,"
+        f"fade=t=out:st={flash_pre_sec:.4f}:d={flash_post_sec:.4f}:alpha=1,"
+        f"split=2[fl1raw][fl2raw];"
+        f"[fl1raw]setpts=PTS+{t1_s:.4f}/TB[fl1];"
+        f"[fl2raw]setpts=PTS+{t2_s:.4f}/TB[fl2];"
+        f"[base][fl1]overlay=0:0:eof_action=pass:enable='between(t,{t1_s:.4f},{t1_s + fl_dur:.4f})'[b1];"
+        f"[b1][fl2]overlay=0:0:eof_action=pass:enable='between(t,{t2_s:.4f},{t2_s + fl_dur:.4f})',format=yuv420p[vout]"
+    )
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            ffmpeg_exe, "-y",
+            "-i", str(scene1_mp4),
+            "-i", str(intro_mp4),
+            "-i", str(scene2_mp4),
+            "-i", str(master_wav),
+            "-filter_complex", fc,
+            "-map", "[vout]", "-map", "3:a:0",
+            "-r", str(fps),
+            "-video_track_timescale", "24000",
+            "-bf", "0", "-g", str(fps),
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k",
+            "-movflags", "+faststart", "-shortest",
+            str(out_mp4),
+        ],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    return out_mp4
+
+
 def _composite_brand_synced_frame(
     bg_rgb: np.ndarray,
     u: float,
@@ -916,23 +1131,33 @@ def _composite_brand_synced_frame(
     logo_badge: Optional[Image.Image],
     font_title: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     font_sub: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    duration_sec: float = 3.0,
+    welcome_text: str = "",
+    edge_fade: bool = True,
 ) -> bytes:
     """
     Composites the channel's REAL circular Profile Pic emblem + crisp metallic channel title +
     glowing accent bar + `•` tagline cleanly onto the moving Vertex AI Veo 3.1 banner animation!
+    Timing runs in absolute seconds so extending `duration_sec` (e.g. 3.0s -> 4.5s) gives viewers
+    a longer crystal-clear full-visibility brand hold rather than stretching fades!
     """
     img = Image.fromarray(bg_rgb.copy(), mode="RGB").convert("RGBA")
     cx, cy = width // 2, height // 2
     acc = theme["accent"]
     hi = theme["highlight"]
 
-    # Beat-synced Logo Appear (Beat 1 = u=0.167) & Logo Disappear (Beat 5 = u=0.833)!
-    out_p = max(0.0, min(1.0, (u - 0.81) / 0.16))
-    out_fade = 1.0 if u < 0.81 else max(0.0, 1.0 - _ease_in_out_cubic(out_p))
-    logo_p = _ease_out_back(max(0.0, min(1.0, (u - 0.075) / 0.125)))
-    logo_a = _ease_out_cubic(max(0.0, min(1.0, (u - 0.07) / 0.10))) * out_fade
-    text_p = _ease_out_cubic(max(0.0, min(1.0, (u - 0.16) / 0.16)))
-    sub_p = _ease_out_cubic(max(0.0, min(1.0, (u - 0.27) / 0.18)))
+    eff_dur = max(1.8, float(duration_sec))
+    t_sec = u * eff_dur
+    out_start_s = max(1.4, eff_dur - 0.56)
+    out_dur_s = max(0.28, eff_dur - 0.08 - out_start_s)
+
+    # Beat-synced Logo Appear (locks right on Beat 1 ~0.50s) & Logo Disappear (final ~0.56s)!
+    out_p = max(0.0, min(1.0, (t_sec - out_start_s) / out_dur_s))
+    out_fade = 1.0 if t_sec < out_start_s else max(0.0, 1.0 - _ease_in_out_cubic(out_p))
+    logo_p = _ease_out_back(max(0.0, min(1.0, (t_sec - 0.22) / 0.38)))
+    logo_a = _ease_out_cubic(max(0.0, min(1.0, (t_sec - 0.20) / 0.30))) * out_fade
+    text_p = _ease_out_cubic(max(0.0, min(1.0, (t_sec - 0.46) / 0.48)))
+    sub_p = _ease_out_cubic(max(0.0, min(1.0, (t_sec - 0.78) / 0.46)))
 
     # Soft center dark scrim halo so logo & title always pop cleanly over the moving banner
     vig = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -942,21 +1167,22 @@ def _composite_brand_synced_frame(
     vig = vig.filter(ImageFilter.GaussianBlur(radius=68))
     img = Image.alpha_composite(img, vig)
 
-    # Luminous accent beat-pulse ring right on Beat 1 logo lock-in (`u=0.16..0.32`) and Exit Beat (`u=0.82..0.93`)!
+    # Luminous accent beat-pulse ring right on Beat 1 logo lock-in (~0.46s..0.98s) and Exit Beat!
+    has_welcome = bool((welcome_text or "").strip())
+    logo_cy = cy - (150 if has_welcome else 118)
     if logo_badge is not None:
         ring_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         rd = ImageDraw.Draw(ring_layer, "RGBA")
-        logo_cy = cy - 118
         base_r = max(60, (logo_badge.width - 48) // 2)
-        if 0.155 <= u <= 0.33:
-            rp = (u - 0.155) / 0.175
+        if 0.46 <= t_sec <= 0.99:
+            rp = (t_sec - 0.46) / 0.53
             rad = int(base_r * (1.02 + 0.58 * _ease_out_cubic(rp)))
             ralpha = int(210 * ((1.0 - rp) ** 1.6))
             if ralpha > 4:
                 rd.ellipse([cx - rad, logo_cy - rad, cx + rad, logo_cy + rad], outline=(*acc, ralpha), width=max(3, int(7 * (1.0 - rp))))
                 img = Image.alpha_composite(img, ring_layer.filter(ImageFilter.GaussianBlur(radius=2)))
-        elif 0.82 <= u <= 0.94:
-            rp = (u - 0.82) / 0.12
+        elif out_start_s <= t_sec <= (out_start_s + 0.38):
+            rp = (t_sec - out_start_s) / 0.38
             rad = int(base_r * (1.00 - 0.28 * _ease_out_cubic(rp)))
             ralpha = int(175 * ((1.0 - rp) ** 1.4))
             if ralpha > 4:
@@ -964,7 +1190,7 @@ def _composite_brand_synced_frame(
                 img = Image.alpha_composite(img, ring_layer.filter(ImageFilter.GaussianBlur(radius=2)))
 
     # 1. Real circular Profile Pic emblem locked cleanly above channel title (snaps in on Beat 1, contracts cleanly on Exit Beat!)
-    title_center_y = cy + (108 if logo_badge is not None else 0)
+    title_center_y = cy + ((142 if has_welcome else 108) if logo_badge is not None else 0)
     if logo_badge is not None and logo_a > 0.02:
         exit_sc = 1.0 - 0.20 * _ease_in_out_cubic(out_p)
         sc = max(0.35, min(1.12, (0.68 + 0.32 * logo_p) * exit_sc))
@@ -976,12 +1202,26 @@ def _composite_brand_synced_frame(
             a_ch = a_ch.point(lambda v: int(v * logo_a))
             scaled_logo = Image.merge("RGBA", (r, g, b, a_ch))
         lx = cx - lw // 2
-        ly = cy - 118 - lh // 2
+        ly = logo_cy - lh // 2
         img.alpha_composite(scaled_logo, (lx, ly))
 
     draw = ImageDraw.Draw(img, "RGBA")
     title_str = str(theme["display_name"])
     tag_str = str(theme["tagline"])
+
+    # 1B. Optional tracked-out "WELCOME TO" eyebrow directly above the channel title
+    if has_welcome:
+        wel_p = _ease_out_cubic(max(0.0, min(1.0, (t_sec - 0.30) / 0.36)))
+        if wel_p > 0.02:
+            w_alpha = int(248 * wel_p * out_fade)
+            w_str = str(welcome_text).strip().upper()
+            wb = draw.textbbox((0, 0), w_str, font=font_sub)
+            ww = wb[2] - wb[0]
+            wx = cx - ww // 2 - wb[0]
+            wy = title_center_y - 96 + int((1.0 - wel_p) * 14) - wb[1]
+            for ox, oy in [(2, 3), (-2, -2), (2, -2), (-2, 2)]:
+                draw.text((wx + ox, wy + oy), w_str, font=font_sub, fill=(3, 6, 12, int(w_alpha * 0.92)))
+            draw.text((wx, wy), w_str, font=font_sub, fill=(hi[0], hi[1], hi[2], w_alpha))
 
     # 2. Crisp metallic channel title + glowing accent rule
     if text_p > 0.02:
@@ -1015,15 +1255,18 @@ def _composite_brand_synced_frame(
             draw.text((sx + ox, sy + oy), tag_str, font=font_sub, fill=(3, 6, 12, int(s_alpha * 0.90)))
         draw.text((sx, sy), tag_str, font=font_sub, fill=(hi[0], hi[1], hi[2], s_alpha))
 
-    # Smooth edge fade on exact entry/exit frames for clickless visual transitions
+    # Smooth edge fade on exact entry/exit frames for clickless visual transitions (skip when flash swap is active!)
     out_rgb = np.asarray(img.convert("RGB"), dtype=np.float32)
-    edge_mult = 1.0
-    if u < 0.06:
-        edge_mult = max(0.10, u / 0.06)
-    elif u > 0.88:
-        edge_mult = max(0.06, (1.0 - u) / 0.12)
-    if edge_mult < 0.999:
-        out_rgb = np.clip(out_rgb * edge_mult, 0, 255)
+    if edge_fade:
+        edge_mult = 1.0
+        t_fade_in = 0.16
+        t_fade_out = 0.30
+        if t_sec < t_fade_in:
+            edge_mult = max(0.12, t_sec / t_fade_in)
+        elif t_sec > (eff_dur - t_fade_out):
+            edge_mult = max(0.08, (eff_dur - t_sec) / t_fade_out)
+        if edge_mult < 0.999:
+            out_rgb = np.clip(out_rgb * edge_mult, 0, 255)
     return out_rgb.astype(np.uint8).tobytes()
 
 
@@ -1035,7 +1278,9 @@ def ensure_channel_theme_intro(
     width: int = 1920,
     height: int = 1080,
     fps: int = 24,
-    duration_sec: float = 3.0,
+    duration_sec: float = 4.0,
+    welcome_text: str = "W E L C O M E   T O",
+    edge_fade: bool = False,
     custom_intro_path: Optional[Path] = None,
     force_regenerate: bool = False,
     use_vertex_ai: bool = True,
@@ -1061,8 +1306,12 @@ def ensure_channel_theme_intro(
             subprocess.run(
                 [
                     ffmpeg_exe, "-y", "-i", str(cand_custom), "-t", "7.0",
-                    "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps},format=yuv420p",
-                    "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-an",
+                    "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,setpts=PTS-STARTPTS,fps={fps},format=yuv420p",
+                    "-r", str(fps),
+                    "-video_track_timescale", "24000",
+                    "-bf", "0", "-g", str(fps),
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p", "-an",
                     str(norm_mp4),
                 ],
                 check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1085,9 +1334,10 @@ def ensure_channel_theme_intro(
 
     n_frames = max(int(fps * 2), int(round(float(duration_sec) * fps)))
     exact_dur = n_frames / float(fps)
-    out_mp4 = base_dir / f"{slug}_{theme['theme_key']}_{width}x{height}_{fps}fps_{INTRO_CACHE_VERSION}.mp4"
-    out_wav = base_dir / f"{slug}_{theme['theme_key']}_{fps}fps_{INTRO_CACHE_VERSION}.wav"
-    meta_txt = base_dir / f"{slug}_{theme['theme_key']}_{INTRO_CACHE_VERSION}.meta.txt"
+    dur_suffix = "" if abs(exact_dur - 4.0) < 0.05 else f"_{n_frames}f"
+    out_mp4 = base_dir / f"{slug}_{theme['theme_key']}_{width}x{height}_{fps}fps{dur_suffix}_{INTRO_CACHE_VERSION}.mp4"
+    out_wav = base_dir / f"{slug}_{theme['theme_key']}_{fps}fps{dur_suffix}_{INTRO_CACHE_VERSION}.wav"
+    meta_txt = base_dir / f"{slug}_{theme['theme_key']}{dur_suffix}_{INTRO_CACHE_VERSION}.meta.txt"
 
     if not force_regenerate and out_mp4.exists() and out_mp4.stat().st_size > 24000 and out_wav.exists() and out_wav.stat().st_size > 8000:
         return out_mp4, out_wav, n_frames, round(exact_dur, 4)
@@ -1112,7 +1362,7 @@ def ensure_channel_theme_intro(
         )
         if got_veo is not None:
             try:
-                bg_frames = _read_video_frames_rgb(got_veo, width, height, n_frames)
+                bg_frames = _read_video_frames_rgb(got_veo, width, height, n_frames, fps=fps)
                 if len(bg_frames) >= n_frames:
                     video_engine_lbl = v_lbl
             except Exception as exc:
@@ -1170,6 +1420,12 @@ def ensure_channel_theme_intro(
             "-f", "rawvideo", "-vcodec", "rawvideo",
             "-s", f"{width}x{height}", "-pix_fmt", "rgb24", "-r", str(fps),
             "-i", "-",
+            "-vf", "setsar=1,format=yuv420p",
+            "-r", str(fps),
+            "-frames:v", str(n_frames),
+            "-video_track_timescale", "24000",
+            "-bf", "0", "-g", str(fps),
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-c:v", "libx264", "-preset", "fast", "-crf", "18",
             "-pix_fmt", "yuv420p", "-an",
             str(out_mp4),
@@ -1191,6 +1447,9 @@ def ensure_channel_theme_intro(
                 logo_badge=logo_badge,
                 font_title=font_title,
                 font_sub=font_sub,
+                duration_sec=exact_dur,
+                welcome_text=welcome_text,
+                edge_fade=edge_fade,
             )
             proc.stdin.write(frame_bytes)
         proc.stdin.close()

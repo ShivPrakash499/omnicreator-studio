@@ -24,3 +24,5 @@ storage/channel_bgm/
 renders_demo/
 threejs_studio/node_modules/
 threejs_studio/.cache/
+.DS_Store
+storage/series/

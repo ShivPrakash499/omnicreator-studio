@@ -797,6 +797,64 @@ class OmniDatabase:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def list_projects_for_channel(
+        self,
+        channel_id: str,
+        *,
+        channel_title: str = "",
+        alias_ids: Optional[List[str]] = None,
+        limit: int = 80,
+    ) -> List[Dict[str, Any]]:
+        """
+        Returns ALL projects (Published, Video Ready, Script Ready, Plan Ready, Draft) belonging
+        to a specific channel, sorted by highest completion stage first, then `updated_at DESC`.
+        """
+        cid_set = {str(x).strip() for x in ([channel_id] + list(alias_ids or [])) if str(x).strip()}
+        title_norm = (channel_title or "").strip().lower()
+
+        def _stage_rank(st: str) -> int:
+            s = (st or "").lower()
+            if "publish" in s:
+                return 0
+            if "rendered" in s:
+                return 1
+            if "step3" in s or "step2" in s:
+                return 2
+            if "step1_ready" in s:
+                return 3
+            return 4
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, topic, niche, language_tone, target_minutes, video_format, series_id, episode_number,
+                       target_channel_id, target_channel_title,
+                       current_step, status, youtube_video_id, youtube_url, created_at, updated_at
+                FROM projects
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (max(200, int(limit) * 4),),
+            ).fetchall()
+            matched: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                p_cid = str(d.get("target_channel_id") or "").strip()
+                p_title = str(d.get("target_channel_title") or "").strip().lower()
+                is_match = (p_cid in cid_set) or (
+                    bool(title_norm)
+                    and bool(p_title)
+                    and (p_title == title_norm or title_norm in p_title or p_title in title_norm)
+                )
+                if not is_match:
+                    continue
+                d["_stage_rank"] = _stage_rank(str(d.get("status") or ""))
+                matched.append(d)
+            matched.sort(key=lambda x: (x["_stage_rank"], x.get("updated_at") or ""), reverse=False)
+            # Within same stage rank, newest updated first
+            matched.sort(key=lambda x: (x["_stage_rank"], -(int("".join(c for c in str(x.get("updated_at") or "")[:19] if c.isdigit()) or 0))))
+            return matched[:limit]
+
     def list_published_projects_for_channel(
         self,
         channel_id: str,

@@ -96,6 +96,21 @@ def get_frontier_models_chain(prefer: str = "neon") -> List[str]:
     seen: set = set()
     return [m for m in raw if m and not (m in seen or seen.add(m))]
 
+
+def get_fast_models_chain() -> List[str]:
+    """
+    Returns deduplicated fast/cost-efficient Gemini chain for structured enum selection,
+    syntax repair, and multi-language translation:
+    `gemini-3.8-flash` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`
+    """
+    raw = [
+        resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
+        resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-hydrogen"),
+        resolve_current_model(LITE_AGENT_MODEL, "gemini-3.5-flash-lite"),
+    ]
+    seen: set = set()
+    return [m for m in raw if m and not (m in seen or seen.add(m))]
+
 IMAGE_NB3_MODEL: str = os.getenv("IMAGE_NB3_MODEL", "gemini-nano-banana-3")
 IMAGE_PRO_MODEL: str = os.getenv("IMAGE_MODEL", "gemini-3-pro-image")
 IMAGE_CONTINUITY_MODEL: str = os.getenv("IMAGE_CONTINUITY_MODEL", "gemini-nano-banana-2.1")
@@ -139,6 +154,21 @@ def get_nano_banana_model_chain(tier: str = "highest") -> List[str]:
         raw = [pro_m, nb3_m, nb21_m, lite_m]
     else:
         raw = [nb3_m, pro_m, nb21_m, lite_m]
+    seen: set = set()
+    return [m for m in raw if m and not (m in seen or seen.add(m))]
+
+
+def get_fast_models_chain() -> List[str]:
+    """
+    Returns deduplicated fast/cost-efficient Gemini chain for structured enum selection,
+    syntax repair, and multi-language translation:
+    `gemini-3.8-flash` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`
+    """
+    raw = [
+        resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
+        resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-hydrogen"),
+        resolve_current_model(LITE_AGENT_MODEL, "gemini-3.5-flash-lite"),
+    ]
     seen: set = set()
     return [m for m in raw if m and not (m in seen or seen.add(m))]
 
@@ -587,6 +617,35 @@ def is_3d_cartoon_preset(cinema_preset: Optional[str]) -> bool:
 
 def is_stylized_animation_preset(cinema_preset: Optional[str]) -> bool:
     return is_comic_visual_preset(cinema_preset) or is_anime_2d_preset(cinema_preset) or is_3d_cartoon_preset(cinema_preset)
+
+
+def is_character_cast_channel(
+    channel_title: str = "",
+    niche: str = "",
+    cinema_preset: str = "",
+) -> bool:
+    """
+    Single source of truth for multi-character voice casting, Character Lock portraits,
+    and comic-style dialogue speech bubbles.
+    Returns True for DharmaGatha AND ANY existing or future channel that uses a comic /
+    stylized storytelling visual preset (`is_stylized_animation_preset`) or comic/mythic niche.
+    Returns False for all US explainer channels (THE CORE ARC, MacroCurve Finance, VectorLab 3D,
+    Meridian Brief, etc.) when using non-comic presets — keeping them strictly Narrator-only.
+    """
+    if cinema_preset and is_stylized_animation_preset(cinema_preset):
+        return True
+    t_low = (channel_title or "").strip().lower()
+    if any(k in t_low for k in ("dharmagatha", "dharma", "comic", "graphic novel")):
+        return True
+    n_low = (niche or "").strip().lower()
+    if any(k in n_low for k in ("mytholog", "devotional", "sanatan", "mahabharat", "ramayan", "comic", "graphic novel", "storytelling comic")):
+        return True
+    if any(
+        k in t_low
+        for k in ("corearc", "core arc", "macrocurve", "macro curve", "trading titans", "vectorlab", "vector lab", "topperslab", "topperlab", "meridian", "brief")
+    ):
+        return False
+    return False
 
 
 def get_comic_style_profile(cinema_preset: Optional[str], niche: str = "") -> Dict[str, str]:
@@ -2530,6 +2589,7 @@ def get_genai_client(api_key: Optional[str] = None, location: str = "global") ->
 
 
 _MODEL_402_COOLDOWN: Dict[str, float] = {}
+_MODEL_UNAVAILABLE_COOLDOWN: Dict[str, float] = {}
 
 
 def call_interaction_with_fallback(
@@ -2545,7 +2605,11 @@ def call_interaction_with_fallback(
     """
     last_err: Optional[Exception] = None
     now_t = time.monotonic()
-    ordered_models = [m for m in models if now_t >= _MODEL_402_COOLDOWN.get(m, 0.0)] or list(models)
+    ordered_models = [
+        m
+        for m in models
+        if now_t >= _MODEL_402_COOLDOWN.get(m, 0.0) and now_t >= _MODEL_UNAVAILABLE_COOLDOWN.get(m, 0.0)
+    ] or list(models)
     for model_name in ordered_models:
         for attempt in range(1, max_retries + 1):
             try:
@@ -2558,7 +2622,8 @@ def call_interaction_with_fallback(
                     logger.warning("Model '%s' billing/credit exhausted (HTTP 402); caching 10m skip & trying next fallback.", model_name)
                     break
                 if any(tok in err_low for tok in ("403", "permission_denied", "404", "not found", "invalid model", "unsupported")):
-                    logger.warning("Model '%s' unavailable/restricted on current tier; trying next model.", model_name)
+                    _MODEL_UNAVAILABLE_COOLDOWN[model_name] = time.monotonic() + 600.0
+                    logger.warning("Model '%s' unavailable/restricted on current tier; caching 10m skip & trying next model.", model_name)
                     break
                 if attempt < max_retries:
                     delay = min(16.0, base_delay * (2 ** (attempt - 1)))
