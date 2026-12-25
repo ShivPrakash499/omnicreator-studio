@@ -11086,27 +11086,71 @@ elif step == 5:
 
             meta_pub_task_key = f"{pid}_meta_publish"
             is_meta_uploading = worker.is_running(meta_pub_task_key)
+            _has_long_file = _safe_file_size(Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None) > 16384
+            _long_mb = (_safe_file_size(Path(a3.video_16x9_path)) / (1024 * 1024)) if _has_long_file else 0.0
+
+            def _make_meta_progress_cb(job_label: str) -> Any:
+                def _cb(pct: int, msg: str) -> None:
+                    try:
+                        _set_p = getattr(worker, "set_task_progress", None)
+                        if callable(_set_p):
+                            _set_p(meta_pub_task_key, pct, msg)
+                    except Exception:
+                        pass
+                    try:
+                        db.upsert_job(
+                            job_id=meta_pub_task_key,
+                            project_id=pid,
+                            job_type="meta_publish",
+                            label=job_label,
+                            scene_index=0,
+                            status="running" if int(pct) < 100 else "completed",
+                            progress_pct=max(0, min(100, int(pct))),
+                            message=str(msg or "")[:300],
+                        )
+                    except Exception:
+                        pass
+                return _cb
+
             if is_meta_uploading:
-                st.info("⏳ Uploading to Facebook / Instagram in the background...")
+                _mp_prog = getattr(worker, "get_task_progress", lambda _k: None)(meta_pub_task_key)
+                _mp_pct = int((_mp_prog or {}).get("pct") or 0)
+                _mp_msg = str((_mp_prog or {}).get("message") or "")
+                _mp_elapsed = float((_mp_prog or {}).get("elapsed_sec") or 0.0)
+                if not _mp_msg:
+                    _db_job = next((j for j in db.get_project_jobs(pid) if j.get("job_id") == meta_pub_task_key), None)
+                    if _db_job:
+                        _mp_pct = int(_db_job.get("progress_pct") or _mp_pct)
+                        _mp_msg = str(_db_job.get("message") or "")
+                with st.container(border=True):
+                    _el_lbl = f" · {int(_mp_elapsed)}s elapsed" if _mp_elapsed >= 1.0 else ""
+                    st.markdown(f"#### ⏳ Uploading to Meta ({max(2, _mp_pct)}%){_el_lbl}")
+                    st.progress(max(0.02, min(1.0, max(2, _mp_pct) / 100.0)))
+                    st.caption(_mp_msg or f"Streaming media to Facebook / Instagram ({_long_mb:.0f} MB 16:9 file takes a few minutes on broadband)...")
             elif worker.get_task_error(meta_pub_task_key):
                 st.error(f"Meta Publish Error: {worker.get_task_error(meta_pub_task_key)}")
+            else:
+                _mp_res = getattr(worker, "get_task_result", lambda _k: None)(meta_pub_task_key)
+                if isinstance(_mp_res, dict) and _mp_res.get("errors"):
+                    st.error("Meta upload finished with errors: " + " · ".join(f"{k}: {v}" for k, v in _mp_res["errors"].items()))
+                elif isinstance(_mp_res, dict) and _mp_res.get("published"):
+                    st.success(f"✅ Meta upload complete! Published {len(_mp_res['published'])} item(s).")
 
-            # One-Click Full Meta Pack (FB Long + All FB & IG Reels, skipping already-posted)
+            # One-Click Full Meta Pack (All FB & IG Reels first, then FB Long, skipping already-posted)
             _valid_reels_cnt = sum(1 for c in short_candidates if _safe_file_size(c.get("path")) > 16384)
-            _has_long_file = _safe_file_size(Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None) > 16384
             with st.container(border=True):
                 st.markdown("#### 🚀 One-Click Full Meta Pack")
                 _pack_parts = []
-                if has_fb_ready and _has_long_file:
-                    _pack_parts.append("1× FB 16:9 Long")
                 if has_fb_ready and _valid_reels_cnt:
                     _pack_parts.append(f"{_valid_reels_cnt}× FB Reels")
                 if has_ig_ready and _valid_reels_cnt:
                     _pack_parts.append(f"{_valid_reels_cnt}× IG Reels")
+                if has_fb_ready and _has_long_file:
+                    _pack_parts.append(f"1× FB 16:9 Long ({_long_mb:.0f} MB)")
                 st.caption(
                     f"Uploads **{' + '.join(_pack_parts) or 'nothing ready'}** to **{active_meta_dest.get('fb_page_name') or active_meta_dest['label']}**"
                     + (f" & **`@{active_meta_dest['ig_username']}`**" if active_meta_dest.get("ig_username") else "")
-                    + " — automatically skipping any item already uploaded."
+                    + " — Reels upload first, skipping any item already posted."
                 )
                 if st.button(
                     "🚀 Publish Full Meta Pack (FB Long + All FB & IG Reels)",
@@ -11127,8 +11171,9 @@ elif step == 5:
                             db=db,
                             fb_mode="published",
                             skip_existing=True,
+                            detail_progress_cb=_make_meta_progress_cb("Full Meta Pack Upload"),
                         ),
-                        persist_job=False,
+                        persist_job=True,
                     )
                     st.toast("Started Full Meta Pack upload (FB + IG)!", icon="🚀")
                     st.rerun()
@@ -11225,8 +11270,9 @@ elif step == 5:
                             scheduled_publish_at_iso=fb_reel_sched_iso,
                             ig_share_to_feed=bool(ig_share_feed),
                             db=db,
+                            progress_cb=_make_meta_progress_cb("Meta Reels Upload"),
                         ),
-                        persist_job=False,
+                        persist_job=True,
                     )
                     st.toast("Started Facebook / Instagram Reels upload!", icon="🚀")
                     st.rerun()
@@ -11302,8 +11348,9 @@ elif step == 5:
                                 publish_mode=fb_long_mode,
                                 scheduled_publish_at_iso=fb_long_sched_iso,
                                 db=db,
+                                progress_cb=_make_meta_progress_cb("Facebook 16:9 Upload"),
                             ),
-                            persist_job=False,
+                            persist_job=True,
                         )
                         st.toast("Started Facebook 16:9 Long Video chunked upload!", icon="🚀")
                         st.rerun()

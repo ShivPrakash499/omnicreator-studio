@@ -782,8 +782,9 @@ def publish_project_meta_pack(
     fb_mode: str = "published",
     skip_existing: bool = True,
     progress_cb: Optional[Callable[[str], None]] = None,
+    detail_progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
-    """Cross-posts a project's 16:9 FB Long Video + all 9:16 FB & IG Reels idempotently."""
+    """Cross-posts a project's 9:16 FB & IG Reels first, then 16:9 FB Long Video, idempotently with live progress."""
     from backend.meta_publisher import publish_project_to_meta
 
     _ = config  # reserved for future parity
@@ -814,93 +815,118 @@ def publish_project_meta_pack(
     })
     roles_block = meta_block.setdefault("roles", {})
 
-    def _say(msg: str) -> None:
-        logger.info("[MetaPack %s] %s", project_id[:10], msg)
+    def _emit(pct: int, msg: str) -> None:
+        logger.info("[MetaPack %s] %d%% — %s", project_id[:10], pct, msg)
+        if detail_progress_cb:
+            try:
+                detail_progress_cb(max(0, min(100, int(pct))), msg)
+            except Exception:
+                pass
         if progress_cb:
             try:
                 progress_cb(msg)
             except Exception:
                 pass
 
+    # Upload lightweight 9:16 Reels FIRST so FB & IG Reels finish within seconds, then heavy 16:9 Long Video last!
+    total_roles = max(1, len(grouped))
+    ordered_roles: List[str] = [r for r in grouped.keys() if r != "long"] + (["long"] if "long" in grouped else [])
+    role_weights: Dict[str, float] = {}
+    for r in ordered_roles:
+        role_weights[r] = 0.55 if (r == "long" and len(ordered_roles) > 1) else (1.0 if len(ordered_roles) == 1 else (0.45 / max(1, len(ordered_roles) - 1)))
+    if "long" not in ordered_roles:
+        role_weights = {r: 1.0 / total_roles for r in ordered_roles}
+
+    def _make_item_cb(step_idx: int, base_pct: float, span_pct: float, step_label: str) -> Callable[[int, str], None]:
+        def _cb(inner_pct: int, inner_msg: str) -> None:
+            overall = int(round(base_pct + (max(0, min(100, inner_pct)) / 100.0) * span_pct))
+            _emit(min(99, overall), f"[{step_idx}/{total_roles}] {step_label}: {inner_msg}")
+        return _cb
+
     published_list: List[Dict[str, Any]] = []
     errors: Dict[str, str] = {}
-
-    if "long" in grouped and jobs["long"]:
-        lj = jobs["long"]
-        eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, "long", fb_mode)
-        _say(f"Publishing Facebook 16:9 Long Video ({eff_mode})...")
-        res_l = publish_project_to_meta(
-            project_id=project_id,
-            destination=dest,
-            targets=["fb_long"],
-            long_video_path=Path(lj["path"]),
-            thumbnail_16x9_path=Path(lj["thumbnail_path"]) if lj.get("thumbnail_path") else None,
-            title=lj["title"],
-            long_description=lj["description"],
-            publish_mode=eff_mode,
-            scheduled_publish_at_iso=eff_sched,
-            db=database,
-        )
-        r_entry = roles_block.setdefault("long", {})
-        if "fb_long" in (res_l.get("published") or {}):
-            info = res_l["published"]["fb_long"]
-            r_entry.update({
-                "fb_status": eff_mode,
-                "fb_media_id": str(info.get("video_id") or ""),
-                "fb_permalink": str(info.get("permalink") or ""),
-            })
-            published_list.append({"role": "long", "target": "fb_long", "status": eff_mode, **info})
-        for tk, err in (res_l.get("errors") or {}).items():
-            r_entry["fb_status"] = "failed"
-            r_entry["fb_error"] = str(err)[:300]
-            errors[f"long:{tk}"] = str(err)
-
+    base_pct = 2.0
     reel_by_role = {r["role"]: r for r in jobs.get("reels") or []}
-    for role, tlist in grouped.items():
-        if role == "long" or role not in reel_by_role:
-            continue
-        rj = reel_by_role[role]
-        eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, role, fb_mode)
-        _say(f"Publishing Reel '{role}' to {', '.join(tlist)}...")
-        res_r = publish_project_to_meta(
-            project_id=project_id,
-            destination=dest,
-            targets=tlist,
-            reel_video_path=Path(rj["path"]),
-            title=rj["title"],
-            reel_caption=rj["caption"],
-            publish_mode=eff_mode,
-            scheduled_publish_at_iso=eff_sched,
-            db=database,
-        )
-        r_entry = roles_block.setdefault(role, {})
-        for tk, info in (res_r.get("published") or {}).items():
-            if tk == "fb_reel":
+
+    for step_idx, role in enumerate(ordered_roles, start=1):
+        tlist = grouped[role]
+        span_pct = role_weights[role] * 95.0
+        if role == "long" and jobs["long"]:
+            lj = jobs["long"]
+            eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, "long", fb_mode)
+            _emit(int(base_pct), f"[{step_idx}/{total_roles}] Starting Facebook 16:9 Long Video ({eff_mode})...")
+            res_l = publish_project_to_meta(
+                project_id=project_id,
+                destination=dest,
+                targets=["fb_long"],
+                long_video_path=Path(lj["path"]),
+                thumbnail_16x9_path=Path(lj["thumbnail_path"]) if lj.get("thumbnail_path") else None,
+                title=lj["title"],
+                long_description=lj["description"],
+                publish_mode=eff_mode,
+                scheduled_publish_at_iso=eff_sched,
+                db=database,
+                progress_cb=_make_item_cb(step_idx, base_pct, span_pct, "FB 16:9 Long"),
+            )
+            r_entry = roles_block.setdefault("long", {})
+            if "fb_long" in (res_l.get("published") or {}):
+                info = res_l["published"]["fb_long"]
                 r_entry.update({
                     "fb_status": eff_mode,
                     "fb_media_id": str(info.get("video_id") or ""),
                     "fb_permalink": str(info.get("permalink") or ""),
                 })
-                published_list.append({"role": role, "target": tk, "status": eff_mode, **info})
-            elif tk == "ig_reel":
-                r_entry.update({
-                    "ig_status": "published",
-                    "ig_media_id": str(info.get("media_id") or ""),
-                    "ig_permalink": str(info.get("permalink") or ""),
-                })
-                published_list.append({"role": role, "target": tk, "status": "published", **info})
-        for tk, err in (res_r.get("errors") or {}).items():
-            if tk == "fb_reel":
+                published_list.append({"role": "long", "target": "fb_long", "status": eff_mode, **info})
+            for tk, err in (res_l.get("errors") or {}).items():
                 r_entry["fb_status"] = "failed"
                 r_entry["fb_error"] = str(err)[:300]
-            elif tk == "ig_reel":
-                r_entry["ig_status"] = "failed"
-                r_entry["ig_error"] = str(err)[:300]
-            errors[f"{role}:{tk}"] = str(err)
+                errors[f"long:{tk}"] = str(err)
+        elif role in reel_by_role:
+            rj = reel_by_role[role]
+            eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, role, fb_mode)
+            lbl_r = f"Reel '{role}' ({', '.join(tlist)})"
+            _emit(int(base_pct), f"[{step_idx}/{total_roles}] Starting {lbl_r}...")
+            res_r = publish_project_to_meta(
+                project_id=project_id,
+                destination=dest,
+                targets=tlist,
+                reel_video_path=Path(rj["path"]),
+                title=rj["title"],
+                reel_caption=rj["caption"],
+                publish_mode=eff_mode,
+                scheduled_publish_at_iso=eff_sched,
+                db=database,
+                progress_cb=_make_item_cb(step_idx, base_pct, span_pct, lbl_r),
+            )
+            r_entry = roles_block.setdefault(role, {})
+            for tk, info in (res_r.get("published") or {}).items():
+                if tk == "fb_reel":
+                    r_entry.update({
+                        "fb_status": eff_mode,
+                        "fb_media_id": str(info.get("video_id") or ""),
+                        "fb_permalink": str(info.get("permalink") or ""),
+                    })
+                    published_list.append({"role": role, "target": tk, "status": eff_mode, **info})
+                elif tk == "ig_reel":
+                    r_entry.update({
+                        "ig_status": "published",
+                        "ig_media_id": str(info.get("media_id") or ""),
+                        "ig_permalink": str(info.get("permalink") or ""),
+                    })
+                    published_list.append({"role": role, "target": tk, "status": "published", **info})
+            for tk, err in (res_r.get("errors") or {}).items():
+                if tk == "fb_reel":
+                    r_entry["fb_status"] = "failed"
+                    r_entry["fb_error"] = str(err)[:300]
+                elif tk == "ig_reel":
+                    r_entry["ig_status"] = "failed"
+                    r_entry["ig_error"] = str(err)[:300]
+                errors[f"{role}:{tk}"] = str(err)
+        base_pct += span_pct
+        if pdir:
+            save_publish_manifest(pdir, pub_man)
 
-    if pdir:
-        save_publish_manifest(pdir, pub_man)
-
+    _emit(100, f"Done: {len(published_list)} uploaded" + (f", {len(errors)} failed" if errors else " ✅"))
     return {
         "ok": len(errors) == 0,
         "project_id": project_id,

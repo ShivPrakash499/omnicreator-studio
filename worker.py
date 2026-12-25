@@ -16,6 +16,7 @@ import argparse
 import logging
 import os
 import threading
+import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional
@@ -60,6 +61,7 @@ class BackgroundWorkerManager:
         self._executor = ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="omni_worker")
         self._lock = threading.RLock()
         self._active_futures: Dict[str, Future[Any]] = {}
+        self._task_progress: Dict[str, Dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Hard Daily Budget Throttle (`cost_limit`)
@@ -129,6 +131,36 @@ class BackgroundWorkerManager:
             fut = self._active_futures.get(task_key)
             return bool(fut is not None and not fut.done())
 
+    def set_task_progress(self, task_key: str, pct: int, message: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            prev = self._task_progress.get(task_key) or {}
+            self._task_progress[task_key] = {
+                "pct": max(0, min(100, int(pct))),
+                "message": str(message or "").strip(),
+                "started_at": float(prev.get("started_at") or now),
+                "updated_at": now,
+            }
+
+    def get_task_progress(self, task_key: str) -> Optional[Dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            row = self._task_progress.get(task_key)
+            if not row:
+                return None
+            return {
+                "pct": int(row.get("pct") or 0),
+                "message": str(row.get("message") or ""),
+                "elapsed_sec": max(0.0, now - float(row.get("started_at") or now)),
+            }
+
+    def get_task_result(self, task_key: str) -> Any:
+        with self._lock:
+            fut = self._active_futures.get(task_key)
+            if fut is None or not fut.done() or fut.exception() is not None:
+                return None
+            return fut.result()
+
     def get_task_error(self, task_key: str) -> Optional[str]:
         with self._lock:
             fut = self._active_futures.get(task_key)
@@ -168,6 +200,14 @@ class BackgroundWorkerManager:
             if est_cost > 0.0:
                 self.check_daily_budget(next_cost_usd=est_cost, cost_limit_usd=cost_limit_usd)
 
+            now_sub = time.monotonic()
+            self._task_progress[task_key] = {
+                "pct": 2,
+                "message": f"Starting {label}...",
+                "started_at": now_sub,
+                "updated_at": now_sub,
+            }
+
             if persist_job and (project_id or "").strip():
                 self.db.upsert_job(
                     job_id=task_key,
@@ -183,6 +223,7 @@ class BackgroundWorkerManager:
             def _wrapped() -> Any:
                 try:
                     result = fn(*args, **kwargs)
+                    self.set_task_progress(task_key, 100, "Completed ✅")
                     if persist_job and (project_id or "").strip():
                         self.db.upsert_job(
                             job_id=task_key,
@@ -198,6 +239,7 @@ class BackgroundWorkerManager:
                 except Exception as exc:
                     tb = traceback.format_exc()
                     logger.error("Background worker task '%s' failed: %s\n%s", task_key, exc, tb)
+                    self.set_task_progress(task_key, 0, f"Failed: {exc}")
                     if persist_job and (project_id or "").strip():
                         self.db.upsert_job(
                             job_id=task_key,
