@@ -231,23 +231,47 @@ class AuditHardeningAndCreditOptimizationTests(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
 
         app_path = str(REPO_ROOT / "app.py")
-        prev_env = {k: os.environ.get(k) for k in ("STUDIO_LOCK_PIN", "STUDIO_LOCK_PIN_SHA256", "K_SERVICE", "OMNI_DISABLE_CLOUD_SYNC")}
+        prev_env = {
+            k: os.environ.get(k)
+            for k in (
+                "STUDIO_LOCK_PIN",
+                "STUDIO_LOCK_PIN_SHA256",
+                "K_SERVICE",
+                "STREAMLIT_SHARING_MODE",
+                "OMNI_DISABLE_CLOUD_SYNC",
+            )
+        }
         try:
             os.environ["OMNI_DISABLE_CLOUD_SYNC"] = "1"
-            os.environ.pop("STUDIO_LOCK_PIN", None)
-            os.environ.pop("STUDIO_LOCK_PIN_SHA256", None)
+            # Prevent Streamlit's st.secrets from injecting the real local `.streamlit/secrets.toml` PIN
+            with patch("streamlit.runtime.secrets.Secrets._parse", return_value={}):
+                # 1a. Cloud Run with no PIN configured MUST fail closed (never fall back to a hardcoded PIN!)
+                os.environ.pop("STUDIO_LOCK_PIN", None)
+                os.environ.pop("STUDIO_LOCK_PIN_SHA256", None)
+                os.environ.pop("STREAMLIT_SHARING_MODE", None)
+                os.environ["K_SERVICE"] = "omnicreator-studio"
+                at_cloud = AppTest.from_file(app_path, default_timeout=30)
+                at_cloud.run()
+                self.assertEqual(len(at_cloud.exception), 0, f"Cloud fail-closed raised: {at_cloud.exception}")
+                err_texts = " ".join(e.value for e in at_cloud.error)
+                self.assertIn("STUDIO_LOCK_PIN", err_texts)
+                self.assertEqual(len(at_cloud.text_input), 0, "Fail-closed cloud lock should not render unlock inputs")
 
-            # 1. Cloud Run with no PIN configured MUST fail closed (never fall back to a hardcoded PIN!)
-            os.environ["K_SERVICE"] = "omnicreator-studio"
-            at_cloud = AppTest.from_file(app_path, default_timeout=30)
-            at_cloud.run()
-            self.assertEqual(len(at_cloud.exception), 0, f"Cloud fail-closed raised: {at_cloud.exception}")
-            err_texts = " ".join(e.value for e in at_cloud.error)
-            self.assertIn("STUDIO_LOCK_PIN", err_texts)
-            self.assertEqual(len(at_cloud.text_input), 0, "Fail-closed cloud lock should not render unlock inputs")
+                # 1b. Streamlit Community Cloud with no PIN configured MUST also fail closed cleanly!
+                os.environ.pop("K_SERVICE", None)
+                os.environ.pop("STUDIO_LOCK_PIN", None)
+                os.environ.pop("STUDIO_LOCK_PIN_SHA256", None)
+                os.environ["STREAMLIT_SHARING_MODE"] = "1"
+                at_st_cloud = AppTest.from_file(app_path, default_timeout=30)
+                at_st_cloud.run()
+                self.assertEqual(len(at_st_cloud.exception), 0, f"Streamlit Cloud fail-closed raised: {at_st_cloud.exception}")
+                st_err_texts = " ".join(e.value for e in at_st_cloud.error)
+                self.assertIn("STUDIO_LOCK_PIN", st_err_texts)
+                self.assertEqual(len(at_st_cloud.text_input), 0, "Fail-closed Streamlit Cloud lock should not render unlock inputs")
 
             # 2. Long passphrase (>8 chars) works cleanly & 5 wrong attempts trigger cooldown lockout
             os.environ.pop("K_SERVICE", None)
+            os.environ.pop("STREAMLIT_SHARING_MODE", None)
             os.environ["STUDIO_LOCK_PIN"] = "correct-horse-battery-staple-2026"
             at = AppTest.from_file(app_path, default_timeout=30)
             at.run()

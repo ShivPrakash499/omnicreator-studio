@@ -510,6 +510,15 @@ def run_channel_todo_batch(
                 agent3_data=a3.model_dump(),
             )
 
+            # ── STAGE 3B: Channel regional pack (US = 13 regions, India = all regional langs; long + Shorts) ──
+            try:
+                from backend.global_localization import maybe_run_auto_localization
+
+                _report(base_pct + int(step_span * 0.8), f"🌍 Video {idx}/{total} ({title[:38]}): Generating regional dubs, subtitles & thumbnails...")
+                maybe_run_auto_localization(pid, a3, config=cfg, db=database)
+            except Exception as loc_exc:
+                logger.warning("Regional pack skipped for %s: %s", pid, loc_exc)
+
             # ── OPTIONAL STAGE 4: Direct YouTube Publish ──
             yt_vid_id = ""
             yt_watch_url = ""

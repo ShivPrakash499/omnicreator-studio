@@ -60,6 +60,9 @@ function fontStackForLang(langCode = 'en-US') {
   if (lc.startsWith('bn')) {
     return '"Kohinoor Bangla", "Bangla Sangam MN", "Noto Sans Bengali", "SF India", sans-serif';
   }
+  if (lc.startsWith('kn')) {
+    return '"Kannada Sangam MN", "Kannada MN", "Noto Sans Kannada", "SF India", sans-serif';
+  }
   return '"Arial Black", "Avenir Next Condensed", "SF Pro Display", "Helvetica Neue", Impact, sans-serif';
 }
 
@@ -86,7 +89,12 @@ function splitHeadlineLines(headline) {
 
 function buildThumbnailHtml(item, baseDataUri) {
   const langCode = String(item.lang_code || 'en-US');
-  const isIndic = /^(hi|mr|ta|te|bn)/i.test(langCode);
+  const isIndic = /^(hi|mr|ta|te|bn|kn)/i.test(langCode);
+  const W = Math.max(320, parseInt(item.width || 1280, 10) || 1280);
+  const H = Math.max(320, parseInt(item.height || 720, 10) || 720);
+  if (H > W) {
+    return buildPortraitThumbnailHtml(item, baseDataUri, W, H, isIndic);
+  }
   const fontStack = fontStackForLang(langCode);
   const accent = String(item.accent_hex || '#00E5FF');
   const badgeRaw = String(item.badge || '').trim().slice(0, 26);
@@ -293,6 +301,103 @@ function buildThumbnailHtml(item, baseDataUri) {
 </html>`;
 }
 
+/**
+ * Native vertical 9:16 Shorts cover (1080x1920): clean approved high-CTR style — ZERO badges,
+ * ZERO bottom pills, just a huge 2-line outlined localized headline in the upper safe zone over
+ * the full-bleed artwork (keeps the center/bottom clear for the Shorts player UI).
+ */
+function buildPortraitThumbnailHtml(item, baseDataUri, W, H, isIndic) {
+  const langCode = String(item.lang_code || 'en-US');
+  const fontStack = fontStackForLang(langCode);
+  const accent = String(item.accent_hex || '#00E5FF');
+  const maskLegacy = Boolean(item.mask_legacy_text);
+  const rawHl = String(item.headline || '').trim();
+  const displayHl = isIndic ? rawHl.replace(/[a-zA-Z]+/g, (w) => w.toUpperCase()) : rawHl.toUpperCase();
+  const [line1, line2] = splitHeadlineLines(displayHl);
+  const esc = (s) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const padX = Math.round(W * 0.06);
+  const maxW = W - padX * 2;
+  const top = Math.round(H * 0.085);
+  const maxStart = Math.round(W * (isIndic ? 0.135 : 0.15));
+  return `<!DOCTYPE html>
+<html lang="${esc(langCode)}">
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: ${W}px; height: ${H}px; overflow: hidden; background: #070d16; font-family: ${fontStack}; }
+  .stage { position: relative; width: ${W}px; height: ${H}px; overflow: hidden; background: #070d16; }
+  .bg-img { position: absolute; inset: 0; width: ${W}px; height: ${H}px; object-fit: cover; object-position: center; }
+  .scrim-top {
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg,
+      rgba(5, 9, 18, 0.86) 0%,
+      rgba(5, 9, 18, 0.62) 24%,
+      rgba(5, 9, 18, 0.0) 46%);
+  }
+  ${
+    maskLegacy
+      ? `
+  .legacy-mask-top {
+    position: absolute; left: 0; right: 0; top: 0; height: 48%;
+    background: linear-gradient(180deg,
+      rgba(7, 13, 21, 1.0) 0%,
+      rgba(7, 13, 21, 1.0) 64%,
+      rgba(7, 13, 21, 0.85) 80%,
+      rgba(7, 13, 21, 0.0) 100%);
+    z-index: 2;
+  }
+  `
+      : ''
+  }
+  .content {
+    position: absolute; left: ${padX}px; top: ${top}px; width: ${maxW}px;
+    display: flex; flex-direction: column; align-items: center; gap: ${isIndic ? 22 : 12}px; z-index: 5;
+  }
+  .hl-line {
+    display: inline-block; font-weight: 900; text-align: center; white-space: nowrap;
+    line-height: ${isIndic ? '1.18' : '1.02'}; letter-spacing: ${isIndic ? '0px' : '-1px'};
+    -webkit-text-stroke: 7px #05080f; paint-order: stroke fill;
+  }
+  .hl-line-1 { color: #ffe600; text-shadow: 0 8px 0 #05080f, 0 14px 34px rgba(0,0,0,0.92), 0 0 34px rgba(255,214,0,0.5); }
+  .hl-line-2 { color: #ffffff; text-shadow: 0 8px 0 #05080f, 0 14px 34px rgba(0,0,0,0.92), 0 0 34px ${accent}66; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    ${baseDataUri ? `<img class="bg-img" src="${baseDataUri}" />` : ''}
+    <div class="scrim-top"></div>
+    ${maskLegacy ? '<div class="legacy-mask-top"></div>' : ''}
+    <div class="content">
+      <div class="hl-line hl-line-1" id="l1">${esc(line1)}</div>
+      ${line2 ? `<div class="hl-line hl-line-2" id="l2">${esc(line2)}</div>` : ''}
+    </div>
+  </div>
+  <script>
+    (function fitHeadline() {
+      const maxW = ${maxW - 10};
+      const minSize = 56;
+      for (const id of ['l1', 'l2']) {
+        const el = document.getElementById(id);
+        if (!el || !el.textContent.trim()) continue;
+        let sz = ${maxStart};
+        el.style.fontSize = sz + 'px';
+        while (sz > minSize && el.getBoundingClientRect().width > maxW) {
+          sz -= 2;
+          el.style.fontSize = sz + 'px';
+        }
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
 async function main() {
   const args = parseArgs(process.argv);
   if (!args.batch) {
@@ -328,6 +433,9 @@ async function main() {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
     for (const item of items) {
+      const vw = Math.max(320, parseInt(item.width || 1280, 10) || 1280);
+      const vh = Math.max(320, parseInt(item.height || 720, 10) || 720);
+      await page.setViewportSize({ width: vw, height: vh });
       const outPath = path.resolve(String(item.output_path || ''));
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       const html = buildThumbnailHtml(item, getBaseUri(item.base_image_path || ''));

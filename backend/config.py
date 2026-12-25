@@ -2247,6 +2247,7 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
         (("telugu", "తెలుగు", "te-in"), "te-IN", "te", "te-IN-MohanNeural", "te-IN-ShrutiNeural", "Dynamic, clear Telugu YouTube storyteller."),
         (("bengali", "বাংলা", "bn-in"), "bn-IN", "bn", "bn-IN-BashkarNeural", "bn-IN-TanishaaNeural", "Warm, expressive Bengali YouTube narrator."),
         (("marathi", "मराठी", "mr-in"), "mr-IN", "mr", "mr-IN-ManoharNeural", "mr-IN-AarohiNeural", "Clear, authoritative Marathi YouTube narrator."),
+        (("kannada", "ಕನ್ನಡ", "kn-in"), "kn-IN", "kn", "kn-IN-GaganNeural", "kn-IN-SapnaNeural", "Warm, expressive Kannada YouTube storyteller."),
     ]
     for tokens, lcode, yt_code, v_pri, v_fb, st_prompt in extra_map:
         if any(tok in low for tok in tokens):

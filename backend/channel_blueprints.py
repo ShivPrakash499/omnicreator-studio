@@ -58,7 +58,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
-        "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "es-MX", "pt-BR", "hi-IN"],
+        "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "System Design, Distributed Architecture & AI Mechanics — visualized from first principles.\n\n"
             "Every week on CoreArc Systems (formerly The CORE ARC), we dissect how modern internet-scale "
@@ -148,7 +148,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
-        "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "es-MX", "pt-BR", "hi-IN"],
+        "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "Personal Finance, US Tax Math & Macroeconomics — visualized with zero hype.\n\n"
             "Welcome to MacroCurve Finance (formerly Trading Titans). We turn complex financial decisions "
@@ -327,7 +327,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_target_minutes": 7.5,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
-        "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN"],
+        "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "Geopolitics, Global Logistics & Business Case Studies — explained through animated maps & data.\n\n"
             "Welcome to Meridian Brief (formerly Historic). Every week we unpack the hidden geography, supply "
@@ -415,7 +415,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_target_minutes": 7.0,
         "weekly_long_goal": 2,
         "weekly_shorts_goal": 7,
-        "default_dub_languages": ["ta-IN", "te-IN", "bn-IN", "mr-IN", "en-US"],
+        "default_dub_languages": ["ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN"],
         "description": (
             "महाभारत, रामायण, शिव पुराण और सनातन धर्म की अनसुनी गाथाएँ — भारतीय कॉमिक और ग्राफिक नॉवेल शैली में!\n\n"
             "Welcome to DharmaGatha (धर्मगाथा). Every week we bring timeless Indian mythology, epic warrior battles, "

@@ -76,6 +76,13 @@ from backend.meta_publisher import (
     save_manual_meta_destination,
 )
 from backend.schemas import Agent1Output, Agent2Output, Agent3Output
+from backend.global_localization import run_channel_global_localization
+from backend.publish_all import (
+    list_pending_studio_tasks,
+    mark_studio_task,
+    publish_all_rendered,
+    stage_studio_uploads,
+)
 from backend.threejs_video_engine import (
     _validate_canvas_js_syntax,
     auto_recommend_threejs_style,
@@ -191,12 +198,18 @@ def cmd_channel_context(args: argparse.Namespace, cfg: OmniStudioConfig, db: Omn
         or str(p.get("target_channel_title") or "").lower() == title.lower()
     ][:20]
     series_list = db.list_series(limit=25)
+    from backend.global_localization import resolve_channel_localization_plan
+
+    loc_plan = resolve_channel_localization_plan(
+        cid, title, language_tone=str(defaults.get("language_tone") or ""), niche=str(defaults.get("niche") or "")
+    )
     return {
         "ok": True,
         "channel_id": cid,
         "channel_title": title,
         "defaults": defaults,
         "blueprint": bp,
+        "localization_plan": loc_plan,
         "todos": todos,
         "recent_projects": recent,
         "series": [
@@ -582,7 +595,14 @@ def cmd_dub(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -
     assert a1 is not None and a2 is not None and a3 is not None
     langs = [c.strip() for c in (args.languages or "").split(",") if c.strip() in GLOBAL_DUB_LANGUAGES]
     if not langs:
-        langs = ["de-DE", "fr-FR", "es-ES", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN"]
+        from backend.global_localization import resolve_channel_localization_plan
+
+        langs = resolve_channel_localization_plan(
+            str(rec.get("target_channel_id") or ""),
+            str(rec.get("target_channel_title") or ""),
+            language_tone=a1.language_tone,
+            niche=a1.niche,
+        )["targets"]
     pre_tr: Optional[Dict[str, Dict[str, Any]]] = None
     if args.translations_file:
         pre_tr = json.loads(Path(args.translations_file).read_text(encoding="utf-8"))
@@ -893,6 +913,53 @@ def cmd_meta_publish(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDa
     )
 
 
+def cmd_localize(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    """Channel-policy regional pack: US = 13 regions, India = all regional langs, for long + every Short."""
+    pre_tr: Optional[Dict[str, Dict[str, Any]]] = None
+    if args.translations_file:
+        pre_tr = json.loads(Path(args.translations_file).read_text(encoding="utf-8"))
+    langs_override = [c.strip() for c in (args.languages or "").split(",") if c.strip()] or None
+    return run_channel_global_localization(
+        args.project_id,
+        config=cfg,
+        db=db,
+        pretranslated_by_lang=pre_tr,
+        languages_override=langs_override,
+        force=bool(args.force),
+        include_shorts=not bool(args.no_shorts),
+        generate_thumbnails=not bool(args.no_thumbnails),
+    )
+
+
+def cmd_publish_all(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    pids = [p.strip() for p in (args.project_ids or "").split(",") if p.strip()]
+    return publish_all_rendered(
+        config=cfg,
+        db=db,
+        channel_query=args.channel or "",
+        project_ids=pids or None,
+        dry_run=bool(args.dry_run),
+        ensure_localized=not bool(args.skip_localize),
+        api_captions=bool(args.api_captions),
+        max_projects=int(args.max_projects or 0),
+        include_cloud=not bool(args.no_cloud),
+    )
+
+
+def cmd_studio_pending(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    items = list_pending_studio_tasks(db, project_id=args.project_id or "")
+    return {"ok": True, "count": len(items), "videos": items}
+
+
+def cmd_studio_stage(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    res = stage_studio_uploads(args.project_id, args.role, Path(args.dest), db=db)
+    return {"ok": True, **res}
+
+
+def cmd_studio_mark(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    return mark_studio_task(args.project_id, args.role, args.lang, args.item, args.status, note=args.note or "", db=db)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omni_cli", description="OmniCreator Studio v2 Headless Engine CLI")
     p.add_argument("--db-path", default="", help="Optional SQLite DB path override")
@@ -1015,6 +1082,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_mp.add_argument("--short-index", type=int, default=0, help="0 = Hook Short, 1..N = Extra Short #N")
     p_mp.add_argument("--youtube-url", default="")
 
+    p_lz = sub.add_parser("localize", help="Channel-policy dubs + subtitles + thumbnails for long video and all Shorts")
+    p_lz.add_argument("--project-id", required=True)
+    p_lz.add_argument("--translations-file", default="")
+    p_lz.add_argument("--languages", default="", help="Optional override (comma-separated); default = channel policy")
+    p_lz.add_argument("--no-shorts", action="store_true")
+    p_lz.add_argument("--no-thumbnails", action="store_true")
+    p_lz.add_argument("--force", action="store_true")
+
+    p_pa = sub.add_parser("publish-all", help="Upload every rendered, unpublished video with region-optimal publish-later slots")
+    p_pa.add_argument("--channel", default="", help="Limit to one channel (id or title substring); default all")
+    p_pa.add_argument("--project-ids", default="")
+    p_pa.add_argument("--dry-run", action="store_true")
+    p_pa.add_argument("--skip-localize", action="store_true")
+    p_pa.add_argument("--api-captions", action="store_true", help="Upload subtitles via API (400 quota units each)")
+    p_pa.add_argument("--max-projects", type=int, default=0)
+    p_pa.add_argument("--no-cloud", action="store_true")
+
+    p_sp = sub.add_parser("studio-pending", help="List YouTube Studio per-language audio/subtitle/thumbnail tasks")
+    p_sp.add_argument("--project-id", default="")
+
+    p_ss = sub.add_parser("studio-stage", help="Copy one video's pending Studio files into a browser upload folder")
+    p_ss.add_argument("--project-id", required=True)
+    p_ss.add_argument("--role", required=True, help="long | hook | main_short | detail_1 | detail_2 ...")
+    p_ss.add_argument("--dest", required=True)
+
+    p_sm = sub.add_parser("studio-mark", help="Record a Studio browser upload outcome")
+    p_sm.add_argument("--project-id", required=True)
+    p_sm.add_argument("--role", required=True)
+    p_sm.add_argument("--lang", required=True, help="Language code (e.g. de-DE) or 'all'")
+    p_sm.add_argument("--item", required=True, choices=["audio", "subtitle", "thumbnail"])
+    p_sm.add_argument("--status", required=True, choices=["done", "failed", "unavailable", "pending"])
+    p_sm.add_argument("--note", default="")
+
     return p
 
 
@@ -1039,6 +1139,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "meta-list": cmd_meta_list,
         "meta-discover": cmd_meta_discover,
         "meta-publish": cmd_meta_publish,
+        "localize": cmd_localize,
+        "publish-all": cmd_publish_all,
+        "studio-pending": cmd_studio_pending,
+        "studio-stage": cmd_studio_stage,
+        "studio-mark": cmd_studio_mark,
     }
     try:
         res = handlers[args.cmd](args, cfg, db)

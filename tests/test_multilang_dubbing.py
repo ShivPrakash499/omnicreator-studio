@@ -52,7 +52,7 @@ class MultiLangDubbingTests(unittest.TestCase):
             "en-US",
             "de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT",
             "es-MX", "pt-BR",
-            "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN",
+            "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN",
         }
         self.assertEqual(set(GLOBAL_DUB_LANGUAGES.keys()), expected_codes)
         self.assertIn("https://www.googleapis.com/auth/youtube.force-ssl", YOUTUBE_SCOPES)

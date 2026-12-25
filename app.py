@@ -57,6 +57,8 @@ _LOCAL_RELOAD_ORDER = (
     "backend.agent2_scene_scripter",
     "backend.agent3_media_composer",
     "backend.agent4_youtube_publisher",
+    "backend.global_localization",
+    "backend.publish_all",
 )
 _CORE_CASCADE_MODULES = {
     "backend.schemas",
@@ -130,6 +132,8 @@ from backend.agent3_media_composer import (
     run_agent3_media_pipeline,
     select_hybrid_hero_scene_indices,
 )
+from backend.global_localization import run_agent3_with_global_localization
+from backend.publish_all import list_pending_studio_tasks, publish_all_rendered
 from backend.agent4_youtube_publisher import (
     attach_thumbnail_to_published_video,
     build_related_videos_description_block,
@@ -1043,8 +1047,18 @@ def _get_pin_lockout_store() -> Tuple[threading.Lock, Dict[str, Any]]:
 
 
 def _is_remote_cloud_runtime() -> bool:
+    app_dir = Path(__file__).resolve().parent
+    is_streamlit_cloud = (
+        str(app_dir).startswith("/mount/src/")
+        or bool(os.getenv("STREAMLIT_SHARING_MODE", "").strip())
+        or bool(os.getenv("STREAMLIT_CLOUD", "").strip())
+        or bool(os.getenv("IS_STREAMLIT_CLOUD", "").strip())
+    )
+    is_readonly_dir = not os.access(app_dir, os.W_OK)
     return bool(
-        os.getenv("K_SERVICE", "").strip()
+        is_streamlit_cloud
+        or is_readonly_dir
+        or os.getenv("K_SERVICE", "").strip()
         or os.getenv("CLOUD_RUN_JOB", "").strip()
         or os.getenv("OMNI_REQUIRE_PIN", "").strip().lower() in ("1", "true", "yes")
     )
@@ -1176,7 +1190,8 @@ def _enforce_studio_pin_lock() -> None:
             if _is_remote_cloud_runtime():
                 st.error(
                     "🔒 Studio lock is not configured (`STUDIO_LOCK_PIN` / `STUDIO_LOCK_PIN_SHA256` missing). "
-                    "Set it in Cloud Run Secret Manager / environment variables before accessing remotely."
+                    "On Streamlit Cloud, open **Manage app → Settings → Secrets** and add "
+                    "`STUDIO_LOCK_PIN = \"your-passphrase\"`. On Cloud Run, set it in Secret Manager / environment variables."
                 )
                 st.stop()
 
@@ -1198,7 +1213,14 @@ def _enforce_studio_pin_lock() -> None:
                     if len(cleaned_new) < 6:
                         st.error("Please choose a passphrase of at least 6 characters.")
                     else:
-                        _save_local_studio_pin_to_secrets(cleaned_new)
+                        try:
+                            _save_local_studio_pin_to_secrets(cleaned_new)
+                        except OSError as exc:
+                            st.error(
+                                f"Cannot write `.streamlit/secrets.toml` on this filesystem ({exc}). "
+                                "Set `STUDIO_LOCK_PIN` in your platform's Secrets / environment variables instead."
+                            )
+                            st.stop()
                         _reset_pin_failures()
                         st.session_state["omni_studio_unlocked"] = True
                         st.session_state.pop("omni_pin_error", None)
@@ -1583,6 +1605,90 @@ with st.sidebar:
         st.caption("☁️ Cloud Auto-Save: Active")
     else:
         st.caption("💾 Local Workspace Mode")
+
+    # ------------------------------------------------------------------
+    # 🌍 GLOBAL REGIONAL PACK + 🚀 PUBLISH ALL (one command)
+    # ------------------------------------------------------------------
+    st.markdown("---")
+    st.markdown("### 🚀 Publish All")
+    auto_loc_on = db.get_setting("auto_global_localization", "1") != "0"
+    auto_loc_new = st.toggle(
+        "🌍 Auto regional pack after render",
+        value=auto_loc_on,
+        key="tg_auto_global_localization",
+        help="US channels: 13 regions · India channels: Hindi + Tamil, Telugu, Bengali, Marathi, Kannada. Dubbed audio, subtitles & thumbnails for the long video and every Short.",
+    )
+    if auto_loc_new != auto_loc_on:
+        db.set_setting("auto_global_localization", "1" if auto_loc_new else "0")
+
+    def _run_publish_all_job() -> Dict[str, Any]:
+        res_pa = publish_all_rendered(config=cfg, db=db)
+        slim = {
+            "finished_at": datetime.datetime.now().strftime("%d %b %H:%M"),
+            "published": len(res_pa.get("published") or []),
+            "failed": [f"{f.get('project_id')}: {f.get('error', '')[:120]}" for f in (res_pa.get("failed") or [])],
+            "skipped": len(res_pa.get("skipped") or []),
+            "stopped_for_quota": bool(res_pa.get("stopped_for_quota")),
+            "studio_pending": len(res_pa.get("studio_pending") or []),
+        }
+        db.set_setting("publish_all_last_result", json.dumps(slim, ensure_ascii=False))
+        return slim
+
+    pa_running = worker.is_running("publish_all_global")
+    pa_c1, pa_c2 = st.columns(2)
+    with pa_c1:
+        if st.button("📋 Preview", key="btn_publish_all_preview", use_container_width=True, help="Dry run: list videos & scheduled slots"):
+            with st.status("Scanning local + cloud renders...", expanded=False):
+                st.session_state["publish_all_preview"] = publish_all_rendered(config=cfg, db=db, dry_run=True)
+    with pa_c2:
+        if st.button(
+            "⏳ Publishing..." if pa_running else "🚀 Publish All",
+            key="btn_publish_all_run",
+            type="primary",
+            use_container_width=True,
+            disabled=pa_running,
+            help="Uploads every rendered video + Shorts to its channel & playlist with region-optimal publish-later times",
+        ):
+            worker.submit_task(
+                task_key="publish_all_global",
+                project_id="",
+                job_type="publish_all",
+                label="Publish All rendered videos",
+                fn=_run_publish_all_job,
+                persist_job=False,
+            )
+            st.toast("Publish All started in the background.", icon="🚀")
+            st.rerun()
+
+    pa_prev = st.session_state.get("publish_all_preview")
+    if pa_prev:
+        st.caption(f"{len(pa_prev.get('planned') or [])} ready · {len(pa_prev.get('skipped') or [])} skipped")
+        for row in (pa_prev.get("planned") or [])[:12]:
+            lbls = (row.get("schedule") or {}).get("labels") or {}
+            loc_ok = "✅" if (row.get("localization") or {}).get("complete") else "🌍"
+            st.caption(f"{loc_ok} **{row['channel_title'][:16]}** · {row['topic'][:28]} → {lbls.get('long') or lbls.get('main_short', '')}")
+    pa_last_raw = db.get_setting("publish_all_last_result", "")
+    if pa_last_raw:
+        try:
+            pa_last = json.loads(pa_last_raw)
+            st.caption(
+                f"Last run {pa_last.get('finished_at', '')}: ✅ {pa_last.get('published', 0)} published · "
+                f"⚠️ {len(pa_last.get('failed') or [])} failed"
+                + (" · ⛔ YouTube daily quota reached" if pa_last.get("stopped_for_quota") else "")
+            )
+            for f_msg in (pa_last.get("failed") or [])[:3]:
+                st.caption(f"• {f_msg}")
+        except Exception:
+            pass
+    try:
+        n_studio = len(list_pending_studio_tasks(db))
+    except Exception:
+        n_studio = 0
+    if n_studio:
+        st.info(
+            f"🎙️ {n_studio} uploaded video(s) still need per-language audio / subtitles / thumbnails in YouTube Studio. "
+            "In Antigravity, say **publish all** to finish them in the built-in browser."
+        )
 
     st.markdown("")
     if st.button("🔒 Lock Studio", use_container_width=True, key="btn_lock_studio"):
@@ -7336,7 +7442,7 @@ elif step == 3:
                         project_id=pid,
                         job_type="master_render",
                         label=f"Mythic Comic Studio: {a1.topic[:24]}" if is_comic_s3 else f"Nano Banana Animated: {a1.topic[:24]}",
-                        fn=run_agent3_media_pipeline,
+                        fn=run_agent3_with_global_localization,
                         kwargs={
                             "project_id": pid,
                             "agent1": a1,
@@ -7706,7 +7812,7 @@ elif step == 3:
                             project_id=pid,
                             job_type="master_render",
                             label=f"Assemble 3D Video: {a1.topic[:24]}",
-                            fn=run_agent3_media_pipeline,
+                            fn=run_agent3_with_global_localization,
                             kwargs={
                                 "project_id": pid,
                                 "agent1": a1,
@@ -7943,7 +8049,7 @@ elif step == 3:
                                 project_id=pid,
                                 job_type="master_render",
                                 label=f"Enrich Flow Video: {a1.topic[:32]}",
-                                fn=run_agent3_media_pipeline,
+                                fn=run_agent3_with_global_localization,
                                 kwargs={
                                     "project_id": pid,
                                     "agent1": a1,
@@ -8408,7 +8514,7 @@ elif step == 3:
                         project_id=pid,
                         job_type="master_render",
                         label=f"{'Resume' if resume_stitch else 'Create'} Video: {a1.topic[:32]}",
-                        fn=run_agent3_media_pipeline,
+                        fn=run_agent3_with_global_localization,
                         kwargs={
                             "project_id": pid,
                             "agent1": a1,

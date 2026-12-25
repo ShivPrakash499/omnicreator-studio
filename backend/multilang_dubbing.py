@@ -233,9 +233,33 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "english_mix_example_line": "जेव्हा तुम्ही light switch on करता, तेव्हा energy copper wire मधून नाही, तर आजूबाजूच्या electromagnetic field द्वारे bulb पर्यंत पोहोचते!",
         "rate": "+5%",
     },
+    "kn-IN": {
+        "code": "kn-IN",
+        "youtube_code": "kn",
+        "region": "India (Massive Volume)",
+        "label": "🇮🇳 Kannada / Kanglish (kn-IN)",
+        "native_name": "Kanglish (ಕನ್ನಡ + English)",
+        "edge_voice": "kn-IN-GaganNeural",
+        "edge_fallback": "kn-IN-SapnaNeural",
+        "prompt_name": "natural engaging Kannada written in Kannada script (ಕನ್ನಡ)",
+        "english_mix_prompt_name": "conversational Kanglish (modern spoken Kannada written in Kannada script naturally mixed with everyday English keywords in English script)",
+        "english_mix_example_hl": "ELECTRICITY Wire ಒಳಗೆ ಹೋಗಲ್ಲ!",
+        "english_mix_example_line": "ನೀವು light switch on ಮಾಡಿದಾಗ, energy copper wire ಒಳಗೆ ಅಲ್ಲ, ಸುತ್ತಲಿನ electromagnetic field ಮೂಲಕ bulb ಗೆ reach ಆಗುತ್ತೆ!",
+        "rate": "+4%",
+    },
 }
 
-INDIAN_DUB_LANG_CODES: Tuple[str, ...] = ("hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN")
+INDIAN_DUB_LANG_CODES: Tuple[str, ...] = ("hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN")
+
+# Channel localization policy (Shiv, Dec 2026):
+#   - US channels: English master + 12 global dubs = all 13 regions.
+#   - India channels: primary language + every Indian regional language (incl. Kannada).
+US_CHANNEL_DUB_TARGETS: Tuple[str, ...] = (
+    "de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT",
+    "es-MX", "pt-BR",
+    "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN",
+)
+INDIA_CHANNEL_REGIONAL_TARGETS: Tuple[str, ...] = INDIAN_DUB_LANG_CODES
 
 INDIAN_DUB_STYLES: Dict[str, str] = {
     "english_mix": "🇮🇳 English-Mix Hybrid (Hinglish · Tanglish · Tenglish · Benglish · Marathi+EN · Recommended)",
@@ -243,11 +267,11 @@ INDIAN_DUB_STYLES: Dict[str, str] = {
 }
 
 DUB_LANGUAGE_PRESETS: Dict[str, List[str]] = {
-    "🌍 All 13 Global Languages (MrBeast Full Pack)": list(GLOBAL_DUB_LANGUAGES.keys()),
+    "🌍 All 13 Global Languages (MrBeast Full Pack)": ["en-US", *US_CHANNEL_DUB_TARGETS],
     "💎 High-RPM Tier-1 (EN + Europe + LATAM)": ["en-US", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR"],
     "🇪🇺 Europe Only (High RPM)": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT"],
     "🌎 LATAM Only (ES-MX + PT-BR)": ["es-MX", "pt-BR"],
-    "🇮🇳 All 5 Indian Languages (HI / TA / TE / BN / MR)": ["hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
+    "🇮🇳 All 6 Indian Languages (HI / TA / TE / BN / MR / KN)": list(INDIAN_DUB_LANG_CODES),
 }
 
 
@@ -278,6 +302,8 @@ def infer_primary_dub_code(language_tone: str) -> str:
         return "bn-IN"
     if "marathi" in low or "मराठी" in low or "mr-in" in low:
         return "mr-IN"
+    if "kannada" in low or "ಕನ್ನಡ" in low or "kn-in" in low:
+        return "kn-IN"
     return "en-US"
 
 
@@ -313,7 +339,7 @@ def translate_project_for_dub_language(
     """
     Translates Title, Description (preserving chapter timestamps), Short hook, and every scene's
     narration individually with a strict speaking-duration budget so dubbing stays locked to visuals.
-    For Indian languages (`hi-IN`, `ta-IN`, `te-IN`, `bn-IN`, `mr-IN`), `indian_style="english_mix"`
+    For Indian languages (`hi-IN`, `ta-IN`, `te-IN`, `bn-IN`, `mr-IN`, `kn-IN`), `indian_style="english_mix"`
     uses high-retention conversational Regional + English hybrid code-mixing (Hinglish, Tanglish,
     Tenglish, Benglish, Marathi+English) in both written metadata/captions and spoken narration!
     """
@@ -814,6 +840,7 @@ def _mix_dub_master_numpy_and_encode_m4a(
     dst_m4a: Path,
     *,
     duck_db: float = -13.5,
+    insert_segment: Optional[Tuple[int, np.ndarray]] = None,
 ) -> float:
     """
     Ultra-fast vectorized broadcast master mix (<0.2s for a full 6-minute video — ~500x faster than
@@ -877,6 +904,16 @@ def _mix_dub_master_numpy_and_encode_m4a(
         ramp = np.linspace(0.0, 1.0, fade_e, dtype=np.float64)
         mix[:fade_e] *= ramp
         mix[-fade_e:] *= ramp[::-1]
+
+    # Language-neutral segment (e.g. 3s Channel Theme Intro bumper) spliced at its exact sample position
+    # so the dubbed track stays frame-locked to the final 16:9 master which also contains that bumper.
+    if insert_segment is not None:
+        ins_pos, ins_pcm = insert_segment
+        ins_arr = np.asarray(ins_pcm, dtype=np.float64)
+        if ins_arr.size > 0:
+            pos_c = max(0, min(int(ins_pos), mix.size))
+            mix = np.concatenate([mix[:pos_c], ins_arr, mix[pos_c:]])
+            n_total = mix.size
 
     pcm_bytes = np.clip(np.round(mix * 32767.0), -32767, 32767).astype("<i2").tobytes()
 
@@ -1048,7 +1085,7 @@ def translate_thumbnail_copy_batch(
             lang_specs.append({"code": c, "language": meta["prompt_name"]})
 
     indian_mix_note = (
-        "\nINDIAN LANGUAGES RULE (hi-IN, ta-IN, te-IN, bn-IN, mr-IN): "
+        "\nINDIAN LANGUAGES RULE (hi-IN, ta-IN, te-IN, bn-IN, mr-IN, kn-IN): "
         "Use natural Hybrid English + Native Script (Hinglish, Tanglish, Tenglish, Benglish, Marathi+English)! "
         "Mix 1–2 punchy UPPERCASE English keywords (like ELECTRICITY, WIRE, SCIENCE, REAL TRUTH) with 1–2 crisp native-script words "
         "in `headline` and `subline`, and use crisp modern English for `badge` (e.g. `3D SCIENCE`, `3D PHYSICS`, `3D EXPLAINED`).\n"
@@ -1436,6 +1473,38 @@ def generate_multilang_dub_pack(
         cursor += locked_d
         total_exact_samples += n_smp
 
+    # 1b. Language-neutral Channel Theme Intro bumper: the final 16:9 master inserts it between Scene 1 (Hook)
+    # and Scene 2, so splice the exact same audio segment into every dub to keep 100% frame-lock.
+    intro_insert: Optional[Tuple[int, np.ndarray]] = None
+    intro_shift_sec = 0.0
+    first_scene_idx = int(agent2.scenes[0].scene_index) if agent2.scenes else -1
+    intro_dur_cfg = float(getattr(agent3, "intro_bumper_duration_sec", 0.0) or 0.0)
+    is_long_master = bool(str(agent3.video_16x9_path or "").strip()) and getattr(agent3, "video_format", "long_and_short") != "short_only"
+    if intro_dur_cfg > 0.05 and is_long_master and len(agent2.scenes) >= 2:
+        ins_pos = int(scene_exact_samples.get(first_scene_idx, 0))
+        intro_frames = max(1, int(round(intro_dur_cfg * fps)))
+        intro_samples = int(round(intro_frames * (float(_DUB_SR) / float(fps))))
+        intro_pcm = np.zeros(intro_samples, dtype=np.float64)
+        intro_src_candidates = [
+            proj_dir / "renders" / "master_audio_16x9.wav",
+            Path(str(agent3.video_16x9_path or "")),
+        ]
+        for src_p in intro_src_candidates:
+            try:
+                if not (src_p.is_file() and src_p.stat().st_size > 4096):
+                    continue
+                src_pcm = _read_wav_pcm_int16(src_p) if src_p.suffix.lower() == ".wav" else np.zeros(0, dtype=np.int16)
+                if src_pcm.size == 0:
+                    src_pcm = _decode_audio_to_pcm24k_numpy(src_p)
+                seg = src_pcm[ins_pos : ins_pos + intro_samples]
+                if seg.size > 0:
+                    intro_pcm[: seg.size] = seg.astype(np.float64) / 32768.0
+                    break
+            except Exception as exc:
+                logger.debug("Intro bumper audio extraction skipped from %s: %s", src_p, exc)
+        intro_insert = (ins_pos, intro_pcm)
+        intro_shift_sec = intro_samples / float(_DUB_SR)
+
     # 2. Pre-load shared continuous BGM stem ONCE into NumPy RAM (tiled smoothly to exact length!)
     bgm_path = Path(agent3.bgm_stem_path) if agent3.bgm_stem_path else (audio_dir / "topic_film_score_bgm.wav")
     bgm_full = np.zeros(total_exact_samples, dtype=np.float64)
@@ -1507,7 +1576,8 @@ def generate_multilang_dub_pack(
     manifest["project_id"] = project_id
     manifest["primary_language"] = agent1.language_tone
     manifest["primary_youtube_code"] = infer_youtube_default_language(agent1.language_tone)
-    manifest["total_duration_sec"] = round(cursor, 2)
+    manifest["total_duration_sec"] = round(cursor + intro_shift_sec, 2)
+    manifest["intro_bumper_sec"] = round(intro_shift_sec, 3)
 
     total_langs = len(valid_codes)
     completed_cnt = 0
@@ -1529,10 +1599,12 @@ def generate_multilang_dub_pack(
             and ex
             and ex.get("indian_style", "pure_native") != indian_style
         )
+        needs_intro_resync = bool(intro_insert is not None and ex and not ex.get("intro_synced"))
         if (
             skip_existing
             and not needs_retranslate
             and not indian_style_changed
+            and not needs_intro_resync
             and ex
             and ex_m4a is not None
             and ex_m4a.is_file()
@@ -1572,6 +1644,24 @@ def generate_multilang_dub_pack(
             tr.setdefault("thumbnail_headline", agent1.thumbnail_hook_headline or "")
             tr.setdefault("thumbnail_badge", agent1.thumbnail_badge_label or "")
             tr.setdefault("indian_style", indian_style if lcode in INDIAN_DUB_LANG_CODES else "pure_native")
+            tr.setdefault("short_hook", agent1.short_hook_script or "")
+            # Frontier workflows return `scene_texts` keyed by string scene index -> normalize to int `scenes` map
+            raw_scene_texts = pre_tr.get("scene_texts") or {}
+            norm_scenes: Dict[int, str] = {}
+            if isinstance(raw_scene_texts, dict):
+                for k_s, v_s in raw_scene_texts.items():
+                    try:
+                        if str(v_s or "").strip():
+                            norm_scenes[int(k_s)] = str(v_s).strip()
+                    except (TypeError, ValueError):
+                        continue
+            elif isinstance(raw_scene_texts, list):
+                for it_s in raw_scene_texts:
+                    if isinstance(it_s, dict) and it_s.get("scene_index") is not None and str(it_s.get("text") or "").strip():
+                        norm_scenes[int(it_s["scene_index"])] = str(it_s["text"]).strip()
+            tr["scenes"] = {
+                int(sc.scene_index): norm_scenes.get(int(sc.scene_index), sc.voiceover_text) for sc in agent2.scenes
+            }
         else:
             tr = translate_project_for_dub_language(
             agent1,
@@ -1591,7 +1681,8 @@ def generate_multilang_dub_pack(
             idx = int(sc.scene_index)
             tr_txt = tr["scenes"].get(idx, sc.voiceover_text)
             scene_items.append((idx, tr_txt, scene_durs[idx], scene_exact_samples[idx]))
-            srt_segments.append((scene_offsets[idx], scene_offsets[idx] + scene_durs[idx], tr_txt))
+            sh = intro_shift_sec if (intro_insert is not None and idx != first_scene_idx) else 0.0
+            srt_segments.append((scene_offsets[idx] + sh, scene_offsets[idx] + sh + scene_durs[idx], tr_txt))
 
         voice_full, voice_eng = _batch_synthesize_language_voice_pcm(
             scene_items,
@@ -1608,6 +1699,7 @@ def generate_multilang_dub_pack(
             foley_full,
             m4a_path,
             duck_db=bgm_duck_db,
+            insert_segment=intro_insert,
         )
 
         srt_path = lang_dir / f"dub_{lcode}.srt"
@@ -1640,6 +1732,7 @@ def generate_multilang_dub_pack(
             "m4a_path": str(m4a_path),
             "srt_path": str(srt_path),
             "remux_mp4_path": remux_mp4_str,
+            "intro_synced": True,
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
