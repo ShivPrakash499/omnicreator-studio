@@ -10,6 +10,7 @@ Typed state contracts flowing cleanly across all 4 sequential agents:
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -47,6 +48,35 @@ class SeriesBible(BaseModel):
     planned_episodes: List[Dict[str, Any]] = Field(default_factory=list)
     episode_summaries: List[Dict[str, Any]] = Field(default_factory=list)
     locked_toddler_voice: Optional[Dict[str, Any]] = None
+
+    @field_validator("episode_summaries", mode="before")
+    @classmethod
+    def _coerce_episode_summaries(cls, value: Any) -> List[Dict[str, Any]]:
+        if not value or not isinstance(value, list):
+            return []
+        ep_re = re.compile(r"^Ep(?:isode)?\s*(\d+)(?:\s*\(([^)]+)\))?\s*:\s*(.*)$", re.IGNORECASE | re.DOTALL)
+        out: List[Dict[str, Any]] = []
+        for idx, item in enumerate(value, start=1):
+            if isinstance(item, dict):
+                out.append(item)
+            elif isinstance(item, str):
+                raw = item.strip()
+                if not raw:
+                    continue
+                m = ep_re.match(raw)
+                if m:
+                    out.append({
+                        "episode_number": int(m.group(1)),
+                        "project_id": (m.group(2) or "").strip(),
+                        "summary": (m.group(3) or "").strip(),
+                    })
+                else:
+                    out.append({
+                        "episode_number": idx,
+                        "project_id": "",
+                        "summary": raw,
+                    })
+        return out
 
 
 # ==============================================================================
