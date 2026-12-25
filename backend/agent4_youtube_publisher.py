@@ -2486,8 +2486,11 @@ def push_youtube_localizations_and_captions(
         boundary = f"omni_cap_{uuid.uuid4().hex[:12]}"
         for _lcode, entry in target_entries:
             yt_code = str(entry.get("youtube_code") or "").strip()
-            srt_p = Path(str(entry.get("srt_path") or ""))
-            if not yt_code or not srt_p.exists() or srt_p.stat().st_size < 10:
+            srt_raw = str(entry.get("srt_path") or "").strip()
+            if not yt_code or not srt_raw:
+                continue
+            srt_p = Path(srt_raw)
+            if not srt_p.is_file() or srt_p.stat().st_size < 10:
                 continue
             srt_bytes = srt_p.read_bytes()
             cap_name = str(entry.get("native_name") or yt_code)[:60]
