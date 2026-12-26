@@ -185,43 +185,47 @@ async function closeOpenLanguageDialogs(page) {
   } catch {}
 }
 
-let activeConfirmedChannelId = "";
+async function gotoTranslationsEnsureChannel(page, { videoId, channelId, channelTitle, channelHandle }) {
+  const translationsUrl = `https://studio.youtube.com/video/${videoId}/translations?hl=en`;
+  await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
+  await sleep(2800);
 
-async function ensureActiveChannel(page, { channelId, channelTitle, channelHandle }) {
-  if (!channelId && !channelTitle && !channelHandle) return true;
-
-  if (channelId && (activeConfirmedChannelId === channelId || page.url().includes(`/channel/${channelId}`))) {
-    activeConfirmedChannelId = channelId;
-    return true;
+  // Guard against any late SPA redirect from a prior Studio page
+  if (!page.url().includes(`/video/${videoId}`) && !isGoogleLoginUrl(page.url())) {
+    await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
+    await sleep(2800);
   }
 
-  if (channelId) {
-    await page.goto(`https://studio.youtube.com/channel/${channelId}?hl=en`, {
-      waitUntil: "domcontentloaded",
-      timeout: 35000,
-    });
-    await page.locator("button#avatar-btn, #avatar-btn, ytcp-button:has-text(\"Switch account\")").first().waitFor({ state: "visible", timeout: 15000 }).catch(() => {});
-    await sleep(1800);
-    if (isGoogleLoginUrl(page.url())) return false;
-    let hasPermError = false;
-    try {
-      hasPermError = await page.evaluate(() => {
-        const txt = (document.body?.innerText || "").toLowerCase();
-        return (
-          txt.includes("don't have permission") ||
-          txt.includes("do not have permission") ||
-          txt.includes("oops, you don't have permission")
-        );
-      });
-    } catch {
-      await sleep(2000);
-    }
-    if (!hasPermError && page.url().includes(`/channel/${channelId}`)) {
-      activeConfirmedChannelId = channelId;
-      return true;
-    }
+  let needsSwitch = false;
+  try {
+    needsSwitch = await page.evaluate((vid) => {
+      const txt = (document.body?.innerText || "").toLowerCase();
+      return (
+        txt.includes("don't have permission") ||
+        txt.includes("do not have permission") ||
+        txt.includes("oops, you don't have permission") ||
+        (!location.href.includes(`/video/${vid}`) && txt.includes("switch account"))
+      );
+    }, videoId);
+  } catch {
+    await sleep(1500);
   }
 
+  if (needsSwitch && (channelId || channelTitle || channelHandle)) {
+    await switchBrandAccount(page, { channelId, channelTitle, channelHandle });
+    await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
+    await sleep(2800);
+  }
+
+  await page
+    .locator("ytcp-table-header .cell-header, ytgn-video-translation-row")
+    .first()
+    .waitFor({ state: "visible", timeout: 25000 })
+    .catch(() => {});
+  await sleep(1400);
+}
+
+async function switchBrandAccount(page, { channelId, channelTitle, channelHandle }) {
   emitProgress({ event: "switching_channel", channelId, channelTitle, channelHandle });
 
   const directSwitchBtn = page
@@ -270,8 +274,7 @@ async function ensureActiveChannel(page, { channelId, channelTitle, channelHandl
   );
 
   if (clicked) {
-    await sleep(4200);
-    if (channelId) activeConfirmedChannelId = channelId;
+    await sleep(4500);
   }
   return clicked;
 }
@@ -670,20 +673,12 @@ async function processVideoJob(page, videoJob, { force = false } = {}) {
     language_count: languages.length,
   });
 
-  await ensureActiveChannel(page, {
+  await gotoTranslationsEnsureChannel(page, {
+    videoId: video_id,
     channelId: channel_id,
     channelTitle: channel_title,
     channelHandle: channel_handle,
   });
-
-  const translationsUrl = `https://studio.youtube.com/video/${video_id}/translations?hl=en`;
-  await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
-  await page
-    .locator("ytcp-table-header .cell-header, ytgn-video-translation-row")
-    .first()
-    .waitFor({ state: "visible", timeout: 25000 })
-    .catch(() => {});
-  await sleep(1800);
   await closeOpenLanguageDialogs(page);
 
   const tableInfo = await inspectTranslationsTable(page);
