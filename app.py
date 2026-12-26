@@ -2032,75 +2032,110 @@ with st.sidebar:
             st.session_state["_sb_studio_pending_cache"] = (_sp_now, n_studio)
     except Exception:
         n_studio = 0
+    from backend.studio_dub_uploader import (
+        is_external_chrome_available,
+        launch_studio_chrome_login,
+        upload_pending_studio_dubs,
+    )
+
+    st.markdown("---")
+    st.markdown("### 🎙️ Studio Dubs & SRT")
     if n_studio:
-        from backend.studio_dub_uploader import (
-            is_external_chrome_available,
-            launch_studio_chrome_login,
-            upload_pending_studio_dubs,
-        )
-
         st.info(
-            f"🎙️ {n_studio} uploaded video(s) still need per-language audio / subtitles / thumbnails in YouTube Studio."
+            f"🎙️ {n_studio} uploaded video(s) have pending per-language audio / subtitles / thumbnails."
         )
-        _sb_dub_key = "studio_dub_upload_global"
-        _sb_dub_running = worker.is_running(_sb_dub_key)
-        if _sb_dub_running:
-            _sb_dp = getattr(worker, "get_task_progress", lambda _k: None)(_sb_dub_key) or {}
-            st.progress(max(0.02, min(1.0, max(2, int(_sb_dp.get("pct") or 5)) / 100.0)))
-            st.caption(str(_sb_dp.get("message") or "Uploading dubs, .srt & thumbnails via external Chrome..."))
-        else:
-            _sb_dres = getattr(worker, "get_task_result", lambda _k: None)(_sb_dub_key)
-            if isinstance(_sb_dres, dict):
-                if _sb_dres.get("ok"):
-                    st.success(f"✅ {_sb_dres.get('message', 'Studio dub upload complete!')}")
-                elif _sb_dres.get("needs_login"):
-                    st.warning("🔑 External Chrome needs one-time Google Sign-In — click **Sign In Chrome** below.")
-                elif _sb_dres.get("error"):
-                    st.warning(f"⚠️ {_sb_dres['error'][:200]}")
+    else:
+        st.caption("Auto-upload `.m4a` dubbed audio, `.srt` subtitles & localized thumbnails to YouTube Studio.")
 
-        if is_external_chrome_available():
-            _dc1, _dc2 = st.columns([1.45, 1.0])
-            with _dc1:
-                if st.button(
-                    "⏳ Uploading Dubs..." if _sb_dub_running else "🤖 Auto-Upload Dubs (Chrome)",
-                    key="btn_sb_auto_upload_dubs",
-                    type="primary",
-                    use_container_width=True,
-                    disabled=_sb_dub_running,
-                    help="Drives external Google Chrome via Playwright CDP to upload all pending .m4a dubs, .srt captions & localized thumbnails ($0 API quota).",
-                ):
-                    st.session_state.pop("_sb_studio_pending_cache", None)
+    _sb_dub_key = "studio_dub_upload_global"
+    _sb_dub_running = worker.is_running(_sb_dub_key)
+    if _sb_dub_running:
+        _sb_dp = getattr(worker, "get_task_progress", lambda _k: None)(_sb_dub_key) or {}
+        st.progress(max(0.02, min(1.0, max(2, int(_sb_dp.get("pct") or 5)) / 100.0)))
+        st.caption(str(_sb_dp.get("message") or "Uploading dubs, .srt & thumbnails..."))
+    else:
+        _sb_dres = getattr(worker, "get_task_result", lambda _k: None)(_sb_dub_key)
+        if isinstance(_sb_dres, dict):
+            if _sb_dres.get("ok"):
+                st.success(f"✅ {_sb_dres.get('message', 'Studio dub upload complete!')}")
+            elif _sb_dres.get("needs_login"):
+                st.warning("🔑 External Chrome needs one-time Google Sign-In — click **Sign In Chrome** below.")
+            elif _sb_dres.get("error"):
+                st.warning(f"⚠️ {_sb_dres['error'][:200]}")
 
-                    def _run_sb_dub_upload() -> Dict[str, Any]:
-                        def _cb(p_i: int, m_i: str) -> None:
-                            worker.set_task_progress(_sb_dub_key, p_i, m_i)
+    if is_external_chrome_available():
+        _dc1, _dc2 = st.columns([1.45, 1.0])
+        with _dc1:
+            if st.button(
+                "⏳ Uploading Dubs..." if _sb_dub_running else "🤖 Auto-Upload Dubs (Chrome)",
+                key="btn_sb_auto_upload_dubs",
+                type="primary",
+                use_container_width=True,
+                disabled=_sb_dub_running,
+                help="Drives external Google Chrome on your Mac via Playwright CDP to upload all pending .m4a dubs, .srt captions & localized thumbnails ($0 API quota).",
+            ):
+                st.session_state.pop("_sb_studio_pending_cache", None)
 
-                        return upload_pending_studio_dubs(config=cfg, db=db, progress_cb=_cb)
+                def _run_sb_dub_upload() -> Dict[str, Any]:
+                    def _cb(p_i: int, m_i: str) -> None:
+                        worker.set_task_progress(_sb_dub_key, p_i, m_i)
 
-                    worker.submit_task(
-                        task_key=_sb_dub_key,
-                        project_id="",
-                        job_type="studio_dub_upload",
-                        label="Auto-Upload Pending Studio Dubs",
-                        fn=_run_sb_dub_upload,
-                        persist_job=False,
-                    )
-                    st.toast("External Chrome Studio Dub Uploader started!", icon="🤖")
-                    st.rerun()
-            with _dc2:
-                if st.button(
-                    "🔑 Sign In Chrome",
-                    key="btn_sb_chrome_login",
-                    use_container_width=True,
-                    disabled=_sb_dub_running,
-                    help="Opens persistent external Chrome profile (~/.omni-studio-chrome) on studio.youtube.com for one-time manual Google sign-in.",
-                ):
-                    with st.spinner("Opening external Chrome — please sign into YouTube Studio..."):
-                        _lres = launch_studio_chrome_login(timeout_sec=240)
-                    if _lres.get("ok"):
-                        st.success("✅ External Chrome signed into YouTube Studio!")
-                    else:
-                        st.warning(str(_lres.get("message") or _lres.get("error") or "Sign-in incomplete."))
+                    return upload_pending_studio_dubs(config=cfg, db=db, progress_cb=_cb)
+
+                worker.submit_task(
+                    task_key=_sb_dub_key,
+                    project_id="",
+                    job_type="studio_dub_upload",
+                    label="Auto-Upload Pending Studio Dubs",
+                    fn=_run_sb_dub_upload,
+                    persist_job=False,
+                )
+                st.toast("External Chrome Studio Dub Uploader started!", icon="🤖")
+                st.rerun()
+        with _dc2:
+            if st.button(
+                "🔑 Sign In Chrome",
+                key="btn_sb_chrome_login",
+                use_container_width=True,
+                disabled=_sb_dub_running,
+                help="Opens persistent external Chrome profile (~/.omni-studio-chrome) on studio.youtube.com for one-time manual Google sign-in.",
+            ):
+                with st.spinner("Opening external Chrome — please sign into YouTube Studio..."):
+                    _lres = launch_studio_chrome_login(timeout_sec=240)
+                if _lres.get("ok"):
+                    st.success("✅ External Chrome signed into YouTube Studio!")
+                else:
+                    st.warning(str(_lres.get("message") or _lres.get("error") or "Sign-in incomplete."))
+    else:
+        if st.button(
+            "⏳ Pushing .SRT Captions..." if _sb_dub_running else "📝 Push Pending .SRT Captions (API)",
+            key="btn_sb_api_captions_only",
+            use_container_width=True,
+            disabled=_sb_dub_running,
+            help="Pushes pending regional .srt captions directly via YouTube Data API v3 (youtube.force-ssl).",
+        ):
+            st.session_state.pop("_sb_studio_pending_cache", None)
+
+            def _run_sb_api_caps() -> Dict[str, Any]:
+                def _cb_c(p_i: int, m_i: str) -> None:
+                    worker.set_task_progress(_sb_dub_key, p_i, m_i)
+
+                return upload_pending_studio_dubs(api_captions_only=True, config=cfg, db=db, progress_cb=_cb_c)
+
+            worker.submit_task(
+                task_key=_sb_dub_key,
+                project_id="",
+                job_type="studio_dub_upload",
+                label="Push Pending .SRT Captions (API)",
+                fn=_run_sb_api_caps,
+                persist_job=False,
+            )
+            st.toast("Pushing pending .srt captions via YouTube Data API...", icon="📝")
+            st.rerun()
+        st.caption(
+            "💡 **External Chrome Login & `.m4a` Audio Upload** run on your local Mac (`onebillionviews.streamlit.app` runs in the cloud and cannot open Chrome on your Mac). "
+            "Open **[http://localhost:8501](http://localhost:8501)** on your Mac to use **🔑 Sign In Chrome** & **🤖 Auto-Upload Dubs**."
+        )
 
     st.markdown("")
     if st.button("🔒 Lock Studio", use_container_width=True, key="btn_lock_studio"):
