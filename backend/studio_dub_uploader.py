@@ -51,6 +51,19 @@ _UPLOADER_MJS = _REPO_ROOT / "threejs_studio" / "studio_dub_uploader.mjs"
 _DEFAULT_CHROME_PROFILE = Path.home() / ".omni-studio-chrome" / "chrome-profile"
 
 
+def _resolve_abs_file(raw_path: Any) -> Optional[Path]:
+    s = str(raw_path or "").strip()
+    if not s:
+        return None
+    p = Path(s)
+    if p.is_file():
+        return p.resolve()
+    p_repo = _REPO_ROOT / s
+    if p_repo.is_file():
+        return p_repo.resolve()
+    return None
+
+
 def _resolve_node_binary() -> str:
     env_node = os.getenv("NODE_BINARY", "").strip()
     if env_node and Path(env_node).exists():
@@ -255,7 +268,7 @@ def upload_pending_studio_dubs(
     if project_id:
         ensure_project_publish_manifest_seeded(project_id, db=database)
 
-    candidates = [database.get_project(project_id)] if project_id else database.list_projects(limit=200)
+    raw_rows = [database.get_project(project_id)] if project_id else database.list_projects(limit=2000)
     video_jobs: List[Dict[str, Any]] = []
     api_pushed_captions: List[Dict[str, Any]] = []
     quota_stopped_api = False
@@ -263,23 +276,31 @@ def upload_pending_studio_dubs(
     chrome_ok = is_external_chrome_available() and _UPLOADER_MJS.is_file() and not api_captions_only
     run_api_captions = bool(api_captions_only or push_api_captions_first or not chrome_ok)
 
-    for rec in candidates:
-        if not rec:
+    for row in raw_rows:
+        if not row:
             continue
-        pid = str(rec.get("id") or "")
-        ch_id = str(rec.get("target_channel_id") or "").strip()
-        ch_title = str(rec.get("target_channel_title") or "").strip()
-        if filt_low and filt_low not in ch_id.lower() and filt_low not in ch_title.lower():
+        pid = str(row.get("id") or "")
+        if not pid:
+            continue
+        # CRITICAL: `list_projects()` returns summary rows without `agent1_data` / `agent3_data`!
+        rec = row if ("agent3_data" in row and row.get("agent3_data") is not None) else (database.get_project(pid) or {})
+        if not rec:
             continue
 
         pdir_str = str((rec.get("agent3_data") or {}).get("project_dir") or "").strip()
         if not pdir_str:
             continue
-        pdir = Path(pdir_str)
+        pdir_raw = Path(pdir_str)
+        pdir = pdir_raw if pdir_raw.is_absolute() else (_REPO_ROOT / pdir_raw)
         pub_man = load_publish_manifest(pdir)
         if not pub_man.get("videos"):
             pub_man = ensure_project_publish_manifest_seeded(pid, db=database) or {}
         if not pub_man.get("videos"):
+            continue
+
+        ch_id = str(rec.get("target_channel_id") or pub_man.get("channel_id") or "").strip()
+        ch_title = str(rec.get("target_channel_title") or pub_man.get("channel_title") or "").strip()
+        if filt_low and filt_low not in ch_id.lower() and filt_low not in ch_title.lower():
             continue
 
         dub_man = load_project_dub_manifest(pdir)
@@ -308,9 +329,8 @@ def upload_pending_studio_dubs(
                     lc
                     for lc, t in st_tasks.items()
                     if not t.get("is_primary")
-                    and (force or t.get("subtitle") == "pending")
-                    and t.get("srt_path")
-                    and Path(str(t["srt_path"])).is_file()
+                    and (force or t.get("subtitle") in ("pending", "failed"))
+                    and _resolve_abs_file(t.get("srt_path")) is not None
                 ]
                 if pending_sub_langs:
                     _report(10, f"Pushing {len(pending_sub_langs)} .srt caption(s) via YouTube Data API for {vid} ({role})...")
@@ -347,23 +367,23 @@ def upload_pending_studio_dubs(
                     if t.get("subtitle") == "pending":
                         mark_studio_task(pid, role, lc, "subtitle", "auto_default", note="Auto-generated default video language", db=database)
                     continue
+                aud_abs = _resolve_abs_file(t.get("audio_path"))
+                srt_abs = _resolve_abs_file(t.get("srt_path"))
+                th_abs = _resolve_abs_file(t.get("thumb_path"))
                 up_aud = bool(
                     "audio" in allowed_items
-                    and (force or t.get("audio") == "pending")
-                    and t.get("audio_path")
-                    and Path(str(t["audio_path"])).is_file()
+                    and (force or t.get("audio") in ("pending", "failed"))
+                    and aud_abs is not None
                 )
                 up_sub = bool(
                     "subtitle" in allowed_items
-                    and (force or t.get("subtitle") == "pending")
-                    and t.get("srt_path")
-                    and Path(str(t["srt_path"])).is_file()
+                    and (force or t.get("subtitle") in ("pending", "failed"))
+                    and srt_abs is not None
                 )
                 up_th = bool(
                     "thumbnail" in allowed_items
-                    and (force or t.get("thumbnail") == "pending")
-                    and t.get("thumb_path")
-                    and Path(str(t["thumb_path"])).is_file()
+                    and (force or t.get("thumbnail") in ("pending", "failed"))
+                    and th_abs is not None
                 )
                 if not (up_aud or up_sub or up_th):
                     continue
@@ -372,9 +392,9 @@ def upload_pending_studio_dubs(
                         "lang_code": lc,
                         "is_primary": False,
                         "studio_language": t.get("studio_language") or STUDIO_LANGUAGE_NAMES.get(lc, lc),
-                        "audio_path": str(t.get("audio_path") or ""),
-                        "srt_path": str(t.get("srt_path") or ""),
-                        "thumb_path": str(t.get("thumb_path") or ""),
+                        "audio_path": str(aud_abs) if aud_abs else "",
+                        "srt_path": str(srt_abs) if srt_abs else "",
+                        "thumb_path": str(th_abs) if th_abs else "",
                         "upload_audio": up_aud,
                         "upload_subtitle": up_sub,
                         "upload_thumbnail": up_th,
@@ -508,8 +528,12 @@ def upload_pending_studio_dubs(
     done_cnt = 0
     unavail_cnt = 0
     fail_cnt = 0
+    video_errors: List[str] = []
     detailed_items: List[Dict[str, Any]] = []
     for vr in parsed_res.get("videos") or []:
+        if vr.get("error"):
+            fail_cnt += 1
+            video_errors.append(f"{vr.get('video_id')}: {vr.get('error')}")
         for it in vr.get("items") or []:
             st_val = str(it.get("status") or "failed")
             note_val = str(it.get("note") or "")
@@ -531,6 +555,7 @@ def upload_pending_studio_dubs(
                 fail_cnt += 1
 
     _report(100, f"Studio upload complete: {done_cnt} uploaded, {unavail_cnt} unavailable, {fail_cnt} failed.")
+    err_suffix = f" Errors: {'; '.join(video_errors[:3])}" if video_errors else ""
     return {
         "ok": fail_cnt == 0,
         "mode": "external_chrome_playwright",
@@ -540,12 +565,15 @@ def upload_pending_studio_dubs(
         "browser_items_done": done_cnt,
         "browser_items_unavailable": unavail_cnt,
         "browser_items_failed": fail_cnt,
+        "video_errors": video_errors,
         "items": detailed_items,
+        "error": "; ".join(video_errors[:3]) if (fail_cnt > 0 and video_errors) else "",
         "message": (
             f"Uploaded {done_cnt} Studio item(s) across {len(parsed_res.get('videos') or [])} video(s)"
             + (f" (+ {len(api_pushed_captions)} API caption(s))" if api_pushed_captions else "")
             + (f", {unavail_cnt} unavailable on format/channel" if unavail_cnt else "")
             + (f", {fail_cnt} failed" if fail_cnt else "")
             + "."
+            + err_suffix
         ),
     }

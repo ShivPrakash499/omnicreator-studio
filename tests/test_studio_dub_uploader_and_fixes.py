@@ -258,7 +258,8 @@ class StudioDubUploaderAndBugfixTests(unittest.TestCase):
             patch("backend.studio_dub_uploader.is_external_chrome_available", return_value=True),
             patch("subprocess.Popen", return_value=fake_proc),
         ):
-            res = upload_pending_studio_dubs(project_id=pid, db=self.db)
+            # Call with project_id=None (Sidebar global scan via db.list_projects() summary rows!)
+            res = upload_pending_studio_dubs(project_id=None, db=self.db)
 
         self.assertTrue(res["ok"])
         self.assertEqual(res["browser_items_done"], 3)
