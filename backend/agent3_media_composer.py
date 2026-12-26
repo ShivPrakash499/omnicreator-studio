@@ -1431,6 +1431,33 @@ def generate_scene_keyframe_image(
                 _time.sleep(backoff_s)
                 continue
             break
+
+        # Final Vertex fallback: Imagen 3 (`imagen-3.0-generate-002`) when all Gemini Nano Banana tiers hit 429/empty
+        if not output_png.exists():
+            try:
+                _pace_vertex_image_call(1.2)
+                client = get_genai_client(config.gemini_api_key, location="global")
+                im_prompt = f"{char_note} {kf_prompt}".strip() if char_note else kf_prompt
+                im_resp = client.models.generate_images(
+                    model="imagen-3.0-generate-002",
+                    prompt=im_prompt,
+                    config=genai_types.GenerateImagesConfig(
+                        number_of_images=1,
+                        aspect_ratio=aspect_ratio,
+                    ),
+                )
+                for gen_im in getattr(im_resp, "generated_images", []) or []:
+                    im_obj = getattr(gen_im, "image", None)
+                    raw_im = getattr(im_obj, "image_bytes", None)
+                    if raw_im and len(bytes(raw_im)) > 8192:
+                        output_png.write_bytes(bytes(raw_im))
+                        _record_paid_api_spend(project_id, "scene_keyframe", 0.04, model="imagen-3.0-generate-002", database=database)
+                        return output_png, "vertex_imagen(imagen-3.0-generate-002)"
+            except BudgetLimitExceededError:
+                raise
+            except Exception as im_exc:
+                last_err = f"{last_err}; imagen-3.0-generate-002: {im_exc}" if last_err else f"imagen-3.0-generate-002: {im_exc}"
+                logger.info("Scene %d Imagen 3 fallback skipped: %s", scene.scene_index, im_exc)
     else:
         try:
             client = get_genai_client(config.gemini_api_key)
@@ -4349,16 +4376,11 @@ def run_agent3_media_pipeline(
     )
     out_dict = out.model_dump()
     database.update_project_stage(project_id, status="step3_rendered", agent3_data=out_dict)
-    # Persist rendered deliverables in background to the user's private Google Cloud bucket
+    # Persist rendered deliverables in background to GCS + Google Drive (if connected)
     try:
-        from storage.cloud_sync import upload_project_renders_to_gcs
+        from storage.cloud_sync import upload_project_to_all_clouds
 
-        threading.Thread(
-            target=upload_project_renders_to_gcs,
-            args=(project_id, out_dict),
-            daemon=True,
-            name=f"gcs_renders_{project_id[:12]}",
-        ).start()
+        upload_project_to_all_clouds(project_id, out_dict, db=database, blocking=False)
     except Exception:
         pass
     return out

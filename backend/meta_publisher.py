@@ -509,29 +509,99 @@ def publish_facebook_long_video(
     *,
     page_id: str,
     page_access_token: str,
-    video_path: Path,
+    video_path: Optional[Path] = None,
     title: str,
     description: str = "",
     thumbnail_path: Optional[Path] = None,
     publish_mode: str = "published",  # "published" | "scheduled" | "draft"
     scheduled_publish_at_iso: Optional[str] = None,
+    cloud_video_url: Optional[str] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     timeout: float = 180.0,
 ) -> Dict[str, Any]:
     """
     Uploads a full-length 16:9 HD `.mp4` directly to a Facebook Page via Meta's
-    chunked Resumable Video Upload API (`graph-video.facebook.com/v22.0/{page_id}/videos`).
+    server-to-server `file_url` cloud pull (when `cloud_video_url` is provided) OR
+    32 MB chunked Resumable Video Upload API (`graph-video.facebook.com/v22.0/{page_id}/videos`).
     """
-    vpath = Path(video_path)
-    if not vpath.exists() or vpath.stat().st_size < 8192:
-        raise MetaPublishError(f"Video file not found or empty: {vpath}")
-    file_size = vpath.stat().st_size
     endpoint = f"{META_GRAPH_VIDEO_BASE}/{page_id.strip()}/videos"
+    mode = (publish_mode or "published").strip().lower()
 
     def _report(pct: int, msg: str) -> None:
         logger.info("[FB Long %s] %d%% — %s", page_id, pct, msg)
         if progress_cb:
             progress_cb(pct, msg)
+
+    def _attach_fb_thumb(vid: str) -> bool:
+        if not (thumbnail_path and Path(thumbnail_path).exists() and vid):
+            return False
+        try:
+            _report(94, "Uploading custom 16:9 cover thumbnail to Facebook...")
+            tpath = Path(thumbnail_path)
+            with tpath.open("rb") as tf:
+                r_th = requests.post(
+                    f"{META_GRAPH_BASE}/{vid}/thumbnails",
+                    data={"is_preferred": "true", "access_token": page_access_token.strip()},
+                    files={"source": (tpath.name, tf, "image/png" if tpath.suffix.lower() == ".png" else "image/jpeg")},
+                    timeout=60.0,
+                )
+            _parse_graph_response(r_th, "fb_video_thumbnail")
+            return True
+        except Exception as exc:
+            logger.warning("Facebook custom thumbnail upload skipped (%s): %s", vid, exc)
+            return False
+
+    # Fast Path: Server-to-server Cloud Pull (zero Mac upload bandwidth!)
+    if cloud_video_url:
+        try:
+            _report(20, "Sending cloud video URL to Facebook (server-to-server pull)...")
+            pull_data: Dict[str, Any] = {
+                "file_url": cloud_video_url.strip(),
+                "title": (title or "Untitled Video").strip()[:255],
+                "description": (description or "").strip()[:5000],
+                "access_token": page_access_token.strip(),
+            }
+            if mode == "scheduled":
+                unix_ts = _parse_iso_to_unix(scheduled_publish_at_iso)
+                if not unix_ts:
+                    raise MetaPublishError("scheduled_publish_at_iso is required when publish_mode='scheduled'.")
+                pull_data["published"] = "false"
+                pull_data["scheduled_publish_time"] = str(unix_ts)
+            elif mode == "draft":
+                pull_data["published"] = "false"
+                pull_data["unpublished_content_type"] = "DRAFT"
+            else:
+                pull_data["published"] = "true"
+            r_pull = requests.post(endpoint, data=pull_data, timeout=timeout)
+            pull_resp = _parse_graph_response(r_pull, "fb_video_file_url")
+            video_id = str(pull_resp.get("id") or "")
+            if not video_id:
+                raise MetaPublishError("Facebook file_url pull response did not return video id.")
+            thumb_attached = _attach_fb_thumb(video_id)
+            permalink = f"https://www.facebook.com/{page_id.strip()}/videos/{video_id}/"
+            _report(100, "Facebook 16:9 video published via cloud pull!")
+            return {
+                "ok": True,
+                "platform": "facebook",
+                "format_type": "long_video",
+                "video_id": video_id,
+                "permalink": permalink,
+                "publish_mode": mode,
+                "thumbnail_attached": thumb_attached,
+                "upload_method": "cloud_pull",
+            }
+        except (MetaPublishError, requests.RequestException) as pull_exc:
+            if not (video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192):
+                raise
+            logger.warning("FB Long cloud pull failed (%s); falling back to chunked upload.", pull_exc)
+            _report(8, "Cloud pull unavailable; falling back to chunked upload...")
+
+    if not video_path:
+        raise MetaPublishError("Video file not found and no cloud_video_url succeeded.")
+    vpath = Path(video_path)
+    if not vpath.exists() or vpath.stat().st_size < 8192:
+        raise MetaPublishError(f"Video file not found or empty: {vpath}")
+    file_size = vpath.stat().st_size
 
     # Phase 1: Start resumable session
     _report(5, f"Starting Facebook 16:9 upload session ({file_size / (1024 * 1024):.1f} MB)...")
@@ -552,10 +622,10 @@ def publish_facebook_long_video(
     if not session_id:
         raise MetaPublishError("Facebook video start phase did not return upload_session_id.")
 
-    # Phase 2: Stream chunks directly from disk
+    # Phase 2: Stream 32 MB chunks directly from disk
     with vpath.open("rb") as fh:
         while start_offset < file_size:
-            chunk_len = max(1, min(end_offset - start_offset, 16 * 1024 * 1024))
+            chunk_len = max(1, min(end_offset - start_offset, 32 * 1024 * 1024))
             fh.seek(start_offset)
             chunk = fh.read(chunk_len)
             if not chunk:
@@ -584,7 +654,6 @@ def publish_facebook_long_video(
 
     # Phase 3: Finish & set publish/schedule/draft state
     _report(88, "Finalizing Facebook Page video & metadata...")
-    mode = (publish_mode or "published").strip().lower()
     finish_data: Dict[str, Any] = {
         "upload_phase": "finish",
         "upload_session_id": session_id,
@@ -608,22 +677,7 @@ def publish_facebook_long_video(
     _parse_graph_response(r_fin, "fb_video_finish")
 
     # Optional Phase 4: Attach custom 16:9 Thumbnail
-    thumb_attached = False
-    if thumbnail_path and Path(thumbnail_path).exists() and video_id:
-        try:
-            _report(94, "Uploading custom 16:9 cover thumbnail to Facebook...")
-            tpath = Path(thumbnail_path)
-            with tpath.open("rb") as tf:
-                r_th = requests.post(
-                    f"{META_GRAPH_BASE}/{video_id}/thumbnails",
-                    data={"is_preferred": "true", "access_token": page_access_token.strip()},
-                    files={"source": (tpath.name, tf, "image/png" if tpath.suffix.lower() == ".png" else "image/jpeg")},
-                    timeout=60.0,
-                )
-            _parse_graph_response(r_th, "fb_video_thumbnail")
-            thumb_attached = True
-        except Exception as exc:
-            logger.warning("Facebook custom thumbnail upload skipped (%s): %s", video_id, exc)
+    thumb_attached = _attach_fb_thumb(video_id)
 
     permalink = f"https://www.facebook.com/{page_id.strip()}/videos/{video_id}/" if video_id else ""
     _report(100, "Facebook 16:9 video published!")
@@ -635,6 +689,7 @@ def publish_facebook_long_video(
         "permalink": permalink,
         "publish_mode": mode,
         "thumbnail_attached": thumb_attached,
+        "upload_method": "binary",
     }
 
 
@@ -645,22 +700,20 @@ def publish_facebook_reel(
     *,
     page_id: str,
     page_access_token: str,
-    video_path: Path,
+    video_path: Optional[Path] = None,
     description: str,
     title: str = "",
     publish_mode: str = "published",  # "published" | "scheduled" | "draft"
     scheduled_publish_at_iso: Optional[str] = None,
+    cloud_video_url: Optional[str] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     timeout: float = 180.0,
 ) -> Dict[str, Any]:
     """
     Uploads a 9:16 vertical `.mp4` directly to Facebook Page Reels using Meta's
-    official `video_reels` + `rupload.facebook.com` flow (ZERO external URL needed!).
+    official `video_reels` + `rupload.facebook.com` flow (supports server-to-server
+    `file_url` cloud pull with automatic fallback to binary upload!).
     """
-    vpath = Path(video_path)
-    if not vpath.exists() or vpath.stat().st_size < 8192:
-        raise MetaPublishError(f"Reel video file not found or empty: {vpath}")
-    file_size = vpath.stat().st_size
     endpoint = f"{META_GRAPH_BASE}/{page_id.strip()}/video_reels"
 
     def _report(pct: int, msg: str) -> None:
@@ -682,21 +735,50 @@ def publish_facebook_reel(
     if not video_id or not upload_url:
         raise MetaPublishError("Facebook Reel start phase did not return video_id and upload_url.")
 
-    # Phase 2: Binary upload directly to `rupload.facebook.com`
-    _report(45, f"Streaming 9:16 Reel ({file_size / (1024 * 1024):.1f} MB) to Meta rupload...")
-    with vpath.open("rb") as fh:
-        r_up = requests.post(
-            upload_url,
-            headers={
-                "Authorization": f"OAuth {page_access_token.strip()}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
-            },
-            data=fh,
-            timeout=timeout,
-        )
-    _parse_graph_response(r_up, "fb_reel_rupload")
+    # Phase 2: Cloud Pull via `file_url` header OR direct binary upload to `rupload.facebook.com`
+    upload_method = "binary"
+    pulled = False
+    if cloud_video_url:
+        try:
+            _report(45, "Sending cloud Reel URL to Meta rupload (server-to-server pull)...")
+            r_up = requests.post(
+                upload_url,
+                headers={
+                    "Authorization": f"OAuth {page_access_token.strip()}",
+                    "file_url": cloud_video_url.strip(),
+                },
+                timeout=timeout,
+            )
+            _parse_graph_response(r_up, "fb_reel_rupload_file_url")
+            pulled = True
+            upload_method = "cloud_pull"
+        except (MetaPublishError, requests.RequestException) as pull_exc:
+            if not (video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192):
+                raise
+            logger.warning("FB Reel cloud pull failed (%s); falling back to binary upload.", pull_exc)
+            _report(40, "Cloud pull unavailable; streaming binary Reel to Meta rupload...")
+
+    if not pulled:
+        if not video_path:
+            raise MetaPublishError("Reel video file not found and no cloud_video_url succeeded.")
+        vpath = Path(video_path)
+        if not vpath.exists() or vpath.stat().st_size < 8192:
+            raise MetaPublishError(f"Reel video file not found or empty: {vpath}")
+        file_size = vpath.stat().st_size
+        _report(45, f"Streaming 9:16 Reel ({file_size / (1024 * 1024):.1f} MB) to Meta rupload...")
+        with vpath.open("rb") as fh:
+            r_up = requests.post(
+                upload_url,
+                headers={
+                    "Authorization": f"OAuth {page_access_token.strip()}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                    "Content-Type": "application/octet-stream",
+                },
+                data=fh,
+                timeout=timeout,
+            )
+        _parse_graph_response(r_up, "fb_reel_rupload")
 
     # Phase 3: Finish & Publish / Schedule / Draft
     _report(85, "Publishing Facebook Reel...")
@@ -722,7 +804,7 @@ def publish_facebook_reel(
     _parse_graph_response(r_fin, "fb_reel_finish")
 
     permalink = f"https://www.facebook.com/reel/{video_id}/"
-    _report(100, f"Facebook Reel {video_state.lower()}!")
+    _report(100, f"Facebook Reel {video_state.lower()} ({upload_method})!")
     return {
         "ok": True,
         "platform": "facebook",
@@ -730,6 +812,7 @@ def publish_facebook_reel(
         "video_id": video_id,
         "permalink": permalink,
         "publish_mode": mode,
+        "upload_method": upload_method,
     }
 
 
@@ -740,23 +823,20 @@ def publish_instagram_reel(
     *,
     ig_user_id: str,
     access_token: str,
-    video_path: Path,
+    video_path: Optional[Path] = None,
     caption: str,
     share_to_feed: bool = True,
     thumb_offset_ms: int = 1000,
     max_poll_seconds: int = 240,
+    cloud_video_url: Optional[str] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     timeout: float = 180.0,
 ) -> Dict[str, Any]:
     """
     Uploads and publishes a 9:16 vertical `.mp4` directly to an Instagram Business
-    account as a Reel using Meta's official 4-step Resumable Upload API
-    (`graph.facebook.com/v22.0/{ig_user_id}/media` + `rupload.facebook.com`).
+    account as a Reel (supports server-to-server `video_url` cloud pull with automatic
+    fallback to Meta's Resumable Upload API).
     """
-    vpath = Path(video_path)
-    if not vpath.exists() or vpath.stat().st_size < 8192:
-        raise MetaPublishError(f"Instagram Reel video file not found or empty: {vpath}")
-    file_size = vpath.stat().st_size
     ig_id = ig_user_id.strip()
     tok = access_token.strip()
 
@@ -765,44 +845,84 @@ def publish_instagram_reel(
         if progress_cb:
             progress_cb(pct, msg)
 
-    # Step 1: Create Resumable Reels Media Container
-    _report(10, "Creating Instagram Reels resumable upload container...")
-    container_payload: Dict[str, Any] = {
-        "media_type": "REELS",
-        "upload_type": "resumable",
-        "caption": (caption or "").strip()[:2200],
-        "share_to_feed": "true" if share_to_feed else "false",
-        "access_token": tok,
-    }
-    if thumb_offset_ms and int(thumb_offset_ms) >= 0:
-        container_payload["thumb_offset"] = str(int(thumb_offset_ms))
+    container_id = ""
+    upload_method = "binary"
 
-    r_create = requests.post(
-        f"{META_GRAPH_BASE}/{ig_id}/media",
-        data=container_payload,
-        timeout=60.0,
-    )
-    c_data = _parse_graph_response(r_create, "ig_reel_create_container")
-    container_id = str(c_data.get("id") or "")
-    upload_uri = str(c_data.get("uri") or "")
-    if not container_id or not upload_uri:
-        raise MetaPublishError("Instagram media container response missing `id` or resumable `uri`.")
+    # Fast Path: Server-to-server `video_url` container (zero Mac upload!)
+    if cloud_video_url:
+        try:
+            _report(20, "Creating Instagram Reels container from cloud URL...")
+            pull_payload: Dict[str, Any] = {
+                "media_type": "REELS",
+                "video_url": cloud_video_url.strip(),
+                "caption": (caption or "").strip()[:2200],
+                "share_to_feed": "true" if share_to_feed else "false",
+                "access_token": tok,
+            }
+            if thumb_offset_ms and int(thumb_offset_ms) >= 0:
+                pull_payload["thumb_offset"] = str(int(thumb_offset_ms))
+            r_create = requests.post(
+                f"{META_GRAPH_BASE}/{ig_id}/media",
+                data=pull_payload,
+                timeout=60.0,
+            )
+            c_data = _parse_graph_response(r_create, "ig_reel_create_video_url")
+            container_id = str(c_data.get("id") or "")
+            if not container_id:
+                raise MetaPublishError("Instagram video_url container response missing `id`.")
+            upload_method = "cloud_pull"
+        except (MetaPublishError, requests.RequestException) as pull_exc:
+            if not (video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192):
+                raise
+            logger.warning("IG Reel cloud pull failed (%s); falling back to resumable upload.", pull_exc)
+            _report(15, "Cloud pull unavailable; falling back to Instagram binary upload...")
 
-    # Step 2: Upload raw MP4 binary directly to `rupload.facebook.com`
-    _report(40, f"Streaming 9:16 Reel ({file_size / (1024 * 1024):.1f} MB) to Instagram rupload...")
-    with vpath.open("rb") as fh:
-        r_up = requests.post(
-            upload_uri,
-            headers={
-                "Authorization": f"OAuth {tok}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
-            },
-            data=fh,
-            timeout=timeout,
+    if not container_id:
+        if not video_path:
+            raise MetaPublishError("Instagram Reel video file not found and no cloud_video_url succeeded.")
+        vpath = Path(video_path)
+        if not vpath.exists() or vpath.stat().st_size < 8192:
+            raise MetaPublishError(f"Instagram Reel video file not found or empty: {vpath}")
+        file_size = vpath.stat().st_size
+
+        # Step 1: Create Resumable Reels Media Container
+        _report(10, "Creating Instagram Reels resumable upload container...")
+        container_payload: Dict[str, Any] = {
+            "media_type": "REELS",
+            "upload_type": "resumable",
+            "caption": (caption or "").strip()[:2200],
+            "share_to_feed": "true" if share_to_feed else "false",
+            "access_token": tok,
+        }
+        if thumb_offset_ms and int(thumb_offset_ms) >= 0:
+            container_payload["thumb_offset"] = str(int(thumb_offset_ms))
+
+        r_create = requests.post(
+            f"{META_GRAPH_BASE}/{ig_id}/media",
+            data=container_payload,
+            timeout=60.0,
         )
-    _parse_graph_response(r_up, "ig_reel_rupload")
+        c_data = _parse_graph_response(r_create, "ig_reel_create_container")
+        container_id = str(c_data.get("id") or "")
+        upload_uri = str(c_data.get("uri") or "")
+        if not container_id or not upload_uri:
+            raise MetaPublishError("Instagram media container response missing `id` or resumable `uri`.")
+
+        # Step 2: Upload raw MP4 binary directly to `rupload.facebook.com`
+        _report(40, f"Streaming 9:16 Reel ({file_size / (1024 * 1024):.1f} MB) to Instagram rupload...")
+        with vpath.open("rb") as fh:
+            r_up = requests.post(
+                upload_uri,
+                headers={
+                    "Authorization": f"OAuth {tok}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                    "Content-Type": "application/octet-stream",
+                },
+                data=fh,
+                timeout=timeout,
+            )
+        _parse_graph_response(r_up, "ig_reel_rupload")
 
     # Step 3: Poll Container Transcoding Status until FINISHED
     _report(65, "Waiting for Instagram video processing...")
@@ -848,7 +968,7 @@ def publish_instagram_reel(
         except Exception:
             permalink = ""
 
-    _report(100, "Instagram Reel published!")
+    _report(100, f"Instagram Reel published ({upload_method})!")
     return {
         "ok": True,
         "platform": "instagram",
@@ -856,6 +976,7 @@ def publish_instagram_reel(
         "media_id": media_id,
         "container_id": container_id,
         "permalink": permalink,
+        "upload_method": upload_method,
     }
 
 
@@ -876,43 +997,82 @@ def publish_project_to_meta(
     publish_mode: str = "published",
     scheduled_publish_at_iso: Optional[str] = None,
     ig_share_to_feed: bool = True,
+    use_cloud_pull: bool = True,
     db: Optional[OmniDatabase] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     """
     Executes one or more Meta publishing targets (`fb_long`, `fb_reel`, `ig_reel`) for a
     rendered OmniCreator Studio project and logs every outcome in `meta_publish_records`.
+    Prefers server-to-server cloud pull (`GCS`/`Drive`) so Meta pulls bytes directly with
+    zero Mac upload bandwidth; falls back automatically to local or temp-restored binary upload.
     """
+    import contextlib
+
     database = db or get_db()
     dest_id = str(destination.get("id") or "")
     fb_page_id = str(destination.get("fb_page_id") or "").strip()
     fb_token = str(destination.get("fb_page_access_token") or "").strip()
     ig_user_id = str(destination.get("ig_user_id") or "").strip()
     ig_token = str(destination.get("ig_access_token") or "").strip() or fb_token
+    proj_rec = database.get_project(project_id) if project_id else None
 
     results: Dict[str, Any] = {"ok": True, "project_id": project_id, "destination_id": dest_id, "published": {}, "errors": {}}
     clean_targets = [str(t).strip().lower() for t in targets if str(t).strip()]
     if not clean_targets:
         raise MetaPublishError("Select at least one target: fb_long, fb_reel, or ig_reel.")
 
+    @contextlib.contextmanager
+    def _cloud_ctx(vpath: Optional[Path]) -> Any:
+        if use_cloud_pull and project_id:
+            try:
+                from storage.gdrive_sync import resolve_cloud_pull_url_for_media
+
+                with resolve_cloud_pull_url_for_media(project_id, vpath, proj_rec, db=database) as url:
+                    yield url
+                    return
+            except Exception as c_exc:
+                logger.debug("Cloud pull URL skipped for %s: %s", project_id, c_exc)
+        yield None
+
+    @contextlib.contextmanager
+    def _local_or_restored(vpath: Optional[Path], has_cloud_url: bool) -> Any:
+        if vpath and Path(vpath).is_file() and Path(vpath).stat().st_size >= 8192:
+            yield Path(vpath)
+            return
+        if has_cloud_url:
+            yield None
+            return
+        try:
+            from storage.gdrive_sync import open_cloud_or_local_video
+
+            with open_cloud_or_local_video(project_id, vpath, proj_rec, db=database) as tmp_p:
+                yield tmp_p
+                return
+        except Exception:
+            yield vpath
+
     for t in clean_targets:
         try:
             if t == "fb_long":
                 if not fb_page_id or not fb_token:
                     raise MetaPublishError("Facebook Page ID and Page Access Token are required for fb_long.")
-                if not long_video_path or not Path(long_video_path).exists():
-                    raise MetaPublishError("16:9 Full-Length video file not found.")
-                res = publish_facebook_long_video(
-                    page_id=fb_page_id,
-                    page_access_token=fb_token,
-                    video_path=Path(long_video_path),
-                    title=title,
-                    description=long_description,
-                    thumbnail_path=thumbnail_16x9_path,
-                    publish_mode=publish_mode,
-                    scheduled_publish_at_iso=scheduled_publish_at_iso,
-                    progress_cb=progress_cb,
-                )
+                lp = Path(long_video_path) if long_video_path else None
+                with _cloud_ctx(lp) as cloud_url, _local_or_restored(lp, bool(cloud_url)) as eff_lp:
+                    if not cloud_url and not (eff_lp and Path(eff_lp).exists()):
+                        raise MetaPublishError("16:9 Full-Length video file not found locally or in cloud backup.")
+                    res = publish_facebook_long_video(
+                        page_id=fb_page_id,
+                        page_access_token=fb_token,
+                        video_path=eff_lp,
+                        title=title,
+                        description=long_description,
+                        thumbnail_path=thumbnail_16x9_path,
+                        publish_mode=publish_mode,
+                        scheduled_publish_at_iso=scheduled_publish_at_iso,
+                        cloud_video_url=cloud_url,
+                        progress_cb=progress_cb,
+                    )
                 database.save_meta_publish_record(
                     project_id=project_id,
                     destination_id=dest_id,
@@ -929,18 +1089,21 @@ def publish_project_to_meta(
             elif t == "fb_reel":
                 if not fb_page_id or not fb_token:
                     raise MetaPublishError("Facebook Page ID and Page Access Token are required for fb_reel.")
-                if not reel_video_path or not Path(reel_video_path).exists():
-                    raise MetaPublishError("9:16 Vertical Reel/Short video file not found.")
-                res = publish_facebook_reel(
-                    page_id=fb_page_id,
-                    page_access_token=fb_token,
-                    video_path=Path(reel_video_path),
-                    description=reel_caption or long_description,
-                    title=title,
-                    publish_mode=publish_mode,
-                    scheduled_publish_at_iso=scheduled_publish_at_iso,
-                    progress_cb=progress_cb,
-                )
+                rp = Path(reel_video_path) if reel_video_path else None
+                with _cloud_ctx(rp) as cloud_url, _local_or_restored(rp, bool(cloud_url)) as eff_rp:
+                    if not cloud_url and not (eff_rp and Path(eff_rp).exists()):
+                        raise MetaPublishError("9:16 Vertical Reel/Short video file not found locally or in cloud backup.")
+                    res = publish_facebook_reel(
+                        page_id=fb_page_id,
+                        page_access_token=fb_token,
+                        video_path=eff_rp,
+                        description=reel_caption or long_description,
+                        title=title,
+                        publish_mode=publish_mode,
+                        scheduled_publish_at_iso=scheduled_publish_at_iso,
+                        cloud_video_url=cloud_url,
+                        progress_cb=progress_cb,
+                    )
                 database.save_meta_publish_record(
                     project_id=project_id,
                     destination_id=dest_id,
@@ -957,16 +1120,19 @@ def publish_project_to_meta(
             elif t == "ig_reel":
                 if not ig_user_id or not ig_token:
                     raise MetaPublishError("Instagram Business Account ID and Access Token are required for ig_reel.")
-                if not reel_video_path or not Path(reel_video_path).exists():
-                    raise MetaPublishError("9:16 Vertical Reel/Short video file not found.")
-                res = publish_instagram_reel(
-                    ig_user_id=ig_user_id,
-                    access_token=ig_token,
-                    video_path=Path(reel_video_path),
-                    caption=reel_caption or title,
-                    share_to_feed=ig_share_to_feed,
-                    progress_cb=progress_cb,
-                )
+                rp = Path(reel_video_path) if reel_video_path else None
+                with _cloud_ctx(rp) as cloud_url, _local_or_restored(rp, bool(cloud_url)) as eff_rp:
+                    if not cloud_url and not (eff_rp and Path(eff_rp).exists()):
+                        raise MetaPublishError("9:16 Vertical Reel/Short video file not found locally or in cloud backup.")
+                    res = publish_instagram_reel(
+                        ig_user_id=ig_user_id,
+                        access_token=ig_token,
+                        video_path=eff_rp,
+                        caption=reel_caption or title,
+                        share_to_feed=ig_share_to_feed,
+                        cloud_video_url=cloud_url,
+                        progress_cb=progress_cb,
+                    )
                 database.save_meta_publish_record(
                     project_id=project_id,
                     destination_id=dest_id,

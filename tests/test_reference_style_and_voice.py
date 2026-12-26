@@ -123,7 +123,7 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
         g_geo = _channel_narration_craft_guide(_mk_agent1("History & Geopolitics", "Strait of Malacca", "English"))
         self.assertIn("BYTEBYTEGO", g_tech)
         self.assertIn("PLAIN BAGEL", g_fin)
-        self.assertIn("3BLUE1BROWN", g_sci)
+        self.assertIn("VERITASIUM", g_sci)
         self.assertIn("WENDOVER", g_geo)
 
     def test_select_highlight_windows_supports_up_to_ten_shorts_with_skip_opening(self) -> None:
@@ -417,10 +417,10 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
         self.assertEqual(cast["bal krishna"]["gemini_voice"], "Puck")
         self.assertEqual(cast["maiya yashoda"]["gemini_voice"], "Aoede")
 
-        # Speaker-aware ASS subtitles with top-left badges
+        # Clean transparent word-highlight ASS subtitles (speaker labels stripped so screen stays clutter-free)
         segs = [
             {"speaker": "सूत्रधार", "text": "वृंदावन की सुबह", "start_sec": 0.1, "end_sec": 2.0, "color_ass": "&H0060D8FF"},
-            {"speaker": "Bal Krishna", "text": "मैंने माखन नहीं खाया!", "start_sec": 2.4, "end_sec": 4.5, "color_ass": "&H0080FFA8"},
+            {"speaker": "Bal Shri Krishna", "text": "मैंने माखन नहीं खाया!", "start_sec": 2.4, "end_sec": 4.5, "color_ass": "&H0080FFA8"},
         ]
         words = extract_multi_speaker_word_timestamps(segs, scene_start_offset_sec=0.0, scene_id=1)
         self.assertGreaterEqual(len(words), 6)
@@ -428,9 +428,10 @@ class TestReferenceStyleAndVoice(unittest.TestCase):
             ass_p = Path(td) / "multi.ass"
             write_active_highlight_ass_file(words, ass_p)
             txt = ass_p.read_text(encoding="utf-8")
-            self.assertIn("Style: SpeakerBadge", txt)
-            self.assertIn("● सूत्रधार", txt)
-            self.assertIn("● Bal Krishna", txt)
+            self.assertIn("Style: Default", txt)
+            self.assertIn("वृंदावन", txt)
+            self.assertIn("माखन", txt)
+            self.assertNotIn("● सूत्रधार", txt)
 
     def test_native_9x16_shorts_thumbnail_generation_and_cover_fit(self) -> None:
         import tempfile

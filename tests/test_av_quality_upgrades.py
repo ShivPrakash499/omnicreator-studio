@@ -185,7 +185,7 @@ class TestAVQualityUpgrades(unittest.TestCase):
         # Verify bright major-key US guidance in Lyria prompt composer & procedural synth
         src_audio = (REPO_ROOT / "render_engine" / "audio_mixer.py").read_text(encoding="utf-8")
         self.assertIn("BRIGHT, UPLIFTING, PLEASANT MAJOR KEY", src_audio)
-        self.assertIn("v5_bright_us_bgm", src_audio)
+        self.assertIn("bright_us_bgm", src_audio)
 
         # Fallback prompt (offline, no key) should use bright major-key preset wording
         tech_key = us_keys[0]

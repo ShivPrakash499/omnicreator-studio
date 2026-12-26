@@ -618,7 +618,14 @@ def run_agent1_seo_and_storyboard(
     cfg = config or OmniStudioConfig()
     eff_format = "short_only" if str(video_format or "").strip() == "short_only" else "long_and_short"
     is_short_only = eff_format == "short_only"
-    allow_cast = is_character_cast_channel(channel_title, niche)
+    has_series_cast = bool(
+        series_context
+        and (
+            (series_context.get("series_id") or "").strip()
+            or (series_context.get("character_bible") or "").strip()
+        )
+    )
+    allow_cast = is_character_cast_channel(channel_title, niche) or has_series_cast
     competitors = scan_youtube_top_videos(topic, niche, api_key=cfg.youtube_api_key, max_results=6)
     autocomplete_kws = fetch_youtube_autocomplete_keywords(topic, niche, language_tone=language_tone)
     baseline = _build_dynamic_baseline_storyboard(

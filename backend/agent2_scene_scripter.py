@@ -377,12 +377,16 @@ def audit_script_repetition(scenes: List[Any]) -> Dict[str, Any]:
                 flagged.add(idx_b)
 
     # 3. Premature Outro CTA or out-of-order phase reset (e.g., Outro_CTA at S18 in a 42-scene video!)
+    # Note: An intentional mid-video `Micro_Retention_Loop` (~25%..78% mark) IS allowed to carry a brief
+    # Subscribe + Bell + `i`-button engagement cue, so only flag CTA text on non-Micro_Retention_Loop early scenes!
     early_cutoff = max(1, int(n_tot * 0.78))
+    mid_loop_min = max(2, int(n_tot * 0.22))
     saw_outro_early = False
     for pos, (s_idx, bp, vo) in enumerate(clean_vos, start=1):
         bp_low = bp.lower()
+        is_mid_retention_phase = ("micro_retention" in bp_low or "retention_loop" in bp_low) and (mid_loop_min <= pos <= early_cutoff)
         is_premature_outro_phase = ("outro" in bp_low) and (pos <= early_cutoff)
-        is_premature_cta_text = (pos <= early_cutoff) and bool(_PREMATURE_OUTRO_CTA_RE.search(vo))
+        is_premature_cta_text = (pos <= early_cutoff) and (not is_mid_retention_phase) and bool(_PREMATURE_OUTRO_CTA_RE.search(vo))
         if is_premature_outro_phase or is_premature_cta_text:
             saw_outro_early = True
             phase_loop_scenes.append(s_idx)
@@ -476,7 +480,8 @@ def _repair_repeated_scenes_with_llm(
         + "\n\nREWRITE ONLY THESE FLAGGED SCENES so each scene bridges smoothly from `prev_scene_text` to `next_scene_text` "
         f"with 100% FRESH, NON-REPEATING narrative progression matching its `locked_beat_phase`:\n"
         + ("- Preserve multi-speaker `dialogue_lines` (`speaker`, `text`, `emotion`, `voice_archetype`) matching `voiceover_text`.\n" if enable_multi_speaker else "")
-        + f"- STRICTLY ZERO subscribe/outro/moral-wrapup CTAs unless `locked_beat_phase == 'Outro_CTA'`!\n"
+        + "- REVERENT DEITY HONORIFICS (for devotional/mythology topics): ALWAYS address deities respectfully (`Shri Krishna` / `Bal Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma`, `Indra Dev`, `Bhagwan Vishnu`, `Maa Durga`, `Shri Ganesh`) — NEVER use bare deity first names.\n"
+        + "- STRICTLY ZERO subscribe/outro/moral-wrapup CTAs unless `locked_beat_phase` is `'Outro_CTA'` or `'Micro_Retention_Loop'`!\n"
         + f"Flagged scenes JSON:\n{json.dumps(repair_targets, ensure_ascii=False)}\n"
         f"Return STRICT JSON matching the schema."
     )
@@ -510,6 +515,85 @@ def _repair_repeated_scenes_with_llm(
     return scenes
 
 
+def _plan_master_micro_beat_outline(
+    client: Any,
+    agent1: Agent1Output,
+    baseline_scenes: List[SceneClipSpec],
+    *,
+    vo_lang_rule: str,
+) -> Dict[int, str]:
+    """
+    Lightweight (~$0.0008 via `gemini-3.8-flash`) global Continuity Beat Sheet planner matching
+    Antigravity `produce_video.py` Phase 3A: assigns every scene `1..N` ONE unique, non-repeating
+    `micro_beat` before batch scripting so multi-batch scripts never repeat or spoil later beats.
+    """
+    if len(baseline_scenes) <= 10:
+        return {}
+    from backend.config import get_fast_models_chain
+    from pydantic import BaseModel as _PydOutlineBase
+
+    class _MicroBeatRow(_PydOutlineBase):
+        scene_index: int
+        unique_micro_beat: str
+
+    class _MicroBeatPlan(_PydOutlineBase):
+        plan: List[_MicroBeatRow]
+
+    scaffold_rows = [
+        {
+            "scene_index": s.scene_index,
+            "beat_phase": s.beat_phase,
+            "chapter_label": s.chapter_label,
+            "duration_sec": s.duration_sec,
+        }
+        for s in baseline_scenes
+    ]
+    beats_summary = [
+        {
+            "beat_id": b.beat_id,
+            "phase": b.phase,
+            "title": b.beat_title,
+            "summary": b.narrative_summary,
+        }
+        for b in agent1.storyboard_beats
+    ]
+    outline_prompt = (
+        f"You are a Master Narrative Continuity Architect planning ONE continuous {len(baseline_scenes)}-scene video.\n"
+        f"Topic: {agent1.topic} | Niche: {agent1.niche} | Language: {agent1.language_tone} ({vo_lang_rule})\n"
+        f"Storyboard Chapters:\n{json.dumps(beats_summary, ensure_ascii=False)}\n"
+        f"Scene Scaffold ({len(baseline_scenes)} scenes):\n{json.dumps(scaffold_rows, ensure_ascii=False)}\n\n"
+        f"Assign EVERY scene `1..{len(baseline_scenes)}` ONE distinct, concrete `unique_micro_beat` (14-24 words) so:\n"
+        f"1. Zero events, examples, analogies, or confrontations ever repeat across any two scenes.\n"
+        f"2. Scene 1 (`Visual_Hook_0_45s`) is a cold-open curiosity teaser ONLY (never explains Chapter 1 prematurely).\n"
+        f"3. Only the mid-video `Micro_Retention_Loop` (~45-55% mark) includes a brief viewer question + Subscribe/Bell cue, and only final `Outro_CTA` scenes deliver the closing wrap-up.\n"
+        f"4. For devotional/mythology stories, always use reverent deity honorifics (`Shri Krishna`, `Bal Shri Krishna`, `श्रीकृष्ण`, `Shri Balarama`, `Maa Yashoda`, `Shri Ram`, `Bhagwan Shiv`, etc.).\n"
+        f"Return STRICT JSON matching the schema."
+    )
+    try:
+        inter = call_interaction_with_fallback(
+            client,
+            models=get_fast_models_chain(),
+            max_retries=1,
+            input=outline_prompt,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": _MicroBeatPlan.model_json_schema(),
+            },
+        )
+        raw = (getattr(inter, "output_text", None) or "").strip()
+        if raw:
+            parsed = _MicroBeatPlan.model_validate_json(raw)
+            return {
+                int(r.scene_index): r.unique_micro_beat.strip()
+                for r in parsed.plan
+                if (r.unique_micro_beat or "").strip()
+            }
+    except Exception as exc:
+        logger.debug("Master micro-beat outline fallback to baseline scaffold: %s", exc)
+    return {}
+
+
 def run_agent2_scene_scripting(
     agent1: Agent1Output,
     *,
@@ -525,7 +609,9 @@ def run_agent2_scene_scripting(
     Produces 30–50 granular 8–12s Hollywood-grade scenes for Long videos, OR 4–18 rapid 4–7s vertical scenes for Short-Only videos.
     """
     cfg = config or OmniStudioConfig()
-    allow_cast = is_character_cast_channel(channel_title, agent1.niche, cinema_preset)
+    is_series_mode = bool(agent1.series_id or (series_context and series_context.get("series_id")))
+    has_locked_cast = bool(is_series_mode or (agent1.character_bible or "").strip())
+    allow_cast = is_character_cast_channel(channel_title, agent1.niche, cinema_preset) or has_locked_cast
     if not allow_cast:
         enable_multi_speaker = False
     is_short_only = getattr(agent1, "video_format", "long_and_short") == "short_only"
@@ -542,7 +628,6 @@ def run_agent2_scene_scripting(
         desired_count = target_scene_count or max(12, min(50, computed_scenes))
 
     baseline = _expand_deterministic_scenes(agent1, desired_count, cinema_preset=cinema_preset)
-    is_series_mode = bool(agent1.series_id or (series_context and series_context.get("series_id")))
     world_rules = str((series_context or {}).get("world_rules") or "").strip()
 
     if is_series_mode:
@@ -583,6 +668,12 @@ def run_agent2_scene_scripting(
             if is_pure_en
             else "expressive Indian creator emotion cues"
         )
+        master_micro_beats = _plan_master_micro_beat_outline(
+            client,
+            agent1,
+            baseline.scenes,
+            vo_lang_rule=vo_lang_rule,
+        )
 
         for batch_idx, b_start in enumerate(range(0, total_planned, batch_size), start=1):
             slice_scenes = baseline.scenes[b_start : b_start + batch_size]
@@ -622,17 +713,35 @@ def run_agent2_scene_scripting(
                 for b in agent1.storyboard_beats
                 if (b.retention_device or "").strip() and (b.beat_title in slice_chapters or b.phase in slice_phases)
             )
+            slice_micro_plan = [
+                {"scene_index": s.scene_index, "beat_phase": s.beat_phase, "unique_micro_beat": master_micro_beats[s.scene_index]}
+                for s in slice_scenes
+                if s.scene_index in master_micro_beats
+            ]
+            micro_beat_block = (
+                f"LOCKED MASTER CONTINUITY BEAT SHEET FOR THIS BATCH (cover ONLY each scene's assigned `unique_micro_beat` — NEVER steal later beats or repeat earlier ones!):\n"
+                f"  {json.dumps(slice_micro_plan, ensure_ascii=False)}\n\n"
+                if slice_micro_plan
+                else ""
+            )
+            has_mid_retention_in_batch = "Micro_Retention_Loop" in slice_phases
+            mid_cta_clause = (
+                "Allow ONE brief mid-video viewer question + Subscribe/Bell + `i`-button cue ONLY inside the `Micro_Retention_Loop` scene; keep all `Core_Act` scenes 100% CTA-free!"
+                if has_mid_retention_in_batch
+                else "DO NOT ask viewers to subscribe or say goodbye!"
+            )
             batch_scope_guard = (
                 f"STRICT BATCH SCOPE LOCK — BATCH {batch_idx} OF {total_batches} "
                 f"(Writing ONLY Scenes {slice_scenes[0].scene_index}..{slice_scenes[-1].scene_index} out of {total_planned} TOTAL scenes!):\n"
                 f"  - PRESERVE each scene's EXACT `beat_phase` and `chapter_label` from the Baseline Scaffold JSON below — NEVER overwrite a `Core_Act` scene into `Climax_Aha` or `Outro_CTA`!\n"
                 + (
                     f"  - THIS IS NOT THE FINAL BATCH! Still {total_planned - slice_scenes[-1].scene_index} more scene(s) remain AFTER this batch! "
-                    f"STRICTLY FORBIDDEN in this batch: DO NOT resolve the final climax, DO NOT write an ending/moral summary, and DO NOT ask viewers to subscribe or say goodbye!\n"
+                    f"STRICTLY FORBIDDEN in this batch: DO NOT resolve the final climax, DO NOT write an ending/moral summary, and {mid_cta_clause}\n"
                     if not is_final_batch
                     else "  - THIS IS THE FINAL BATCH: Deliver the climax payoff & closing CTA ONLY in the scenes marked `Climax_Aha` / `Outro_CTA` at the end — NEVER repeat earlier story events!\n"
                 )
-                + "\n"
+                + "  - REVERENT DEITY HONORIFICS (MANDATORY FOR DEVOTIONAL / MYTHOLOGY): Always use respectful honorifics (`Shri Krishna` / `Bal Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma`, `Indra Dev`, `Bhagwan Vishnu`, `Maa Durga`, `Shri Ganesh`) — NEVER call deities by a bare first name!\n\n"
+                + micro_beat_block
             )
             beat_anchor_lines = ""
             if has_hook_in_batch and is_first_batch:

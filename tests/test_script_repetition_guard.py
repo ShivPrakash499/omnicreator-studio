@@ -98,6 +98,15 @@ class TestScriptRepetitionGuard(unittest.TestCase):
                 }
                 return mock.Mock(output_text=json.dumps(repaired))
 
+            if "Master Narrative Continuity Architect" in prompt_txt:
+                plan = {
+                    "plan": [
+                        {"scene_index": i, "unique_micro_beat": f"Distinct progressive micro-beat {i} advancing story forward."}
+                        for i in range(1, 37)
+                    ]
+                }
+                return mock.Mock(output_text=json.dumps(plan))
+
             m_idx = prompt_txt.find("Baseline scaffold JSON:\n")
             scaffold = json.loads(prompt_txt[m_idx + len("Baseline scaffold JSON:\n") :])
             # Deliberately simulate a rogue Batch 1 trying to jump to Outro_CTA AND duplicate a sentence!
@@ -126,11 +135,14 @@ class TestScriptRepetitionGuard(unittest.TestCase):
         ):
             a2 = run_agent2_scene_scripting(a1, target_scene_count=36, config=cfg)
 
-        # Verify Batch 1 prompt did NOT leak Climax or Outro direction!
-        self.assertGreaterEqual(len(captured_prompts), 3)  # Batch 1 + Batch 2 + Repair pass!
-        self.assertIn("THIS IS NOT THE FINAL BATCH", captured_prompts[0])
-        self.assertNotIn("Final Outro CTA", captured_prompts[0])
-        self.assertNotIn("Climax Misconception Reveal", captured_prompts[0])
+        # Verify Master Micro-Beat Outline ran first AND Batch 1 prompt did NOT leak Climax or Outro direction!
+        self.assertGreaterEqual(len(captured_prompts), 4)  # Master Outline + Batch 1 + Batch 2 + Repair pass!
+        self.assertIn("Master Narrative Continuity Architect", captured_prompts[0])
+        batch1_prompt = captured_prompts[1]
+        self.assertIn("LOCKED MASTER CONTINUITY BEAT SHEET FOR THIS BATCH", batch1_prompt)
+        self.assertIn("THIS IS NOT THE FINAL BATCH", batch1_prompt)
+        self.assertNotIn("Final Outro CTA", batch1_prompt)
+        self.assertNotIn("Climax Misconception Reveal", batch1_prompt)
         # Verify S18's rogue Outro_CTA phase was locked back to scaffold AND repaired!
         s18 = next(s for s in a2.scenes if s.scene_index == 18)
         self.assertNotEqual(s18.beat_phase, "Outro_CTA")

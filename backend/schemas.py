@@ -265,6 +265,7 @@ class Agent3Output(BaseModel):
     intro_bumper_duration_sec: float = 0.0
     i_card_cue_sec: Optional[float] = None
     i_card_cue_label: str = ""
+    cloud_backup: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ==============================================================================

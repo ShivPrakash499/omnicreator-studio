@@ -154,7 +154,11 @@ def discover_publishable_projects(
         except Exception:
             pass
         main_video = a3d.get("video_16x9_path") if item["video_format"] != "short_only" else a3d.get("video_9x16_shorts_path")
-        if not (main_video and Path(str(main_video)).is_file()):
+        main_rel = "renders/OMNI_FINAL_16x9_1080p.mp4" if item["video_format"] != "short_only" else "renders/OMNI_SHORTS_9x16.mp4"
+        from storage.gdrive_sync import has_local_or_cloud_media
+
+        has_main, _ = has_local_or_cloud_media(rec, Path(str(main_video)) if main_video else None, main_rel)
+        if not has_main:
             skipped.append({**item, "reason": "Rendered video file not found locally or in cloud backup"})
             continue
         prior = [r for r in database.get_publish_records(pid, limit=50) if r.get("video_id")]
@@ -312,6 +316,8 @@ def _build_studio_tasks(dub_man: Dict[str, Any], role: str, plan: Dict[str, Any]
     prim_srt = prim_caps.get("long" if role == "long" else role, "")
     if primary:
         meta = GLOBAL_DUB_LANGUAGES.get(primary, {})
+        # YouTube automatically generates captions for the video's default spoken language
+        # (e.g. Hindi on DharmaGatha, English on US channels), so never nag as "pending"!
         tasks[primary] = {
             "youtube_code": meta.get("youtube_code", "en"),
             "language_name": meta.get("native_name", primary),
@@ -321,14 +327,21 @@ def _build_studio_tasks(dub_man: Dict[str, Any], role: str, plan: Dict[str, Any]
             "srt_path": str(prim_srt or ""),
             "thumb_path": "",
             "audio": "n/a",
-            "subtitle": "pending" if (prim_srt and Path(str(prim_srt)).is_file()) else "missing",
+            "subtitle": "auto_default",
             "thumbnail": "n/a",
             "is_primary": True,
         }
     return tasks
 
 
-def _localization_payload(dub_man: Dict[str, Any], role: str, plan: Dict[str, Any], *, with_captions: bool) -> Dict[str, Any]:
+def _localization_payload(
+    dub_man: Dict[str, Any],
+    role: str,
+    plan: Dict[str, Any],
+    *,
+    with_captions: bool,
+    include_primary_captions: bool = False,
+) -> Dict[str, Any]:
     langs = dub_man.get("languages") or {}
     shorts = dub_man.get("shorts") or {}
     out: Dict[str, Dict[str, Any]] = {}
@@ -350,7 +363,7 @@ def _localization_payload(dub_man: Dict[str, Any], role: str, plan: Dict[str, An
             "description": str(desc or "")[:5000],
             "srt_path": srt if with_captions else "",
         }
-    if with_captions:
+    if with_captions and include_primary_captions:
         prim = plan.get("primary_code") or ""
         prim_srt = (dub_man.get("primary_captions") or {}).get("long" if role == "long" else role, "")
         if prim and prim_srt:
@@ -553,13 +566,16 @@ def _resolve_project_meta_jobs(rec: Dict[str, Any], *, project_dir: Optional[Pat
     tags = list(a1d.get("tags") or [])
     vfmt = str(a3d.get("video_format") or a1d.get("video_format") or rec.get("video_format") or "long_and_short")
 
+    from storage.gdrive_sync import has_local_or_cloud_media
+
     long_job: Optional[Dict[str, Any]] = None
     long_p_str = str(a3d.get("video_16x9_path") or "").strip()
-    if vfmt != "short_only" and long_p_str and Path(long_p_str).is_file():
+    has_long, _ = has_local_or_cloud_media(rec, Path(long_p_str) if long_p_str else None, "renders/OMNI_FINAL_16x9_1080p.mp4")
+    if vfmt != "short_only" and has_long:
         t16_str = str(a3d.get("thumbnail_16x9_path") or "").strip()
         long_job = {
             "role": "long",
-            "path": long_p_str,
+            "path": long_p_str or "renders/OMNI_FINAL_16x9_1080p.mp4",
             "title": sel_title,
             "description": build_meta_caption(
                 title=sel_title,
@@ -573,12 +589,13 @@ def _resolve_project_meta_jobs(rec: Dict[str, Any], *, project_dir: Optional[Pat
 
     reels: List[Dict[str, Any]] = []
     main_sh_str = str(a3d.get("video_9x16_shorts_path") or "").strip()
-    if main_sh_str and Path(main_sh_str).is_file():
+    has_main_sh, _ = has_local_or_cloud_media(rec, Path(main_sh_str) if main_sh_str else None, "renders/OMNI_SHORTS_9x16.mp4")
+    if has_main_sh:
         role = SHORT_ROLE_MAIN if vfmt == "short_only" else SHORT_ROLE_HOOK
         r_title = resolve_guaranteed_short_title(sel_title, fallback_title=topic, topic=topic, suffix_tag="")
         reels.append({
             "role": role,
-            "path": main_sh_str,
+            "path": main_sh_str or "renders/OMNI_SHORTS_9x16.mp4",
             "title": r_title,
             "caption": build_meta_caption(
                 title=r_title,
@@ -593,7 +610,9 @@ def _resolve_project_meta_jobs(rec: Dict[str, Any], *, project_dir: Optional[Pat
         if not isinstance(es, dict):
             continue
         es_path = str(es.get("path") or es.get("video_path") or "").strip()
-        if not es_path or not Path(es_path).is_file():
+        es_rel = f"renders/openshorts/{Path(es_path).name}" if es_path else ""
+        has_es, _ = has_local_or_cloud_media(rec, Path(es_path) if es_path else None, es_rel)
+        if not es_path or not has_es:
             continue
         es_role = str(es.get("short_role") or f"detail_{kk}").strip()
         raw_t = str(es.get("clean_title") or es.get("title") or "").strip()
@@ -828,76 +847,49 @@ def publish_project_meta_pack(
             except Exception:
                 pass
 
-    # Upload lightweight 9:16 Reels FIRST so FB & IG Reels finish within seconds, then heavy 16:9 Long Video last!
-    total_roles = max(1, len(grouped))
-    ordered_roles: List[str] = [r for r in grouped.keys() if r != "long"] + (["long"] if "long" in grouped else [])
-    role_weights: Dict[str, float] = {}
-    for r in ordered_roles:
-        role_weights[r] = 0.55 if (r == "long" and len(ordered_roles) > 1) else (1.0 if len(ordered_roles) == 1 else (0.45 / max(1, len(ordered_roles) - 1)))
-    if "long" not in ordered_roles:
-        role_weights = {r: 1.0 / total_roles for r in ordered_roles}
+    # Upload lightweight 9:16 Reels in PARALLEL (max 3 concurrent) so FB/IG polling overlaps,
+    # then upload the heavy 16:9 Long Video last!
+    import concurrent.futures
+    import threading
 
-    def _make_item_cb(step_idx: int, base_pct: float, span_pct: float, step_label: str) -> Callable[[int, str], None]:
-        def _cb(inner_pct: int, inner_msg: str) -> None:
-            overall = int(round(base_pct + (max(0, min(100, inner_pct)) / 100.0) * span_pct))
-            _emit(min(99, overall), f"[{step_idx}/{total_roles}] {step_label}: {inner_msg}")
-        return _cb
+    state_lock = threading.Lock()
+    reel_by_role = {r["role"]: r for r in jobs.get("reels") or []}
+    total_roles = max(1, len(grouped))
+    reel_roles: List[str] = [r for r in grouped.keys() if r != "long" and r in reel_by_role]
+    has_long_role = "long" in grouped and bool(jobs.get("long"))
+    reels_budget = 45.0 if has_long_role else 95.0
+    long_budget = 50.0 if reel_roles else 95.0
+    reel_progress: Dict[str, int] = {r: 0 for r in reel_roles}
+
+    def _emit_parallel_reel(role_name: str, inner_pct: int, inner_msg: str) -> None:
+        with state_lock:
+            reel_progress[role_name] = max(0, min(100, int(inner_pct)))
+            avg = sum(reel_progress.values()) / max(1, len(reel_progress))
+            overall = int(round(2.0 + (avg / 100.0) * reels_budget))
+        _emit(min(98, overall), f"[Reels {len(reel_roles)}x parallel · {role_name}] {inner_msg}")
 
     published_list: List[Dict[str, Any]] = []
     errors: Dict[str, str] = {}
-    base_pct = 2.0
-    reel_by_role = {r["role"]: r for r in jobs.get("reels") or []}
 
-    for step_idx, role in enumerate(ordered_roles, start=1):
+    def _run_reel_role(role: str) -> None:
         tlist = grouped[role]
-        span_pct = role_weights[role] * 95.0
-        if role == "long" and jobs["long"]:
-            lj = jobs["long"]
-            eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, "long", fb_mode)
-            _emit(int(base_pct), f"[{step_idx}/{total_roles}] Starting Facebook 16:9 Long Video ({eff_mode})...")
-            res_l = publish_project_to_meta(
-                project_id=project_id,
-                destination=dest,
-                targets=["fb_long"],
-                long_video_path=Path(lj["path"]),
-                thumbnail_16x9_path=Path(lj["thumbnail_path"]) if lj.get("thumbnail_path") else None,
-                title=lj["title"],
-                long_description=lj["description"],
-                publish_mode=eff_mode,
-                scheduled_publish_at_iso=eff_sched,
-                db=database,
-                progress_cb=_make_item_cb(step_idx, base_pct, span_pct, "FB 16:9 Long"),
-            )
-            r_entry = roles_block.setdefault("long", {})
-            if "fb_long" in (res_l.get("published") or {}):
-                info = res_l["published"]["fb_long"]
-                r_entry.update({
-                    "fb_status": eff_mode,
-                    "fb_media_id": str(info.get("video_id") or ""),
-                    "fb_permalink": str(info.get("permalink") or ""),
-                })
-                published_list.append({"role": "long", "target": "fb_long", "status": eff_mode, **info})
-            for tk, err in (res_l.get("errors") or {}).items():
-                r_entry["fb_status"] = "failed"
-                r_entry["fb_error"] = str(err)[:300]
-                errors[f"long:{tk}"] = str(err)
-        elif role in reel_by_role:
-            rj = reel_by_role[role]
-            eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, role, fb_mode)
-            lbl_r = f"Reel '{role}' ({', '.join(tlist)})"
-            _emit(int(base_pct), f"[{step_idx}/{total_roles}] Starting {lbl_r}...")
-            res_r = publish_project_to_meta(
-                project_id=project_id,
-                destination=dest,
-                targets=tlist,
-                reel_video_path=Path(rj["path"]),
-                title=rj["title"],
-                reel_caption=rj["caption"],
-                publish_mode=eff_mode,
-                scheduled_publish_at_iso=eff_sched,
-                db=database,
-                progress_cb=_make_item_cb(step_idx, base_pct, span_pct, lbl_r),
-            )
+        rj = reel_by_role[role]
+        eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, role, fb_mode)
+        lbl_r = f"Reel '{role}' ({', '.join(tlist)})"
+        _emit_parallel_reel(role, 3, f"Starting {lbl_r}...")
+        res_r = publish_project_to_meta(
+            project_id=project_id,
+            destination=dest,
+            targets=tlist,
+            reel_video_path=Path(rj["path"]),
+            title=rj["title"],
+            reel_caption=rj["caption"],
+            publish_mode=eff_mode,
+            scheduled_publish_at_iso=eff_sched,
+            db=database,
+            progress_cb=lambda p_i, m_i, _rn=role: _emit_parallel_reel(_rn, p_i, m_i),
+        )
+        with state_lock:
             r_entry = roles_block.setdefault(role, {})
             for tk, info in (res_r.get("published") or {}).items():
                 if tk == "fb_reel":
@@ -922,9 +914,55 @@ def publish_project_meta_pack(
                     r_entry["ig_status"] = "failed"
                     r_entry["ig_error"] = str(err)[:300]
                 errors[f"{role}:{tk}"] = str(err)
-        base_pct += span_pct
-        if pdir:
-            save_publish_manifest(pdir, pub_man)
+            if pdir:
+                save_publish_manifest(pdir, pub_man)
+
+    if reel_roles:
+        if len(reel_roles) == 1:
+            _run_reel_role(reel_roles[0])
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(reel_roles))) as pool:
+                futs = [pool.submit(_run_reel_role, r) for r in reel_roles]
+                for fut in concurrent.futures.as_completed(futs):
+                    fut.result()
+
+    if has_long_role:
+        lj = jobs["long"]
+        base_long = 2.0 + (reels_budget if reel_roles else 0.0)
+        eff_mode, eff_sched = _safe_meta_fb_schedule(schedule, "long", fb_mode)
+        _emit(int(base_long), f"[{total_roles}/{total_roles}] Starting Facebook 16:9 Long Video ({eff_mode})...")
+        res_l = publish_project_to_meta(
+            project_id=project_id,
+            destination=dest,
+            targets=["fb_long"],
+            long_video_path=Path(lj["path"]),
+            thumbnail_16x9_path=Path(lj["thumbnail_path"]) if lj.get("thumbnail_path") else None,
+            title=lj["title"],
+            long_description=lj["description"],
+            publish_mode=eff_mode,
+            scheduled_publish_at_iso=eff_sched,
+            db=database,
+            progress_cb=lambda p_i, m_i: _emit(
+                min(99, int(round(base_long + (max(0, min(100, p_i)) / 100.0) * long_budget))),
+                f"FB 16:9 Long: {m_i}",
+            ),
+        )
+        with state_lock:
+            r_entry = roles_block.setdefault("long", {})
+            if "fb_long" in (res_l.get("published") or {}):
+                info = res_l["published"]["fb_long"]
+                r_entry.update({
+                    "fb_status": eff_mode,
+                    "fb_media_id": str(info.get("video_id") or ""),
+                    "fb_permalink": str(info.get("permalink") or ""),
+                })
+                published_list.append({"role": "long", "target": "fb_long", "status": eff_mode, **info})
+            for tk, err in (res_l.get("errors") or {}).items():
+                r_entry["fb_status"] = "failed"
+                r_entry["fb_error"] = str(err)[:300]
+                errors[f"long:{tk}"] = str(err)
+            if pdir:
+                save_publish_manifest(pdir, pub_man)
 
     _emit(100, f"Done: {len(published_list)} uploaded" + (f", {len(errors)} failed" if errors else " ✅"))
     return {

@@ -1264,31 +1264,35 @@ def _call_ai_image_generation(
     prefer_flow_local: bool = False,
     aspect_ratio: str = "16:9",
 ) -> Tuple[Optional[bytes], str]:
-    """Calls highest available Nano Banana tier (`Pro -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
+    """Calls highest available Nano Banana tier (`3 -> 2.1 -> 2 Lite`) via local Flow or Vertex/Gemini."""
     ar = (aspect_ratio or "16:9").strip() or "16:9"
     valid_refs = [Path(p) for p in (reference_paths or []) if p and Path(p).exists()]
+    # Preserve exact 1:1 creator reference likeness on cloud Vertex/Gemini when valid reference photos + cloud key exist.
+    skip_flow_for_creator_ref = bool(valid_refs and ar == "1:1" and config.has_valid_gemini_key)
     # Route through local Google Flow (0 Flow credits) when caller prefers Flow OR when no cloud key exists,
     # forwarding any real video visual reference frames so thumbnail & video stay 100% cohesive!
-    if prefer_flow_local:
-        f_bytes, f_eng = _try_flow_mcp_thumbnail(
+    if prefer_flow_local and not skip_flow_for_creator_ref:
+        flow_res = _try_flow_mcp_thumbnail(
             prompt=prompt,
             flow_mcp_url=flow_mcp_url,
             nano_banana_tier=nano_banana_tier,
             aspect_ratio=ar,
             reference_paths=valid_refs,
         )
-        if f_bytes:
-            return f_bytes, f_eng
+        if isinstance(flow_res, tuple) and len(flow_res) == 2 and flow_res[0]:
+            return flow_res[0], flow_res[1]
 
     if not config.has_valid_gemini_key:
         if not prefer_flow_local:
-            return _try_flow_mcp_thumbnail(
+            flow_res2 = _try_flow_mcp_thumbnail(
                 prompt=prompt,
                 flow_mcp_url=flow_mcp_url,
                 nano_banana_tier=nano_banana_tier,
                 aspect_ratio=ar,
                 reference_paths=valid_refs,
             )
+            if isinstance(flow_res2, tuple) and len(flow_res2) == 2:
+                return flow_res2
         return None, ""
 
     # Enforce zero foreign glyphs; preserve stylized art AND crisp modern explainer photography cleanly!

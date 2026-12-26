@@ -42,6 +42,7 @@ _LOCAL_RELOAD_ORDER = (
     "backend.renderers.ai_video",
     "storage.db",
     "storage.cloud_sync",
+    "storage.gdrive_sync",
     "backend.flow_mcp_bridge",
     "backend.zero_cost_studio",
     "backend.threejs_video_engine",
@@ -65,6 +66,7 @@ _LOCAL_RELOAD_ORDER = (
     "backend.meta_publisher",
     "backend.global_localization",
     "backend.publish_all",
+    "backend.studio_dub_uploader",
 )
 _CORE_CASCADE_MODULES = {
     "backend.schemas",
@@ -88,6 +90,9 @@ def _reload_stale_local_modules() -> None:
         mod_file = Path(getattr(mod, "__file__", "") or "")
         cur_mtime = mod_file.stat().st_mtime if mod_file.exists() else 0.0
         prev_mtime = getattr(mod, "_OMNI_LOADED_MTIME", None)
+        if prev_mtime is None and not cascade_reload:
+            setattr(mod, "_OMNI_LOADED_MTIME", cur_mtime)
+            continue
         if not cascade_reload and prev_mtime == cur_mtime:
             continue
         prev_adc_cache = (
@@ -300,6 +305,19 @@ from storage.cloud_sync import (
     is_cloud_sync_enabled,
     restore_projects_from_gcs_async,
     restore_projects_from_gcs_once,
+)
+from storage.gdrive_sync import (
+    build_gdrive_oauth_url,
+    delete_all_backed_up_local_videos,
+    disconnect_gdrive,
+    exchange_gdrive_oauth_code_and_store,
+    format_gdrive_secret_toml,
+    get_gdrive_status,
+    get_local_storage_summary,
+    has_local_or_cloud_media,
+    hydrate_gdrive_token_from_env,
+    infer_media_rel_key,
+    sync_all_finished_projects_to_gdrive,
 )
 from storage.db import get_db
 from worker import BudgetLimitExceededError, get_worker_manager
@@ -1300,6 +1318,10 @@ try:
     _hydrate_meta_env(db)
 except Exception:
     pass
+try:
+    hydrate_gdrive_token_from_env(db)
+except Exception:
+    pass
 cloud_sync_active = is_cloud_sync_enabled()
 
 # Seed flagship channel blueprints idempotently (metadata & To-Do queues only on normal UI loads; zero image cost!)
@@ -1454,43 +1476,58 @@ query_code = st.query_params.get("code")
 if query_code and st.session_state.get("_oauth_last_code") != str(query_code):
     # Recover exact redirect_uri from OAuth `state` parameter (works even in a brand-new browser tab!)
     query_state = str(st.query_params.get("state") or "").strip()
-    cb_redirect = (
-        query_state
-        if query_state.startswith(("http://", "https://"))
-        else (st.session_state.get("omni_oauth_redirect_uri") or "https://onebillionviews.streamlit.app")
-    )
-    ok_cb, msg_cb, saved_ch = exchange_oauth_code_and_store(
-        str(query_code),
-        cfg.youtube_client_secrets,
-        redirect_uri=cb_redirect,
-        db=db,
-        config=cfg,
-    )
     st.session_state["_oauth_last_code"] = str(query_code)
     try:
         st.query_params.clear()
     except Exception:
         pass
-    if ok_cb and saved_ch:
-        st.session_state["omni_channel_id"] = saved_ch.get("channel_id") or ""
-        st.session_state["omni_channel_title"] = saved_ch.get("channel_title") or ""
-        st.session_state["omni_playlist_id"] = "NONE"
-        st.session_state["omni_playlist_title"] = "(No Playlist)"
-        st.session_state["newly_connected_secret_toml"] = format_channel_streamlit_secret_toml(saved_ch)
-        all_connected_channels = list_connected_youtube_channels(cfg, db)
-        try:
-            seed_flagship_channel_blueprints(db, force_update_metadata=False, generate_art=False, config=cfg)
-        except Exception:
-            pass
-        all_studio_channels = _merge_connected_and_studio_channels(all_connected_channels)
-        _apply_channel_defaults_to_session(
-            st.session_state["omni_channel_id"],
-            st.session_state["omni_channel_title"],
-            force=True,
+    if query_state.startswith("gdrive|"):
+        gd_redir = query_state.split("|", 1)[1].strip() or "http://localhost:8501"
+        ok_gd, msg_gd, saved_gd = exchange_gdrive_oauth_code_and_store(
+            str(query_code),
+            cfg.youtube_client_secrets,
+            redirect_uri=gd_redir,
+            db=db,
+            config=cfg,
         )
-        st.toast(msg_cb, icon="✅")
+        if ok_gd and saved_gd:
+            st.session_state["newly_connected_gdrive_secret_toml"] = format_gdrive_secret_toml(saved_gd)
+            st.toast(msg_gd, icon="📁")
+        else:
+            st.toast(f"Google Drive OAuth note: {msg_gd}", icon="⚠️")
     else:
-        st.toast(f"OAuth exchange note: {msg_cb}", icon="⚠️")
+        cb_redirect = (
+            query_state
+            if query_state.startswith(("http://", "https://"))
+            else (st.session_state.get("omni_oauth_redirect_uri") or "https://onebillionviews.streamlit.app")
+        )
+        ok_cb, msg_cb, saved_ch = exchange_oauth_code_and_store(
+            str(query_code),
+            cfg.youtube_client_secrets,
+            redirect_uri=cb_redirect,
+            db=db,
+            config=cfg,
+        )
+        if ok_cb and saved_ch:
+            st.session_state["omni_channel_id"] = saved_ch.get("channel_id") or ""
+            st.session_state["omni_channel_title"] = saved_ch.get("channel_title") or ""
+            st.session_state["omni_playlist_id"] = "NONE"
+            st.session_state["omni_playlist_title"] = "(No Playlist)"
+            st.session_state["newly_connected_secret_toml"] = format_channel_streamlit_secret_toml(saved_ch)
+            all_connected_channels = list_connected_youtube_channels(cfg, db)
+            try:
+                seed_flagship_channel_blueprints(db, force_update_metadata=False, generate_art=False, config=cfg)
+            except Exception:
+                pass
+            all_studio_channels = _merge_connected_and_studio_channels(all_connected_channels)
+            _apply_channel_defaults_to_session(
+                st.session_state["omni_channel_id"],
+                st.session_state["omni_channel_title"],
+                force=True,
+            )
+            st.toast(msg_cb, icon="✅")
+        else:
+            st.toast(f"OAuth exchange note: {msg_cb}", icon="⚠️")
 
 
 def _format_channel_label(ch: Dict[str, Any], *, with_icon: bool = True) -> str:
@@ -1512,9 +1549,17 @@ def _format_channel_label(ch: Dict[str, Any], *, with_icon: bool = True) -> str:
 def _render_connect_channel_drawer(prefix: str, connected_channels: List[Dict[str, Any]]) -> None:
     """Clean multi-channel YouTube sign-in & management drawer."""
     st.caption(
-        "Connect as many YouTube channels as you want. Each channel is saved independently."
+        "Connect as many YouTube channels as you want. Each channel is saved independently and auto-synced to your encrypted private Cloud Vault."
     )
-    sel_redir = "https://onebillionviews.streamlit.app"
+    _redir_opts = ["https://onebillionviews.streamlit.app", "http://localhost:8501"]
+    _default_redir_idx = 0 if _is_remote_cloud_runtime() else 0
+    sel_redir = st.selectbox(
+        "OAuth Redirect URI:",
+        options=_redir_opts,
+        index=_default_redir_idx,
+        key=f"{prefix}_oauth_redir_sel",
+        help="Use https://onebillionviews.streamlit.app (registered on your Google OAuth app). On local Mac, either paste the redirected URL below or switch to http://localhost:8501 if registered.",
+    )
     st.session_state["omni_oauth_redirect_uri"] = sel_redir
 
     auth_url, auth_msg = build_youtube_oauth_url(
@@ -1526,12 +1571,12 @@ def _render_connect_channel_drawer(prefix: str, connected_channels: List[Dict[st
     if auth_url:
         st.markdown(
             f"1. **[🌐 Sign In with Google & Select Your YouTube Channel ↗]({auth_url})**\n"
-            f"2. Pick your channel and click **Allow** — you will return here automatically."
+            f"2. Pick your Google Account (e.g. `jwala4work@gmail.com`) and select the specific **Brand Account / Channel** (e.g. **DharmaGatha**), then click **Allow**."
         )
         with st.expander("⚙️ Manual Sign-In & Cloud Backup Keys", expanded=bool(st.session_state.get("newly_connected_secret_toml"))):
             code_in = st.text_input(
-                "Paste Redirected URL or Code (only needed if auto-return didn't run):",
-                placeholder="Paste URL or authorization code...",
+                "Paste Redirected URL or Code (only needed on local Mac if using the cloud redirect URI):",
+                placeholder="Paste https://onebillionviews.streamlit.app/?code=... or authorization code...",
                 key=f"{prefix}_oauth_code_in",
             )
             if st.button("✅ Connect Channel", type="primary", use_container_width=True, key=f"{prefix}_btn_exch"):
@@ -1553,15 +1598,39 @@ def _render_connect_channel_drawer(prefix: str, connected_channels: List[Dict[st
                 else:
                     st.error(msg_ex)
             if connected_channels:
-                all_toml_blocks = "\n\n".join(format_channel_streamlit_secret_toml(c) for c in connected_channels)
+                from backend.agent4_youtube_publisher import sync_connected_channels_to_cloud_vault
+
+                vc1, vc2 = st.columns(2)
+                with vc1:
+                    if st.button("🔄 Refresh Live Channel Names", use_container_width=True, key=f"{prefix}_btn_sync_names"):
+                        with st.spinner("Syncing live channel names & @handles from YouTube..."):
+                            refreshed = sync_connected_youtube_channels_metadata(cfg, db)
+                        st.success(f"Synced {len(refreshed)} channel(s) from YouTube API!")
+                        st.rerun()
+                with vc2:
+                    if st.button("☁️ Sync Channels to Cloud Vault", use_container_width=True, key=f"{prefix}_btn_sync_vault"):
+                        ok_v = sync_connected_channels_to_cloud_vault(config=cfg, db=db, blocking=True)
+                        if ok_v:
+                            st.success(f"Encrypted & synced {len(connected_channels)} channel(s) to private Cloud Vault (auto-restores on Staging)!")
+                        else:
+                            st.warning("Cloud Vault sync unavailable — copy the Secrets TOML block below instead.")
+
+                toml_parts = [format_channel_streamlit_secret_toml(c) for c in connected_channels]
+                try:
+                    _gd_rec_exp = db.get_oauth_token("gdrive")
+                    if _gd_rec_exp and _gd_rec_exp.get("token_dict"):
+                        toml_parts.append(format_gdrive_secret_toml(_gd_rec_exp))
+                except Exception:
+                    pass
+                all_toml_blocks = "\n\n".join(toml_parts)
                 st.caption(
-                    f"Copy & paste into **Streamlit Cloud → Manage app → Settings → Secrets** to keep all "
-                    f"{len(connected_channels)} channel(s) permanently signed in:"
+                    f"Optional Streamlit Cloud Secrets backup (`Manage app → Settings → Secrets`) for all "
+                    f"{len(connected_channels)} channel(s) (replace old `YOUTUBE_OAUTH_TOKEN_*` entries so old names never persist):"
                 )
                 st.code(all_toml_blocks, language="toml")
                 st.download_button(
                     "⬇️ Download Channel Backup (.toml)",
-                    data=lambda s=all_toml_blocks: s.encode("utf-8"),
+                    data=all_toml_blocks.encode("utf-8"),
                     file_name="omni_studio_youtube_secrets.toml",
                     mime="text/plain",
                     use_container_width=True,
@@ -1645,9 +1714,176 @@ with st.sidebar:
                 n_restored = restore_projects_from_gcs_once(db, force=True)
             st.toast(f"Cloud sync complete ({n_restored} project(s) updated).", icon="☁️")
             st.rerun()
-        st.caption("☁️ Cloud Auto-Save: Active")
+        st.caption("☁️ GCS Auto-Save: Active")
     else:
         st.caption("💾 Local Workspace Mode")
+
+    # ------------------------------------------------------------------
+    # 📁 GOOGLE DRIVE BACKUP & LOCAL DISK CLEANUP
+    # ------------------------------------------------------------------
+    st.markdown("---")
+    st.markdown("### 📁 Google Drive Backup & Disk")
+    try:
+        _disk_sum = get_local_storage_summary(db)
+    except Exception:
+        _disk_sum = {
+            "total_bytes": 0,
+            "video_bytes": 0,
+            "backed_up_projects": 0,
+            "backed_up_freeable_bytes": 0,
+            "unbacked_projects": 0,
+            "unbacked_video_bytes": 0,
+            "total_projects_on_disk": 0,
+        }
+    _gb = lambda b: float(b or 0) / (1024 ** 3)
+    st.caption(
+        f"💾 Local: **{_gb(_disk_sum['total_bytes']):.2f} GB** · "
+        f"Backed up: **{_disk_sum['backed_up_projects']}** · "
+        f"Freeable: **{_gb(_disk_sum['backed_up_freeable_bytes']):.2f} GB**"
+    )
+
+    try:
+        _gd_st = get_gdrive_status(db)
+    except Exception:
+        _gd_st = {"connected": False, "email": "", "folder_url": "", "record": None}
+
+    if not _gd_st["connected"]:
+        # Match YouTube OAuth's registered redirect URI (`https://onebillionviews.streamlit.app`) by default
+        # so Google never throws Error 400: redirect_uri_mismatch!
+        _gd_redir_opts = ["https://onebillionviews.streamlit.app", "http://localhost:8501"]
+        _gd_sel_redir = st.selectbox(
+            "Drive OAuth Redirect:",
+            options=_gd_redir_opts,
+            index=0,
+            key="sb_gdrive_redir_uri_v2",
+            label_visibility="collapsed",
+            help="Use https://onebillionviews.streamlit.app (already registered on your Google OAuth app). On local Mac, copy the redirected URL from your browser bar and paste it below without unlocking Cloud.",
+        )
+        _gd_auth_url, _gd_auth_msg = build_gdrive_oauth_url(
+            cfg.youtube_client_secrets,
+            redirect_uri=_gd_sel_redir,
+            config=cfg,
+            db=db,
+        )
+        if _gd_auth_url:
+            st.markdown(f"1. **[🌐 Connect Google Drive ↗]({_gd_auth_url})**")
+            st.caption(
+                "2. Click **Allow**. On **local Mac**, copy the redirected `onebillionviews.streamlit.app/?code=...` URL "
+                "from the browser address bar (don't unlock Cloud) and paste it below:"
+            )
+            with st.expander("📋 Paste Redirected URL / Code (Local Mac)", expanded=True):
+                _gd_code_in = st.text_input(
+                    "Redirected URL, Code, or Drive Token JSON:",
+                    placeholder="Paste https://onebillionviews.streamlit.app/?code=...",
+                    key="sb_gdrive_code_in",
+                )
+                if st.button("✅ Save Drive Connection", use_container_width=True, key="sb_gdrive_btn_exch"):
+                    _ok_g, _msg_g, _saved_g = exchange_gdrive_oauth_code_and_store(
+                        _gd_code_in,
+                        cfg.youtube_client_secrets,
+                        redirect_uri=_gd_sel_redir,
+                        db=db,
+                        config=cfg,
+                    )
+                    if _ok_g and _saved_g:
+                        st.session_state["newly_connected_gdrive_secret_toml"] = format_gdrive_secret_toml(_saved_g)
+                        st.success(_msg_g)
+                        st.rerun()
+                    else:
+                        st.error(_msg_g)
+        else:
+            st.caption(f"Drive sign-in unavailable: {_gd_auth_msg}")
+    else:
+        _gd_lbl = _gd_st["email"] or _gd_st["display_name"] or "Connected"
+        _gd_folder_link = f" · [Open Folder ↗]({_gd_st['folder_url']})" if _gd_st.get("folder_url") else ""
+        st.caption(f"✅ Drive: **{_gd_lbl}**{_gd_folder_link}")
+
+        _auto_del_on = db.get_setting("auto_delete_local_after_gdrive", "0") == "1"
+        _auto_del_new = st.toggle(
+            "🗑️ Auto-delete local videos after Drive backup",
+            value=_auto_del_on,
+            key="tg_auto_delete_local_after_gdrive",
+            help="When ON, heavy local .mp4/.wav files are removed immediately after Google Drive confirms upload. Thumbnails & subtitles stay locally.",
+        )
+        if _auto_del_new != _auto_del_on:
+            db.set_setting("auto_delete_local_after_gdrive", "1" if _auto_del_new else "0")
+
+        _gd_sync_running = worker.is_running("gdrive_sync_all")
+        if _gd_sync_running:
+            _gd_prog = getattr(worker, "get_task_progress", lambda _k: None)("gdrive_sync_all") or {}
+            st.progress(max(0.02, min(1.0, max(2, int(_gd_prog.get("pct") or 2)) / 100.0)))
+            st.caption(str(_gd_prog.get("message") or "Syncing finished videos to Google Drive..."))
+        if st.button(
+            "⏳ Syncing to Drive..." if _gd_sync_running else "☁️ Sync All Videos to Drive",
+            key="btn_gdrive_sync_all",
+            use_container_width=True,
+            disabled=_gd_sync_running,
+            help="Uploads all finished 16:9 videos, Shorts, extra Shorts, thumbnails, subtitles & dub packs to Google Drive (and GCS).",
+        ):
+            def _run_gd_sync_all() -> Dict[str, Any]:
+                def _cb(pct_i: int, msg_i: str) -> None:
+                    worker.set_task_progress("gdrive_sync_all", pct_i, msg_i)
+                return sync_all_finished_projects_to_gdrive(db=db, also_sync_gcs=True, progress_cb=_cb)
+
+            worker.submit_task(
+                task_key="gdrive_sync_all",
+                project_id="",
+                job_type="gdrive_sync",
+                label="Sync All Videos to Google Drive",
+                fn=_run_gd_sync_all,
+                persist_job=False,
+            )
+            st.toast("Google Drive backup started in background!", icon="📁")
+            st.rerun()
+
+        with st.expander("⚙️ Drive Keys & Advanced Cleanup", expanded=False):
+            if _gd_st.get("record"):
+                _gd_toml = format_gdrive_secret_toml(_gd_st["record"])
+                st.code(_gd_toml, language="toml")
+                st.download_button(
+                    "⬇️ Download Drive Secret (.toml)",
+                    data=_gd_toml.encode("utf-8"),
+                    file_name="omni_studio_gdrive_secret.toml",
+                    mime="text/plain",
+                    use_container_width=True,
+                    key="sb_dl_gdrive_toml",
+                )
+            if st.button("🔌 Disconnect Google Drive", use_container_width=True, key="sb_gdrive_disconnect"):
+                disconnect_gdrive(db)
+                st.rerun()
+            st.markdown("---")
+            _force_del_ok = st.checkbox(
+                "I understand unbacked local videos cannot be recovered",
+                value=False,
+                key="sb_chk_force_del_all_local",
+            )
+            if st.button(
+                "⚠️ Delete ALL Local Videos (incl. unbacked)",
+                use_container_width=True,
+                disabled=not _force_del_ok,
+                key="sb_btn_force_del_all_local",
+            ):
+                _fr = delete_all_backed_up_local_videos(db, include_unbacked=True)
+                st.toast(
+                    f"Freed {_gb(_fr['freed_bytes']):.2f} GB across {_fr['cleaned_projects']} project(s).",
+                    icon="🧹",
+                )
+                st.rerun()
+
+    if st.button(
+        "🧹 Delete Backed-Up Local Videos",
+        key="btn_delete_backed_up_local_videos",
+        use_container_width=True,
+        disabled=(_disk_sum["backed_up_freeable_bytes"] <= 0),
+        help="Safely deletes heavy local .mp4/.wav files ONLY for projects already verified in Google Drive or GCS. Keeps thumbnails, subtitles & manifests.",
+    ):
+        _clean_r = delete_all_backed_up_local_videos(db, include_unbacked=False)
+        st.toast(
+            f"Freed {_gb(_clean_r['freed_bytes']):.2f} GB across {_clean_r['cleaned_projects']} backed-up project(s)"
+            + (f" ({_clean_r['skipped_unbacked']} unbacked kept safe)." if _clean_r["skipped_unbacked"] else "."),
+            icon="🧹",
+        )
+        st.rerun()
 
     # ------------------------------------------------------------------
     # 🌍 GLOBAL REGIONAL PACK + 🚀 PUBLISH ALL (one command)
@@ -1797,10 +2033,74 @@ with st.sidebar:
     except Exception:
         n_studio = 0
     if n_studio:
-        st.info(
-            f"🎙️ {n_studio} uploaded video(s) still need per-language audio / subtitles / thumbnails in YouTube Studio. "
-            "In Antigravity, say **publish all** to finish them in the built-in browser."
+        from backend.studio_dub_uploader import (
+            is_external_chrome_available,
+            launch_studio_chrome_login,
+            upload_pending_studio_dubs,
         )
+
+        st.info(
+            f"🎙️ {n_studio} uploaded video(s) still need per-language audio / subtitles / thumbnails in YouTube Studio."
+        )
+        _sb_dub_key = "studio_dub_upload_global"
+        _sb_dub_running = worker.is_running(_sb_dub_key)
+        if _sb_dub_running:
+            _sb_dp = getattr(worker, "get_task_progress", lambda _k: None)(_sb_dub_key) or {}
+            st.progress(max(0.02, min(1.0, max(2, int(_sb_dp.get("pct") or 5)) / 100.0)))
+            st.caption(str(_sb_dp.get("message") or "Uploading dubs, .srt & thumbnails via external Chrome..."))
+        else:
+            _sb_dres = getattr(worker, "get_task_result", lambda _k: None)(_sb_dub_key)
+            if isinstance(_sb_dres, dict):
+                if _sb_dres.get("ok"):
+                    st.success(f"✅ {_sb_dres.get('message', 'Studio dub upload complete!')}")
+                elif _sb_dres.get("needs_login"):
+                    st.warning("🔑 External Chrome needs one-time Google Sign-In — click **Sign In Chrome** below.")
+                elif _sb_dres.get("error"):
+                    st.warning(f"⚠️ {_sb_dres['error'][:200]}")
+
+        if is_external_chrome_available():
+            _dc1, _dc2 = st.columns([1.45, 1.0])
+            with _dc1:
+                if st.button(
+                    "⏳ Uploading Dubs..." if _sb_dub_running else "🤖 Auto-Upload Dubs (Chrome)",
+                    key="btn_sb_auto_upload_dubs",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=_sb_dub_running,
+                    help="Drives external Google Chrome via Playwright CDP to upload all pending .m4a dubs, .srt captions & localized thumbnails ($0 API quota).",
+                ):
+                    st.session_state.pop("_sb_studio_pending_cache", None)
+
+                    def _run_sb_dub_upload() -> Dict[str, Any]:
+                        def _cb(p_i: int, m_i: str) -> None:
+                            worker.set_task_progress(_sb_dub_key, p_i, m_i)
+
+                        return upload_pending_studio_dubs(config=cfg, db=db, progress_cb=_cb)
+
+                    worker.submit_task(
+                        task_key=_sb_dub_key,
+                        project_id="",
+                        job_type="studio_dub_upload",
+                        label="Auto-Upload Pending Studio Dubs",
+                        fn=_run_sb_dub_upload,
+                        persist_job=False,
+                    )
+                    st.toast("External Chrome Studio Dub Uploader started!", icon="🤖")
+                    st.rerun()
+            with _dc2:
+                if st.button(
+                    "🔑 Sign In Chrome",
+                    key="btn_sb_chrome_login",
+                    use_container_width=True,
+                    disabled=_sb_dub_running,
+                    help="Opens persistent external Chrome profile (~/.omni-studio-chrome) on studio.youtube.com for one-time manual Google sign-in.",
+                ):
+                    with st.spinner("Opening external Chrome — please sign into YouTube Studio..."):
+                        _lres = launch_studio_chrome_login(timeout_sec=240)
+                    if _lres.get("ok"):
+                        st.success("✅ External Chrome signed into YouTube Studio!")
+                    else:
+                        st.warning(str(_lres.get("message") or _lres.get("error") or "Sign-in incomplete."))
 
     st.markdown("")
     if st.button("🔒 Lock Studio", use_container_width=True, key="btn_lock_studio"):
@@ -10000,11 +10300,20 @@ elif step == 4:
                     st.session_state["omni_playlist_id"] = sel_long_pl_id
                     st.session_state["omni_playlist_title"] = sel_long_pl_lbl
 
+                _s4_long_rec = db.get_project(pid) if pid else {}
+                _long_avail_s4, _long_src_s4 = has_local_or_cloud_media(
+                    _s4_long_rec or {},
+                    Path(a3.video_16x9_path) if a3.video_16x9_path else None,
+                    "renders/OMNI_FINAL_16x9_1080p.mp4",
+                )
+                if _long_avail_s4 and _long_src_s4 != "local":
+                    st.caption(f"☁️ 16:9 video stored in **{_long_src_s4.upper()}** — upload will stream directly from cloud!")
+
                 submit_long_pub = st.button(
                     f"🚀 Step 1: {'Re-Upload' if resolved_long_url else 'Publish'} Full-Length Video to {target_ch_display}",
                     type="secondary" if resolved_long_url else "primary",
                     use_container_width=True,
-                    disabled=(any_uploading or creds is None),
+                    disabled=(any_uploading or creds is None or not _long_avail_s4),
                     key=f"btn_pub_long_{pid}",
                 )
 
@@ -10360,6 +10669,12 @@ elif step == 4:
                 )
                 sel_short_pl_id = pl_map[sel_short_pl_lbl]
 
+            _s4_proj_rec = db.get_project(pid) if pid else {}
+            _short_rel_s4 = infer_media_rel_key(chosen_short_path, _s4_proj_rec) if chosen_short_path else "renders/OMNI_SHORTS_9x16.mp4"
+            _short_avail_s4, _short_src_s4 = has_local_or_cloud_media(_s4_proj_rec or {}, chosen_short_path, _short_rel_s4)
+            if _short_avail_s4 and _short_src_s4 != "local":
+                st.caption(f"☁️ Short stored in **{_short_src_s4.upper()}** — upload will stream directly from cloud!")
+
             submit_short_pub = st.button(
                 (
                     f"🚀 Publish YouTube Short ({short_dur_str}) to {target_ch_display}"
@@ -10368,7 +10683,7 @@ elif step == 4:
                 ),
                 type="primary" if (is_short_only_s4 or resolved_long_url) else "secondary",
                 use_container_width=True,
-                disabled=(any_uploading or creds is None or chosen_short_path is None or not chosen_short_path.exists()),
+                disabled=(any_uploading or creds is None or chosen_short_path is None or not _short_avail_s4),
                 key=f"btn_pub_short_{pid}",
             )
 
@@ -10719,12 +11034,79 @@ elif step == 4:
                             )
                         if push_res.get("ok"):
                             st.success(f"✅ {push_res['message']}")
-                            st.info(
-                                f"🎧 **Next (YouTube MLA Audio):** YouTube Data API v3 does not expose a public audio-track upload endpoint yet — "
-                                f"open [YouTube Studio → Languages ({target_ch_display})]({push_res['studio_languages_url']}) and drop each `.m4a` file from your Dub Pack (~15s/language)."
-                            )
                         else:
                             st.warning(f"⚠️ {push_res.get('message', 'Localization push could not complete.')}")
+
+                from backend.studio_dub_uploader import (
+                    is_external_chrome_available as _s4_chrome_avail,
+                    launch_studio_chrome_login as _s4_chrome_login,
+                    upload_pending_studio_dubs as _s4_upload_dubs,
+                )
+
+                if _s4_chrome_avail():
+                    _s4_auto_key = f"studio_chrome_dub_{pid}"
+                    _s4_auto_run = worker.is_running(_s4_auto_key)
+                    _ac1, _ac2 = st.columns([2.2, 1.0])
+                    with _ac1:
+                        if st.button(
+                            "⏳ Auto-Uploading via External Chrome..." if _s4_auto_run else f"🤖 Auto-Upload All .M4A Dubs, .SRT & Thumbnails via External Chrome ($0 Quota · {len(ready_dubs_map)} langs)",
+                            type="primary",
+                            use_container_width=True,
+                            disabled=(_s4_auto_run or not resolved_dub_vid),
+                            key=f"s4_btn_chrome_auto_dub_{pid}",
+                        ):
+                            st.session_state.pop("_sb_studio_pending_cache", None)
+
+                            def _run_s4_chrome_dub() -> Dict[str, Any]:
+                                def _cb_s4(p_i: int, m_i: str) -> None:
+                                    worker.set_task_progress(_s4_auto_key, p_i, m_i)
+
+                                return _s4_upload_dubs(
+                                    project_id=pid,
+                                    video_id_override=resolved_dub_vid,
+                                    config=cfg,
+                                    db=db,
+                                    progress_cb=_cb_s4,
+                                )
+
+                            worker.submit_task(
+                                task_key=_s4_auto_key,
+                                project_id=pid,
+                                job_type="studio_dub_upload",
+                                label=f"Studio Chrome Dub Upload ({pid})",
+                                fn=_run_s4_chrome_dub,
+                                persist_job=False,
+                            )
+                            st.toast("Launching external Chrome to upload .m4a dubs, .srt & thumbnails!", icon="🤖")
+                            st.rerun()
+                    with _ac2:
+                        if st.button(
+                            "🔑 Sign In External Chrome (1-Time)",
+                            use_container_width=True,
+                            disabled=_s4_auto_run,
+                            key=f"s4_btn_chrome_login_{pid}",
+                        ):
+                            with st.spinner("Opening external Chrome on studio.youtube.com — complete Google Sign-In once..."):
+                                _lr4 = _s4_chrome_login(timeout_sec=240)
+                            if _lr4.get("ok"):
+                                st.success("✅ External Chrome profile signed in!")
+                            else:
+                                st.warning(str(_lr4.get("message") or _lr4.get("error") or "Sign-in incomplete."))
+                    if _s4_auto_run:
+                        _p4 = getattr(worker, "get_task_progress", lambda _k: None)(_s4_auto_key) or {}
+                        st.progress(max(0.02, min(1.0, max(2, int(_p4.get("pct") or 5)) / 100.0)))
+                        st.caption(str(_p4.get("message") or "Uploading dubs in external Chrome..."))
+                        time.sleep(2.0)
+                        st.rerun()
+                    else:
+                        _r4 = getattr(worker, "get_task_result", lambda _k: None)(_s4_auto_key)
+                        if isinstance(_r4, dict):
+                            if _r4.get("ok"):
+                                st.success(f"✅ {_r4.get('message', 'Uploaded all dubs, subtitles & thumbnails!')}")
+                            elif _r4.get("needs_login"):
+                                st.warning("🔑 Click **Sign In External Chrome (1-Time)** first so your persistent Chrome profile is logged into YouTube Studio.")
+                            elif _r4.get("error"):
+                                st.warning(f"⚠️ {_r4['error']}")
 
                 ready_thumb_items = [
                     (lc, entry, Path(str(entry.get("thumbnail_path") or "").strip()))
@@ -11086,8 +11468,15 @@ elif step == 5:
 
             meta_pub_task_key = f"{pid}_meta_publish"
             is_meta_uploading = worker.is_running(meta_pub_task_key)
-            _has_long_file = _safe_file_size(Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None) > 16384
-            _long_mb = (_safe_file_size(Path(a3.video_16x9_path)) / (1024 * 1024)) if _has_long_file else 0.0
+            _s5_proj_rec = db.get_project(pid) or {}
+            _long_p_s5 = Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None
+            _long_avail_s5, _long_src_s5 = has_local_or_cloud_media(_s5_proj_rec, _long_p_s5, "renders/OMNI_FINAL_16x9_1080p.mp4")
+            _has_long_file = bool(_long_avail_s5)
+            _long_mb = (_safe_file_size(_long_p_s5) / (1024 * 1024)) if (_long_src_s5 == "local") else (
+                float(((((_s5_proj_rec.get("agent3_data") or {}).get("cloud_backup") or {}).get("gcs") or {}).get("objects") or {}).get("renders/OMNI_FINAL_16x9_1080p.mp4", {}).get("size") or 0) / (1024 * 1024)
+            )
+            if _long_avail_s5 and _long_src_s5 != "local":
+                st.caption(f"☁️ 16:9 video stored in **{_long_src_s5.upper()}** — Meta will pull directly from cloud!")
 
             def _make_meta_progress_cb(job_label: str) -> Any:
                 def _cb(pct: int, msg: str) -> None:
@@ -11137,7 +11526,14 @@ elif step == 5:
                     st.success(f"✅ Meta upload complete! Published {len(_mp_res['published'])} item(s).")
 
             # One-Click Full Meta Pack (All FB & IG Reels first, then FB Long, skipping already-posted)
-            _valid_reels_cnt = sum(1 for c in short_candidates if _safe_file_size(c.get("path")) > 16384)
+            _valid_reels_cnt = sum(
+                1 for c in short_candidates
+                if has_local_or_cloud_media(
+                    _s5_proj_rec,
+                    c.get("path"),
+                    infer_media_rel_key(c.get("path"), _s5_proj_rec) if c.get("path") else "renders/OMNI_SHORTS_9x16.mp4",
+                )[0]
+            )
             with st.container(border=True):
                 st.markdown("#### 🚀 One-Click Full Meta Pack")
                 _pack_parts = []
@@ -11246,11 +11642,13 @@ elif step == 5:
                         ).strip() or None
 
                 chosen_reel_targets = ([] if not pub_to_fb_reel else ["fb_reel"]) + ([] if not pub_to_ig_reel else ["ig_reel"])
+                _reel_rel_s5 = infer_media_rel_key(reel_file_p, _s5_proj_rec) if reel_file_p else "renders/OMNI_SHORTS_9x16.mp4"
+                _reel_avail_s5, _reel_src_s5 = has_local_or_cloud_media(_s5_proj_rec, reel_file_p, _reel_rel_s5)
                 if st.button(
                     f"🚀 Publish 9:16 Reel to {' & '.join([('Facebook' if t == 'fb_reel' else 'Instagram') for t in chosen_reel_targets]) or 'Meta'}",
                     type="secondary",
                     use_container_width=True,
-                    disabled=(is_meta_uploading or not chosen_reel_targets or not (_safe_file_size(reel_file_p) > 16384)),
+                    disabled=(is_meta_uploading or not chosen_reel_targets or not _reel_avail_s5),
                     key=f"meta_btn_pub_reels_{pid}",
                 ):
                     worker.submit_task(
@@ -11282,7 +11680,7 @@ elif step == 5:
                 fb_thumb_p = Path(a3.thumbnail_16x9_path) if getattr(a3, "thumbnail_16x9_path", "") else None
                 if not has_fb_ready:
                     st.warning("Connect a Facebook Page above to publish 16:9 Long Videos.")
-                elif not (_safe_file_size(fb_long_p) > 16384):
+                elif not _has_long_file:
                     st.info("This project is Short-Only (9:16). Use the **Publish Individual Reel** tab for Facebook & Instagram Reels.")
                 else:
                     fb_long_title = st.text_input(

@@ -1991,12 +1991,14 @@ def run_flow_hybrid_cinema_pipeline(
     hero_resolution: str = "720p",
     hero_duration_sec: int = 8,
     hero_max_credits: int = 30,
-    image_model: str = "Nano Banana Pro",
+    image_model: str = "Nano Banana 3",
     download_quality: str = "upscaled",
     concurrency: int = 3,
     skip_attached_scenes: bool = True,
     generate_thumbnails: bool = True,
     full_hybrid_anim: bool = False,
+    max_flow_video_clips: int = 6,
+    max_veo_lite_clips: int = 8,
 ) -> Dict[str, Any]:
     """
     Highest-Quality Hybrid Cinema Pipeline powered by Google AI Ultra's included Google Flow MCP:
@@ -2136,6 +2138,14 @@ def run_flow_hybrid_cinema_pipeline(
         summary["quota_state"] = quota_state
         flow_cr_left = quota_state.get("flow_credits_remaining")
         flow_floor = int(quota_state.get("flow_floor") or 1500)
+        flow_cap = max(0, int(max_flow_video_clips))
+        veo_cap = max(0, int(max_veo_lite_clips))
+
+        # Score Flow Omni candidates so we keep Hook + Climax + highest-impact dialogue moments
+        # within `max_flow_video_clips` (prevents 60–90 min single-tab browser bottlenecks!)
+        flow_candidates: List[Tuple[int, int]] = []
+        veo_candidates: List[int] = []
+        still_only: List[int] = []
         for sc in agent2.scenes:
             s_idx = int(sc.scene_index)
             has_local = (
@@ -2147,26 +2157,54 @@ def run_flow_hybrid_cinema_pipeline(
             if skip_attached_scenes and has_local:
                 continue
             choice = decide_scene_animation_backend(sc, quota_state)
+            bp_low = str(sc.beat_phase or "").lower()
+            n_char_lines = sum(
+                1 for dl in (getattr(sc, "dialogue_lines", None) or [])
+                if str((dl.get("speaker") if isinstance(dl, dict) else getattr(dl, "speaker", "")) or "").strip().lower()
+                not in ("", "narrator", "voiceover", "सूत्रधार")
+            )
+            prio = (
+                (100 if s_idx == 1 or "hook" in bp_low else 0)
+                + (85 if "climax" in bp_low else 0)
+                + min(40, n_char_lines * 15)
+            )
             if choice == "flow_omni_360p":
-                if flow_cr_left is None or (flow_cr_left - 8) >= flow_floor:
-                    pending_hero.append(s_idx)
-                    if flow_cr_left is not None:
-                        flow_cr_left -= 8
-                elif quota_state.get("vertex_allowed"):
-                    pending_imgs.append(s_idx)
-                    pending_veo_i2v.add(s_idx)
-                else:
-                    pending_imgs.append(s_idx)
+                flow_candidates.append((prio, s_idx))
             elif choice == "vertex_veo_lite":
-                pending_imgs.append(s_idx)
-                pending_veo_i2v.add(s_idx)
+                veo_candidates.append(s_idx)
             else:
-                pending_imgs.append(s_idx)
+                still_only.append(s_idx)
+
+        flow_candidates.sort(key=lambda pair: (-pair[0], pair[1]))
+        chosen_flow_set: set[int] = set()
+        overflow_from_flow: List[int] = []
+        for _prio, s_idx in flow_candidates:
+            if len(chosen_flow_set) < flow_cap and (flow_cr_left is None or (flow_cr_left - 8) >= flow_floor):
+                chosen_flow_set.add(s_idx)
+                if flow_cr_left is not None:
+                    flow_cr_left -= 8
+            else:
+                overflow_from_flow.append(s_idx)
+
+        pending_hero = sorted(chosen_flow_set)
+        all_veo_pool = overflow_from_flow + veo_candidates
+        if quota_state.get("vertex_allowed") and veo_cap > 0 and all_veo_pool:
+            # Spread Veo Lite I2V clips evenly across the story arc up to `veo_cap`
+            if len(all_veo_pool) <= veo_cap:
+                chosen_veo = set(all_veo_pool)
+            else:
+                step_f = len(all_veo_pool) / float(veo_cap)
+                chosen_veo = {all_veo_pool[min(len(all_veo_pool) - 1, int(i * step_f))] for i in range(veo_cap)}
+        else:
+            chosen_veo = set()
+
+        pending_veo_i2v = set(chosen_veo)
+        pending_imgs = sorted(set(overflow_from_flow + veo_candidates + still_only))
         _report(
             15,
-            f"Hybrid Router plan: {len(pending_hero)} Flow Omni 360p clip(s) + "
+            f"Hybrid Router plan (capped <= {flow_cap} Flow / {veo_cap} Veo): {len(pending_hero)} Flow Omni 360p clip(s) + "
             f"{len(pending_veo_i2v)} Vertex Veo 3.1 Lite 720p I2V clip(s) + "
-            f"{max(0, len(pending_imgs) - len(pending_veo_i2v))} 2K still fallback(s).",
+            f"{max(0, len(pending_imgs) - len(pending_veo_i2v))} 0-credit 2K motion panel(s).",
         )
     else:
         for sc in agent2.scenes:

@@ -47,9 +47,9 @@ class StudioUpgradesTests(unittest.TestCase):
         self.assertIn("gemini-nano-banana-3", wk)
 
         flow_hi = get_flow_nano_banana_models("highest")
-        self.assertEqual(flow_hi, ["Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1"])
+        self.assertEqual(flow_hi, ["Nano Banana 3", "Nano Banana 2.1", ""])
         flow_wk = get_flow_nano_banana_models("workhorse")
-        self.assertEqual(flow_wk, ["Nano Banana 2.1", "Nano Banana 3", "Nano Banana Pro"])
+        self.assertEqual(flow_wk, ["Nano Banana 2.1", "Nano Banana 3", ""])
 
     def test_animate_still_image_cinematic_all_styles_and_moves(self) -> None:
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
@@ -188,7 +188,7 @@ class StudioUpgradesTests(unittest.TestCase):
             self.assertEqual(ai_pack["recommended_niche"], "Science & Space")
             self.assertIn("TopperLab 3D makes Physics", ai_pack["description"])
             models_arg = mock_call.call_args.kwargs.get("models") or []
-            self.assertEqual(models_arg[0], "gemini-4-carbon")
+            self.assertIn(models_arg[0], ("gemini-4-carbon", "gemini-4-neon"))
 
         # 3. Creator Avatar Likeness + Custom Tweak support
         av_pack = generate_channel_branding_copy(

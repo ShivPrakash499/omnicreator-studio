@@ -20,6 +20,14 @@ from storage.db import OmniDatabase
 
 class AppUISmokeTests(unittest.TestCase):
     def setUp(self) -> None:
+        import streamlit as st
+
+        # Prime Streamlit's one-time secrets parser first so it cannot overwrite test env vars during Test #1
+        try:
+            _ = list(st.secrets.keys())
+        except Exception:
+            pass
+
         self.tmpdir = tempfile.TemporaryDirectory()
         self.root = Path(self.tmpdir.name)
         self.prev_singleton = db_mod._DB_SINGLETON
@@ -42,6 +50,7 @@ class AppUISmokeTests(unittest.TestCase):
             "backend.renderers.ai_video",
             "storage.db",
             "storage.cloud_sync",
+            "storage.gdrive_sync",
             "backend.flow_mcp_bridge",
             "backend.zero_cost_studio",
             "backend.threejs_video_engine",
@@ -57,6 +66,15 @@ class AppUISmokeTests(unittest.TestCase):
             "backend.agent2_scene_scripter",
             "backend.agent3_media_composer",
             "backend.agent4_youtube_publisher",
+            "backend.channel_blueprints",
+            "backend.channel_batch_runner",
+            "backend.trend_researcher",
+            "backend.multilang_dubbing",
+            "backend.hybrid_video_router",
+            "backend.meta_publisher",
+            "backend.global_localization",
+            "backend.publish_all",
+            "backend.studio_dub_uploader",
         ):
             mod = importlib.import_module(mname)
             mfile = Path(getattr(mod, "__file__", "") or "")

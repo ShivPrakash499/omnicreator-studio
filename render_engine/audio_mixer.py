@@ -1898,9 +1898,9 @@ def generate_niche_bgm_stem(
     tl_tag = f"|tl:{len(scene_timeline or [])}"
     pool_tag = f"|pool:{pool_bucket_dir.parent.name}/{pool_bucket_dir.name}:r{int(bool(reuse_channel_bgm_pool))}" if pool_bucket_dir else ""
     sig_seed = (
-        f"v6_ref_score_bgm|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
+        f"v7_bright_us_bgm|custom:{custom_path_obj.resolve()}:{custom_path_obj.stat().st_mtime}"
         if using_custom and custom_path_obj is not None
-        else f"v6_ref_score_bgm|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}{pool_tag}"
+        else f"v7_bright_us_bgm|lyria:{use_lyria_api}|preset:{bgm_preset}|niche:{niche}|topic:{topic}|ref:{bgm_style_reference}{tl_tag}{pool_tag}"
     )
     sig_hash = hashlib.sha1(sig_seed.encode("utf-8", errors="ignore")).hexdigest()[:10]
 

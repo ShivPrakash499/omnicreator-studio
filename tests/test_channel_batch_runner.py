@@ -112,7 +112,7 @@ class ChannelBatchRunnerTests(unittest.TestCase):
         self.assertTrue(dg["is_comic_channel"])
         self.assertEqual(dg["video_engine"], "comic_motion_studio")
         self.assertEqual(dg["cinema_preset"], DHARMAGATHA_COMIC_PRESET)
-        self.assertEqual(dg["animation_style"], "motion_comic_panel_fx")
+        self.assertEqual(dg["animation_style"], "cartoon_2d_full_bleed")
         self.assertTrue(dg["enable_multi_speaker"])
         self.assertEqual(dg["bgm_duck_db"], -7.0)
 
@@ -158,7 +158,7 @@ class ChannelBatchRunnerTests(unittest.TestCase):
 
         self.assertEqual(len(summary["completed"]), 2)
         self.assertEqual(len(summary["failed"]), 0)
-        self.assertEqual(captured_a3_kwargs[0]["image_animation_style"], "motion_comic_panel_fx")
+        self.assertEqual(captured_a3_kwargs[0]["image_animation_style"], "cartoon_2d_full_bleed")
         self.assertEqual(captured_a3_kwargs[0]["render_quality"], "ai_keyframes_kenburns")
         self.assertFalse(captured_a3_kwargs[0]["auto_render_threejs_missing"])
 

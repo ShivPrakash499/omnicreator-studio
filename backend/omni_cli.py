@@ -452,6 +452,8 @@ def cmd_flow_hybrid(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDat
         skip_attached_scenes=not bool(args.force),
         generate_thumbnails=not bool(args.no_thumbnails),
         full_hybrid_anim=bool(getattr(args, "full_hybrid_anim", False)),
+        max_flow_video_clips=int(getattr(args, "max_flow_clips", 6)),
+        max_veo_lite_clips=int(getattr(args, "max_veo_clips", 8)),
     )
     summary.pop("updated_agent2", None)
     return {"ok": True, "project_id": args.project_id, **summary}
@@ -548,6 +550,14 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
     eff_tts = args.tts or "gemini_tts"
     eff_duck = float(args.bgm_duck_db) if args.bgm_duck_db is not None else float(defaults["bgm_duck_db"])
 
+    from backend.config import resolve_topic_aware_bgm_preset
+
+    eff_bgm_preset = (args.bgm_preset or "").strip() or resolve_topic_aware_bgm_preset(
+        a1.topic,
+        defaults["bgm_preset"],
+        channel_title=ch_title,
+        niche=a1.niche,
+    )
     a3 = run_agent3_media_pipeline(
         project_id=args.project_id,
         agent1=a1,
@@ -555,7 +565,7 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         render_quality=render_quality,
         force_ai_cinema=True,
         cinema_preset=(args.cinema_preset or "").strip() or defaults["cinema_preset"],
-        bgm_preset=(args.bgm_preset or "").strip() or defaults["bgm_preset"],
+        bgm_preset=eff_bgm_preset,
         bgm_duck_db=eff_duck,
         enable_foley_sfx=True,
         burn_subtitles=not bool(args.no_subtitles),
@@ -590,6 +600,20 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
     except Exception:
         pass
 
+    cloud_backup_res: Dict[str, Any] = {}
+    if not bool(getattr(args, "skip_cloud_sync", False)):
+        try:
+            from storage.cloud_sync import upload_project_to_all_clouds
+
+            cloud_backup_res = upload_project_to_all_clouds(
+                args.project_id,
+                a3.model_dump(),
+                db=db,
+                blocking=True,
+            )
+        except Exception as cb_exc:
+            cloud_backup_res = {"ok": False, "error": str(cb_exc)}
+
     return {
         "ok": True,
         "project_id": args.project_id,
@@ -602,6 +626,7 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         "scene_count_rendered": a3.scene_count_rendered,
         "extra_shorts_count": len(a3.extra_shorts or []),
         "asset_sources": {art.scene_index: art.asset_source for art in (a3.scene_artifacts or [])},
+        "cloud_backup": cloud_backup_res,
     }
 
 
@@ -636,11 +661,26 @@ def cmd_dub(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -
         db=db,
         task_key=f"{args.project_id}_cli_dub",
     )
+    cloud_backup_res: Dict[str, Any] = {}
+    if not bool(getattr(args, "skip_cloud_sync", False)):
+        try:
+            from storage.cloud_sync import upload_project_to_all_clouds
+
+            cloud_backup_res = upload_project_to_all_clouds(
+                args.project_id,
+                a3.model_dump(),
+                db=db,
+                blocking=True,
+            )
+        except Exception as cb_exc:
+            cloud_backup_res = {"ok": False, "error": str(cb_exc)}
+
     return {
         "ok": True,
         "project_id": args.project_id,
         "zip_path": manifest.get("zip_path") or "",
         "languages": sorted((manifest.get("languages") or {}).keys()),
+        "cloud_backup": cloud_backup_res,
     }
 
 
@@ -996,6 +1036,36 @@ def cmd_studio_endscreen_plan(args: argparse.Namespace, cfg: OmniStudioConfig, d
     return {"ok": True, "count": len(plans), "videos": plans}
 
 
+def cmd_studio_login(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    from backend.studio_dub_uploader import launch_studio_chrome_login
+
+    return launch_studio_chrome_login(
+        timeout_sec=int(args.timeout or 300),
+        cdp_port=int(args.port or 9334),
+    )
+
+
+def cmd_studio_upload(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    from backend.studio_dub_uploader import upload_pending_studio_dubs
+
+    roles = [r.strip() for r in (args.roles or "").split(",") if r.strip()] or None
+    items = [it.strip() for it in (args.items or "").split(",") if it.strip()] or None
+    return upload_pending_studio_dubs(
+        project_id=(args.project_id or "").strip() or None,
+        video_id_override=(args.video_id or "").strip() or None,
+        channel_filter=(args.channel or "").strip() or None,
+        roles_filter=roles,
+        items_filter=items,
+        api_captions_only=bool(args.api_captions_only),
+        push_api_captions_first=bool(args.api_captions_first),
+        headless=bool(args.headless),
+        force=bool(args.force),
+        cdp_port=int(args.port or 9334),
+        config=cfg,
+        db=db,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omni_cli", description="OmniCreator Studio v2 Headless Engine CLI")
     p.add_argument("--db-path", default="", help="Optional SQLite DB path override")
@@ -1040,7 +1110,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fh.add_argument("--hero-resolution", default="720p", choices=["360p", "720p"])
     p_fh.add_argument("--hero-duration", type=int, default=8)
     p_fh.add_argument("--hero-max-credits", type=int, default=30)
-    p_fh.add_argument("--image-model", default="Nano Banana Pro")
+    p_fh.add_argument("--image-model", default="Nano Banana 3")
     p_fh.add_argument("--download-quality", default="upscaled", choices=["original", "upscaled"])
     p_fh.add_argument("--concurrency", type=int, default=3)
     p_fh.add_argument("--cinema-preset", default="")
@@ -1050,7 +1120,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_fh.add_argument("--no-hero", action="store_true")
     p_fh.add_argument("--no-thumbnails", action="store_true")
     p_fh.add_argument("--force", action="store_true")
-    p_fh.add_argument("--full-hybrid-anim", action="store_true", default=False, help="Route every scene via hybrid_video_router (Flow Omni 1.2 Flash 360p upscaled + Vertex Veo 3.1 Lite 720p I2V).")
+    p_fh.add_argument("--full-hybrid-anim", action="store_true", default=False, help="Route scenes via hybrid_video_router (capped Flow Omni 1.2 Flash + parallel Vertex Veo 3.1 Lite + 0-credit 2K panels).")
+    p_fh.add_argument("--max-flow-clips", type=int, default=6, help="Cap sequential Flow video clips in hybrid mode (default 6 = <=12 min & <=48 cr).")
+    p_fh.add_argument("--max-veo-clips", type=int, default=8, help="Cap Vertex Veo 3.1 Lite I2V clips in hybrid mode (default 8).")
 
     p_rm = sub.add_parser("render-motion")
     p_rm.add_argument("--project-id", required=True)
@@ -1064,6 +1136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("--flow-url", default="")
     p_rm.add_argument("--skip-llm", action="store_true")
     p_rm.add_argument("--force", action="store_true")
+    p_rm.add_argument("--skip-cloud-sync", action="store_true", default=False)
 
     p_as = sub.add_parser("assemble")
     p_as.add_argument("--project-id", required=True)
@@ -1092,6 +1165,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Enable comic dialogue speech bubbles (OFF by default).",
     )
+    p_as.add_argument(
+        "--skip-cloud-sync",
+        action="store_true",
+        default=False,
+        help="Skip blocking GCS + Google Drive backup after render.",
+    )
 
     p_db = sub.add_parser("dub")
     p_db.add_argument("--project-id", required=True)
@@ -1100,6 +1179,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_db.add_argument("--remux-mp4", action="store_true")
     p_db.add_argument("--no-thumbnails", action="store_true")
     p_db.add_argument("--force", action="store_true")
+    p_db.add_argument("--skip-cloud-sync", action="store_true", default=False)
 
     p_pb = sub.add_parser("publish")
     p_pb.add_argument("--project-id", required=True)
@@ -1177,6 +1257,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_ep.add_argument("--channel", default="")
     p_ep.add_argument("--project-id", default="")
 
+    p_sl = sub.add_parser("studio-login", help="Open external Chrome on YouTube Studio once so persistent profile signs in normally")
+    p_sl.add_argument("--timeout", type=int, default=300)
+    p_sl.add_argument("--port", type=int, default=9334)
+
+    p_su = sub.add_parser("studio-upload", help="Auto-upload pending .m4a dubs, .srt subtitles & localized .jpg thumbnails via external Chrome Playwright (+ optional API captions)")
+    p_su.add_argument("--project-id", default="", help="Optional single project ID (default: all pending projects)")
+    p_su.add_argument("--video-id", default="", help="Optional explicit YouTube video ID override")
+    p_su.add_argument("--channel", default="", help="Optional channel ID or title filter")
+    p_su.add_argument("--roles", default="", help="Comma-separated roles, e.g. long,hook,detail_1,detail_2")
+    p_su.add_argument("--items", default="audio,subtitle,thumbnail", help="Comma-separated items: audio,subtitle,thumbnail")
+    p_su.add_argument("--api-captions-only", action="store_true", help="Upload .srt captions via YouTube Data API only (no browser)")
+    p_su.add_argument("--api-captions-first", action="store_true", help="Upload .srt captions via API before launching Chrome for .m4a/thumbnails")
+    p_su.add_argument("--headless", action="store_true", help="Run external Chrome headless (requires already-signed-in profile)")
+    p_su.add_argument("--force", action="store_true", help="Re-upload even if marked done")
+    p_su.add_argument("--port", type=int, default=9334)
+
     return p
 
 
@@ -1208,6 +1304,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "studio-stage": cmd_studio_stage,
         "studio-mark": cmd_studio_mark,
         "studio-endscreen-plan": cmd_studio_endscreen_plan,
+        "studio-login": cmd_studio_login,
+        "studio-upload": cmd_studio_upload,
     }
     try:
         res = handlers[args.cmd](args, cfg, db)

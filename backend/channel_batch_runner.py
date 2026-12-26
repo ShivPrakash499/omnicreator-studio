@@ -253,7 +253,7 @@ def run_channel_todo_batch(
     auto_publish_privacy: str = "none",
     tts_engine_preference: str = "gemini_tts",
     use_nanobanana_backdrops: Optional[bool] = None,
-    backdrop_reuse: str = "pairs",
+    backdrop_reuse: str = "chapter",
     use_lyria_bgm: Optional[bool] = None,
     parallel_workers: int = 4,
     flow_mcp_url: str = "",
@@ -407,6 +407,7 @@ def run_channel_todo_batch(
                     language_tone=ch_defaults["language_tone"],
                     target_duration_minutes=float(target_minutes),
                     video_format=video_format,
+                    channel_title=channel_title,
                     config=cfg,
                 )
                 database.update_project_stage(
@@ -433,6 +434,7 @@ def run_channel_todo_batch(
                     a1,
                     cinema_preset=ch_defaults["cinema_preset"],
                     enable_multi_speaker=bool(ch_defaults["enable_multi_speaker"]),
+                    channel_title=channel_title,
                     config=cfg,
                 )
                 database.update_project_stage(
@@ -469,6 +471,14 @@ def run_channel_todo_batch(
                     else bool(use_nanobanana_backdrops)
                 )
 
+            from backend.config import resolve_topic_aware_bgm_preset
+
+            eff_topic_bgm = resolve_topic_aware_bgm_preset(
+                title,
+                ch_defaults["bgm_preset"],
+                channel_title=channel_title,
+                niche=ch_defaults["niche"],
+            )
             a3: Agent3Output = run_agent3_media_pipeline(
                 project_id=pid,
                 agent1=a1,
@@ -476,7 +486,7 @@ def run_channel_todo_batch(
                 render_quality=render_quality,
                 force_ai_cinema=True,
                 cinema_preset=ch_defaults["cinema_preset"],
-                bgm_preset=ch_defaults["bgm_preset"],
+                bgm_preset=eff_topic_bgm,
                 bgm_duck_db=float(ch_defaults["bgm_duck_db"]),
                 enable_foley_sfx=True,
                 burn_subtitles=True,

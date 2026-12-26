@@ -178,13 +178,14 @@ def get_flow_nano_banana_models(tier: str = "highest") -> List[str]:
     Returns Google Flow UI image model labels ordered by highest 0-credit quality.
     An empty string `""` tells Flow to omit the model selector and automatically pick
     its newest built-in Nano Banana model (guaranteed valid across Flow UI updates).
+    Note: "Nano Banana Pro" was retired in Flow UI in favor of "Nano Banana 3" / "2.1".
     """
     t_norm = (tier or "").strip().lower()
     if t_norm == "workhorse":
-        return ["", "Nano Banana Pro"]
+        return ["Nano Banana 2.1", "Nano Banana 3", ""]
     if t_norm == "pro":
-        return ["Nano Banana Pro", ""]
-    return ["Nano Banana Pro", ""]
+        return ["Nano Banana 3", "Nano Banana 2.1", ""]
+    return ["Nano Banana 3", "Nano Banana 2.1", ""]
 
 
 # ==============================================================================
@@ -703,7 +704,7 @@ def get_comic_style_profile(cinema_preset: Optional[str], niche: str = "") -> Di
                 "and heroic mythic proportions (NO heavy yellow/ochre/sepia tint)"
             ),
             "palette": "cool ivory sandstone, pale cerulean sky blue, crisp cloud white, natural wheatish-peach skin tones, fresh teal, royal indigo, emerald foliage, and restrained brushed gold ONLY on jewelry/crowns (NO mustard or amber wash)",
-            "border_hex": "0x38BDF8",
+            "border_hex": "0xF59E0B",
             "portrait_bg": "clean light cool-ivory neutral studio backdrop",
         }
     if any(k in n_low for k in ("crime", "peaky", "prison", "heist", "underworld")):
@@ -789,9 +790,9 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "eerie supernatural suspense atmosphere, strictly instrumental, no vocals"
     ),
     "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)": (
-        "High-energy upbeat stomp-and-clap rhythmic groove at 120 BPM in E minor, deep punchy stomping kick drum, "
-        "tight acoustic snare, layered syncopated handclaps, crisp tambourine accents, gritty groovy electric bass riff "
-        "and confident modern commercial presentation swagger, upbeat and driving, strictly instrumental, no vocals"
+        "High-energy upbeat stomp-and-clap rhythmic groove at 120 BPM in E major, bright uplifting modern pulse, "
+        "deep punchy stomping kick drum, tight acoustic snare, layered syncopated handclaps, crisp tambourine accents, "
+        "clean groovy electric bass riff and confident sunny commercial presentation swagger, upbeat and driving, strictly instrumental, no vocals"
     ),
     "🔬 Curious Science & Piano Wonder (3Blue1Brown / Veritasium Style)": (
         "Playful, clever, lighthearted instrumental groove at 116 BPM in C major, bright sparkling glockenspiel "
@@ -799,18 +800,18 @@ BGM_SCORE_PRESETS: Dict[str, str] = {
         "crisp hand claps, finger snaps, tight acoustic drums and subtle witty string accents, strictly instrumental, no vocals"
     ),
     "🗺️ Geopolitics & Business Essay (Wendover / PolyMatter Editorial Pulse)": (
-        "Epic cinematic dark hybrid orchestral documentary score at 72 BPM in D minor, deep resonant sub-bass "
-        "impacts, dramatic low brass horn swells, sleek pulsing analog synth textures, subtle atmospheric risers "
-        "and gripping high-production world-affairs tension, strictly instrumental, no vocals"
+        "Bright, engaging modern documentary editorial groove at 108 BPM in G major, warm marimba and acoustic piano "
+        "pulse, crisp light percussion, pleasant uplifting string swells, sleek analog synth warmth and confident "
+        "global curiosity momentum, strictly instrumental, no vocals"
     ),
     "🚀 Sci-Fi & Future Tech (Blade Runner Synth, Arpeggio & Deep Bass)": (
         "Bright, inspiring futuristic innovation soundtrack at 114 BPM, radiant major-key warm analog synth pads, "
         "uplifting crystalline arpeggios, crisp upbeat modern pulse, optimistic forward-looking atmosphere, strictly instrumental, no vocals"
     ),
     "💼 Executive Finance & Documentary (Sleek Piano, Strings & Modern Pulse)": (
-        "Urgent, authoritative corporate financial news broadcast theme at 128 BPM in D minor, driving four-on-the-floor "
-        "electronic pulse, crisp claps, rapid sixteenth-note arpeggiated tech lead synths, pulsing analog bassline "
-        "and sharp staccato orchestral-synth brass hits, strictly instrumental, no vocals"
+        "Upbeat, pleasant modern financial editorial theme at 118 BPM in D major, bright warm grand piano chords, "
+        "confident four-on-the-floor light groove, crisp claps, uplifting pluck synths, clean walking bassline "
+        "and sunny optimistic wealth-building energy, strictly instrumental, no vocals"
     ),
     "🎩 1920s Gritty Crime & Noir Blues (Dark Guitar, Low Cello & Stomp)": (
         "Brooding 1920s industrial gang crime drama score at 82 BPM, gravelly dark baritone guitar riff, deep resonant "
@@ -830,6 +831,54 @@ def get_bgm_preset_prompt(preset_name: Optional[str]) -> str:
     if preset_name and preset_name in BGM_SCORE_PRESETS:
         return BGM_SCORE_PRESETS[preset_name]
     return ""
+
+
+_DEVOTIONAL_GENTLE_TOPIC_TOKENS = (
+    "bal krishna", "baal krishna", "bal shri krishna", "makhan", "vrindavan", "gokul",
+    "yashoda", "radha", "bansuri", "leela", "bhakti", "chalisa", "aarti", "stotra",
+    "meditation", "dhyan", "shanti", "govardhan", "damodar", "sudama", "sabari", "shabari",
+    "बाल कृष्ण", "बाल श्रीकृष्ण", "माखन", "वृंदावन", "गोकुल", "यशोदा", "राधा", "लीला",
+    "भक्ति", "चालीसा", "आरती", "ध्यान", "सुदामा", "कान्हा",
+)
+_WAR_BATTLE_TOPIC_TOKENS = (
+    "war", "yudh", "yuddha", "kurukshetra", "battle", "vadh", "sangram", "pralay",
+    "tandav", "chakravyuh", "mahabharat war", "brahmastra", "kansa vadh", "ravan vadh",
+    "युद्ध", "कुरुक्षेत्र", "वध", "संग्राम", "चक्रव्यूह", "ब्रह्मास्त्र", "तांडव",
+)
+
+
+def resolve_topic_aware_bgm_preset(
+    topic: str,
+    bgm_preset: Optional[str],
+    *,
+    channel_title: str = "",
+    niche: str = "",
+) -> str:
+    """
+    Auto-matches BGM mood on DharmaGatha / Religious & Devotional videos so sweet devotional,
+    childhood-leela, or bhakti stories use soulful Bansuri Flute & Strings instead of war drums,
+    while Kurukshetra / battle stories keep Epic Mythological War percussion.
+    """
+    cur = (bgm_preset or "").strip() or DEFAULT_BGM_PRESET
+    if cur == "__CUSTOM_UPLOAD__":
+        return cur
+    is_mythic = is_dharmagatha_channel(channel_title, niche) or any(
+        k in (niche or "").lower() for k in ("religious", "devotional", "myth")
+    )
+    if not is_mythic:
+        return cur
+    war_key = "⚔️ Epic Mythological & Mahabharata War (Shankh, Pakhawaj, Taiko & Brass)"
+    dev_key = "🪔 Indian Devotional & Bhakti (Bansuri Flute, Tanpura, Sitar & Strings)"
+    if cur not in (war_key, DEFAULT_BGM_PRESET, ""):
+        return cur
+    t_low = (topic or "").strip().lower()
+    has_devotional = any(tok in t_low for tok in _DEVOTIONAL_GENTLE_TOPIC_TOKENS)
+    has_war = any(tok in t_low for tok in _WAR_BATTLE_TOPIC_TOKENS)
+    if has_devotional and not has_war:
+        return dev_key
+    if has_war:
+        return war_key
+    return cur or dev_key
 
 # Rotating 8-shot theatrical framing grammar (strictly pure viewpoint motion — ZERO physical camera hardware terms!)
 CINEMATIC_SHOT_CHOREOGRAPHY: List[Dict[str, str]] = [

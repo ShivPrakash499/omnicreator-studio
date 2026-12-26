@@ -46,12 +46,153 @@ YOUTUBE_SCOPES: List[str] = [
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/youtube.force-ssl",
 ]
-CHUNK_SIZE_BYTES: int = 4 * 1024 * 1024  # 4MB resumable chunks
+CHUNK_SIZE_BYTES: int = max(4, int(os.getenv("OMNI_YT_UPLOAD_CHUNK_MB", "32"))) * 1024 * 1024  # Default 32MB resumable chunks (8x fewer round-trips!)
 
 
 # ==============================================================================
 # 1. MULTI-CHANNEL OAUTH 2.0 TOKEN STORAGE & CHANNEL CONNECTION (SQLITE-BACKED)
 # ==============================================================================
+_LEGACY_CHANNEL_RENAMES: Dict[str, str] = {
+    "trading titans": "MacroCurve Finance",
+    "topperlab 3d": "VectorLab 3D",
+    "topperlab": "VectorLab 3D",
+    "historic": "Meridian Brief",
+}
+_CANONICAL_CHANNEL_BY_ID: Dict[str, Tuple[str, str]] = {
+    "UCSgIxfNl4oZa_2lwLAN9FZw": ("DharmaGatha (धर्मगाथा)", "@dharmagathaepic"),
+    "UCScMS_zhwD_MHYvmxJRcFMg": ("MacroCurve Finance", "@macrocurvefinance"),
+    "UCatnQJXRLzEub2ee_WeJuHw": ("THE CORE ARC", "@corearcsystems"),
+    "UCuYzy1OoXmzIdjRP8cgUmRw": ("VectorLab 3D", "@vectorlab3d"),
+    "UCnayJjtG-gXpnFKbXw7N03w": ("Meridian Brief", "@meridianbrief-shift"),
+}
+_VAULT_HYDRATED_DB_PATHS: set[str] = set()
+
+
+def _normalize_known_channel_title_and_handle(ch_id: str, ch_title: str, custom_url: str) -> Tuple[str, str]:
+    """Upgrades stale pre-rename channel titles stored in older Streamlit Secrets so old names never flash on boot."""
+    cid = (ch_id or "").strip()
+    title = (ch_title or "").strip()
+    handle = (custom_url or "").strip()
+    t_low = title.lower()
+    if cid in _CANONICAL_CHANNEL_BY_ID:
+        can_title, can_handle = _CANONICAL_CHANNEL_BY_ID[cid]
+        if not title or t_low in _LEGACY_CHANNEL_RENAMES or title.startswith("YOUTUBE_OAUTH_TOKEN"):
+            title = can_title
+        if not handle:
+            handle = can_handle
+    elif t_low in _LEGACY_CHANNEL_RENAMES:
+        title = _LEGACY_CHANNEL_RENAMES[t_low]
+    return title, handle
+
+
+def _token_has_force_ssl(tok: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(tok, dict):
+        return False
+    scopes_raw = tok.get("scopes") or []
+    if isinstance(scopes_raw, str):
+        return "youtube.force-ssl" in scopes_raw
+    return any("youtube.force-ssl" in str(s) for s in scopes_raw)
+
+
+def _cleanup_replaced_placeholder_profiles(database: OmniDatabase) -> None:
+    """Removes stale `studio_*` placeholder rows in `channel_profiles` once real `UC...` channels match those blueprints."""
+    try:
+        from backend.channel_blueprints import match_blueprint_for_channel
+
+        real_bp_keys: set[str] = set()
+        for ch in database.list_youtube_channels():
+            cid = str(ch.get("channel_id") or "").strip()
+            if cid.startswith("UC"):
+                bp = match_blueprint_for_channel(cid, str(ch.get("channel_title") or ""))
+                if bp and bp.get("blueprint_key"):
+                    real_bp_keys.add(str(bp["blueprint_key"]))
+        if not real_bp_keys:
+            return
+        for prof in database.list_channel_profiles():
+            pid = str(prof.get("channel_id") or "").strip()
+            if pid.startswith("studio_"):
+                bp_p = match_blueprint_for_channel(pid, str(prof.get("channel_title") or ""))
+                if bp_p and str(bp_p.get("blueprint_key") or "") in real_bp_keys:
+                    with database._connect() as conn:
+                        conn.execute("DELETE FROM channel_profiles WHERE channel_id = ?", (pid,))
+                        conn.commit()
+    except Exception:
+        pass
+
+
+def _resolve_vault_secret_key(
+    cfg: OmniStudioConfig,
+    database: OmniDatabase,
+    extra_tokens: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Derives the shared OAuth client_secret used to encrypt/decrypt the private GCS channel vault."""
+    sec_path = cfg.youtube_client_secrets
+    if sec_path and sec_path.exists():
+        try:
+            raw = json.loads(sec_path.read_text(encoding="utf-8"))
+            blk = raw.get("web") or raw.get("installed") or raw
+            if blk.get("client_secret"):
+                return str(blk["client_secret"]).strip()
+        except Exception:
+            pass
+    raw_sec_str = os.getenv("YOUTUBE_CLIENT_SECRETS_JSON", "").strip()
+    if not raw_sec_str:
+        try:
+            import streamlit as st
+            if hasattr(st, "secrets") and "YOUTUBE_CLIENT_SECRETS_JSON" in st.secrets:
+                val = st.secrets["YOUTUBE_CLIENT_SECRETS_JSON"]
+                raw_sec_str = val if isinstance(val, str) else json.dumps(dict(val))
+        except Exception:
+            pass
+    if raw_sec_str:
+        try:
+            raw = json.loads(raw_sec_str)
+            blk = raw.get("web") or raw.get("installed") or raw
+            if blk.get("client_secret"):
+                return str(blk["client_secret"]).strip()
+        except Exception:
+            pass
+    for rec in (database.list_youtube_channels() or []):
+        td = rec.get("token_dict") or {}
+        if td.get("client_secret"):
+            return str(td["client_secret"]).strip()
+    for td in (extra_tokens or []):
+        if isinstance(td, dict) and td.get("client_secret"):
+            return str(td["client_secret"]).strip()
+    return ""
+
+
+def sync_connected_channels_to_cloud_vault(
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+    *,
+    blocking: bool = False,
+) -> bool:
+    """Backs up all connected YouTube channels + Google Drive OAuth record to encrypted private GCS vault."""
+    if os.getenv("OMNI_DISABLE_CLOUD_SYNC", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    secret_key = _resolve_vault_secret_key(cfg, database)
+    if not secret_key:
+        return False
+
+    def _push() -> bool:
+        try:
+            from storage.cloud_sync import sync_oauth_vault_to_gcs
+
+            return sync_oauth_vault_to_gcs(database, secret_key)
+        except Exception:
+            return False
+
+    if blocking:
+        return _push()
+    import threading
+
+    threading.Thread(target=_push, daemon=True, name="gcs_oauth_vault_sync").start()
+    return True
+
+
 def _save_channel_token_record(
     database: OmniDatabase,
     raw_token: Dict[str, Any],
@@ -77,6 +218,8 @@ def _save_channel_token_record(
     ch_id = (ch_info.get("channel_id") or token_copy.get("connected_channel_id") or "").strip()
     ch_title = (ch_info.get("channel_title") or token_copy.get("connected_channel_title") or fallback_title).strip()
     custom_url = (ch_info.get("custom_url") or token_copy.get("connected_custom_url") or "").strip()
+    if not ch_info.get("channel_title"):
+        ch_title, custom_url = _normalize_known_channel_title_and_handle(ch_id, ch_title, custom_url)
 
     if creds is not None:
         token_copy["token"] = creds.token
@@ -128,18 +271,36 @@ def hydrate_all_youtube_channels(
     database.deduplicate_youtube_channels()
 
     cur_chs = database.list_youtube_channels()
-    existing_ids = {
-        (ch.get("channel_id") or "").strip()
-        for ch in cur_chs
-        if (ch.get("channel_id") or "").strip()
-    }
-    existing_refresh_tokens = {
-        ((ch.get("token_dict") or {}).get("refresh_token") or "").strip()
-        for ch in cur_chs
-        if ((ch.get("token_dict") or {}).get("refresh_token") or "").strip()
-    }
+    existing_by_id: Dict[str, Dict[str, Any]] = {}
+    existing_refresh_tokens: set[str] = set()
+    for ch in cur_chs:
+        cid_e = (ch.get("channel_id") or "").strip()
+        td_e = dict(ch.get("token_dict") or {})
+        old_t = (ch.get("channel_title") or "").strip()
+        old_h = (ch.get("account_email") or td_e.get("connected_custom_url") or "").strip()
+        norm_t, norm_h = _normalize_known_channel_title_and_handle(cid_e, old_t, old_h)
+        if cid_e and (norm_t != old_t or (norm_h and not old_h)):
+            td_e["connected_channel_title"] = norm_t
+            if norm_h:
+                td_e["connected_custom_url"] = norm_h
+            database.save_oauth_token(
+                ch.get("provider") or f"youtube:{cid_e}",
+                td_e,
+                account_email=norm_h or old_h,
+                channel_id=cid_e,
+                channel_title=norm_t,
+                scopes=list(td_e.get("scopes") or YOUTUBE_SCOPES),
+            )
+            ch = database.get_oauth_token(ch.get("provider") or f"youtube:{cid_e}") or ch
+        if cid_e:
+            existing_by_id[cid_e] = ch
+        ref_e = ((ch.get("token_dict") or {}).get("refresh_token") or "").strip()
+        if ref_e:
+            existing_refresh_tokens.add(ref_e)
 
-    def _ingest_maybe_multi(raw_obj: Any, source_label: str) -> None:
+    parsed_secret_tokens: List[Tuple[Dict[str, Any], str]] = []
+
+    def _collect_tokens(raw_obj: Any, source_label: str) -> None:
         items: List[Dict[str, Any]] = []
         if isinstance(raw_obj, str):
             txt = raw_obj.strip()
@@ -155,25 +316,34 @@ def hydrate_all_youtube_channels(
             if any(k in raw_obj for k in ("refresh_token", "access_token", "token")):
                 items = [raw_obj]
             else:
-                # Dict mapping label -> token_dict
                 for lbl, val in raw_obj.items():
                     if isinstance(val, dict) and any(k in val for k in ("refresh_token", "access_token", "token")):
                         v_copy = dict(val)
                         v_copy.setdefault("connected_channel_title", str(lbl))
                         items.append(v_copy)
-
         for tok in items:
-            known_cid = (tok.get("connected_channel_id") or "").strip()
-            known_ref = (tok.get("refresh_token") or "").strip()
-            if (known_cid and known_cid in existing_ids) or (known_ref and known_ref in existing_refresh_tokens):
-                continue
-            saved = _save_channel_token_record(database, tok, fallback_title=source_label)
-            if saved:
-                if saved.get("channel_id"):
-                    existing_ids.add(saved["channel_id"])
-                sref = ((saved.get("token_dict") or {}).get("refresh_token") or "").strip()
-                if sref:
-                    existing_refresh_tokens.add(sref)
+            parsed_secret_tokens.append((tok, source_label))
+
+    def _ingest_token_dict(tok: Dict[str, Any], source_label: str) -> None:
+        known_cid = (tok.get("connected_channel_id") or "").strip()
+        known_ref = (tok.get("refresh_token") or "").strip()
+        if known_cid and known_cid in existing_by_id:
+            ex_rec = existing_by_id[known_cid]
+            ex_td = ex_rec.get("token_dict") or {}
+            # Upgrade existing record ONLY if incoming token adds `youtube.force-ssl` scope that SQLite lacked!
+            incoming_upgrades_scope = _token_has_force_ssl(tok) and not _token_has_force_ssl(ex_td)
+            if not incoming_upgrades_scope:
+                return
+        elif known_ref and known_ref in existing_refresh_tokens:
+            return
+        saved = _save_channel_token_record(database, tok, fallback_title=source_label)
+        if saved:
+            scid = (saved.get("channel_id") or "").strip()
+            if scid:
+                existing_by_id[scid] = saved
+            sref = ((saved.get("token_dict") or {}).get("refresh_token") or "").strip()
+            if sref:
+                existing_refresh_tokens.add(sref)
 
     # 2. Collect secrets from Streamlit Cloud Secrets + Environment variables
     secret_sources: Dict[str, Any] = {}
@@ -191,7 +361,48 @@ def hydrate_all_youtube_channels(
             secret_sources[k] = v
 
     for skey, sval in secret_sources.items():
-        _ingest_maybe_multi(sval, skey)
+        _collect_tokens(sval, skey)
+
+    # 2B. Restore from encrypted private GCS Channel Vault first (carries latest connected channels like DharmaGatha
+    # + live renamed titles + `youtube.force-ssl` upgrades across Streamlit Cloud container restarts!)
+    db_key_str = str(getattr(database, "db_path", "") or "default")
+    if (
+        db_key_str not in _VAULT_HYDRATED_DB_PATHS
+        and os.getenv("OMNI_DISABLE_CLOUD_SYNC", "").strip().lower() not in ("1", "true", "yes")
+    ):
+        _VAULT_HYDRATED_DB_PATHS.add(db_key_str)
+        try:
+            vault_key = _resolve_vault_secret_key(cfg, database, [t for t, _ in parsed_secret_tokens])
+            if vault_key:
+                from storage.cloud_sync import fetch_oauth_vault_from_gcs
+
+                vault_data = fetch_oauth_vault_from_gcs(vault_key)
+                if isinstance(vault_data, dict):
+                    for v_ch in (vault_data.get("youtube_channels") or []):
+                        if isinstance(v_ch, dict) and isinstance(v_ch.get("token_dict"), dict):
+                            v_td = dict(v_ch["token_dict"])
+                            if v_ch.get("channel_id"):
+                                v_td.setdefault("connected_channel_id", v_ch["channel_id"])
+                            if v_ch.get("channel_title"):
+                                v_td["connected_channel_title"] = v_ch["channel_title"]
+                            if v_ch.get("account_email") and str(v_ch["account_email"]).startswith("@"):
+                                v_td.setdefault("connected_custom_url", v_ch["account_email"])
+                            _ingest_token_dict(v_td, v_ch.get("channel_title") or "Cloud Vault")
+                    v_gd = vault_data.get("gdrive")
+                    if isinstance(v_gd, dict) and isinstance(v_gd.get("token_dict"), dict) and not database.get_oauth_token("gdrive"):
+                        database.save_oauth_token(
+                            "gdrive",
+                            v_gd["token_dict"],
+                            account_email=str(v_gd.get("account_email") or ""),
+                            channel_id="gdrive_root",
+                            channel_title=str(v_gd.get("channel_title") or "Google Drive"),
+                            scopes=list(v_gd.get("scopes") or ["https://www.googleapis.com/auth/drive.file"]),
+                        )
+        except Exception as v_exc:
+            logger.debug("Cloud OAuth vault hydration skipped: %s", v_exc)
+
+    for tok_item, slbl in parsed_secret_tokens:
+        _ingest_token_dict(tok_item, slbl)
 
     # 3. Collect local token JSON files (`youtube_oauth_token*.json`)
     token_candidates: List[Path] = []
@@ -205,11 +416,15 @@ def hydrate_all_youtube_channels(
 
     for tf in token_candidates:
         try:
-            _ingest_maybe_multi(tf.read_text(encoding="utf-8"), tf.stem)
+            parsed_secret_tokens.clear()
+            _collect_tokens(tf.read_text(encoding="utf-8"), tf.stem)
+            for tok_item, slbl in parsed_secret_tokens:
+                _ingest_token_dict(tok_item, slbl)
         except Exception as exc:
             logger.warning("Could not hydrate local YouTube token file %s: %s", tf, exc)
 
     database.deduplicate_youtube_channels()
+    _cleanup_replaced_placeholder_profiles(database)
     return database.list_youtube_channels()
 
 
@@ -505,6 +720,8 @@ def exchange_oauth_code_and_store(
         saved = _save_channel_token_record(database, token_dict, fallback_title="Connected YouTube Channel")
         if not saved:
             return False, "Token received but could not save channel record.", None
+        _cleanup_replaced_placeholder_profiles(database)
+        sync_connected_channels_to_cloud_vault(config=config, db=database, blocking=False)
         ch_name = saved.get("channel_title") or "Authorized Channel"
         ch_id = saved.get("channel_id") or ""
         return True, f"Connected YouTube channel: **{ch_name}** (`{ch_id}`) ✅", saved
@@ -627,6 +844,9 @@ def sync_connected_youtube_channels_metadata(
                 "banner_url": info.get("banner_url", ""),
             }
         )
+    if updated_list:
+        _cleanup_replaced_placeholder_profiles(database)
+        sync_connected_channels_to_cloud_vault(config=cfg, db=database, blocking=False)
     return updated_list
 
 
@@ -1204,6 +1424,78 @@ def _resumable_upload_via_googleapiclient(
     return None
 
 
+def _resumable_upload_from_cloud_stream(
+    creds: Credentials,
+    *,
+    chunk_iter: Any,
+    total_size: int,
+    body: Dict[str, Any],
+    progress_cb: Callable[[int, str], None],
+    source_label: str = "cloud",
+) -> str:
+    """
+    Streams video chunks directly from GCS or Google Drive into YouTube Data API v3's
+    resumable upload endpoint — ZERO permanent local disk file required!
+    """
+    if total_size <= 0:
+        raise RuntimeError(f"Cloud video stream reported invalid size: {total_size}")
+    init_resp = requests.post(
+        "https://www.googleapis.com/upload/youtube/v3/videos",
+        params={"uploadType": "resumable", "part": "snippet,status"},
+        headers={
+            "Authorization": f"Bearer {creds.token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Length": str(total_size),
+            "X-Upload-Content-Type": "video/mp4",
+        },
+        json=body,
+        timeout=30.0,
+    )
+    if init_resp.status_code not in (200, 201):
+        raise RuntimeError(f"Resumable upload init failed ({init_resp.status_code}): {init_resp.text[:300]}")
+    upload_url = init_resp.headers.get("Location")
+    if not upload_url:
+        raise RuntimeError("Missing resumable upload Location header from YouTube API.")
+
+    offset = 0
+    max_retries = 6
+    for chunk in chunk_iter:
+        if not chunk:
+            continue
+        end_byte = offset + len(chunk) - 1
+        headers = {
+            "Authorization": f"Bearer {creds.token}",
+            "Content-Length": str(len(chunk)),
+            "Content-Type": "video/mp4",
+            "Content-Range": f"bytes {offset}-{end_byte}/{total_size}",
+        }
+        for attempt in range(1, max_retries + 1):
+            try:
+                resp = requests.put(upload_url, headers=headers, data=chunk, timeout=180.0)
+                if resp.status_code in (200, 201):
+                    progress_cb(96, f"Video upload finalized from {source_label}! Attaching metadata...")
+                    return str(resp.json()["id"])
+                if resp.status_code == 308:
+                    offset = end_byte + 1
+                    pct = int((offset / float(total_size)) * 95)
+                    progress_cb(pct, f"Streaming from {source_label} → YouTube ({pct}%)")
+                    break
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries:
+                    wait = min(32.0, 2.0 ** attempt)
+                    progress_cb(int((offset / float(total_size)) * 95), f"HTTP {resp.status_code}; retrying in {wait:.0f}s...")
+                    time.sleep(wait)
+                    continue
+                raise RuntimeError(f"Cloud stream chunk upload failed ({resp.status_code}): {resp.text[:250]}")
+            except (requests.RequestException, OSError, TimeoutError) as net_err:
+                if attempt < max_retries:
+                    wait = min(32.0, 2.0 ** attempt)
+                    progress_cb(int((offset / float(total_size)) * 95), f"Network drop ({net_err}); retrying in {wait:.0f}s...")
+                    time.sleep(wait)
+                    continue
+                raise
+    raise RuntimeError(f"Cloud stream from {source_label} ended before YouTube finalized the upload.")
+
+
 def _resumable_upload_via_rest_chunks(
     creds: Credentials,
     video_path: Path,
@@ -1563,8 +1855,19 @@ def run_agent4_youtube_publish(
     database = db or get_db()
     record_id = f"pub_{uuid.uuid4().hex[:10]}"
 
-    if not video_path.exists():
-        raise FileNotFoundError(f"Video file not found: {video_path}")
+    local_video_exists = bool(video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192)
+    proj_rec_pre = database.get_project(project_id) if project_id else None
+    cloud_stream_ref: Optional[Dict[str, Any]] = None
+    if not local_video_exists:
+        try:
+            from storage.gdrive_sync import get_cloud_media_ref, infer_media_rel_key
+
+            rel_key_yt = infer_media_rel_key(video_path, proj_rec_pre)
+            cloud_stream_ref = get_cloud_media_ref(project_id, proj_rec_pre, rel_key_yt)
+        except Exception:
+            cloud_stream_ref = None
+        if not cloud_stream_ref:
+            raise FileNotFoundError(f"Video file not found locally or in cloud backup: {video_path}")
 
     creds, ch_rec = get_valid_youtube_credentials(cfg, database, channel_id=channel_id)
     if creds is None:
@@ -1688,6 +1991,38 @@ def run_agent4_youtube_publish(
         )
 
     def _do_upload(upload_body: Dict[str, Any]) -> str:
+        if not local_video_exists and cloud_stream_ref:
+            if cloud_stream_ref.get("provider") == "gcs":
+                from storage.cloud_sync import iter_gcs_object_chunks
+
+                total_sz, c_iter = iter_gcs_object_chunks(
+                    str(cloud_stream_ref["object_name"]),
+                    chunk_size=CHUNK_SIZE_BYTES,
+                )
+                return _resumable_upload_from_cloud_stream(
+                    creds,
+                    chunk_iter=c_iter,
+                    total_size=total_sz,
+                    body=upload_body,
+                    progress_cb=_on_progress,
+                    source_label="GCS",
+                )
+            if cloud_stream_ref.get("provider") == "gdrive":
+                from storage.gdrive_sync import iter_gdrive_file_chunks
+
+                total_sz, c_iter = iter_gdrive_file_chunks(
+                    str(cloud_stream_ref["file_id"]),
+                    db=database,
+                    chunk_size=CHUNK_SIZE_BYTES,
+                )
+                return _resumable_upload_from_cloud_stream(
+                    creds,
+                    chunk_iter=c_iter,
+                    total_size=total_sz,
+                    body=upload_body,
+                    progress_cb=_on_progress,
+                    source_label="Google Drive",
+                )
         vid = _resumable_upload_via_googleapiclient(creds, video_path, upload_body, _on_progress)
         if not vid:
             vid = _resumable_upload_via_rest_chunks(creds, video_path, upload_body, _on_progress)
@@ -1717,6 +2052,13 @@ def run_agent4_youtube_publish(
 
     thumb_ok = False
     thumb_detail = ""
+    if thumbnail_path and not thumbnail_path.exists():
+        try:
+            from storage.cloud_sync import ensure_project_renders_local
+
+            ensure_project_renders_local(project_id, (proj_rec or {}).get("agent3_data"), db=database)
+        except Exception:
+            pass
     if thumbnail_path and thumbnail_path.exists():
         if is_short:
             _on_progress(97, "Waiting for YouTube Shorts processing & attaching 9:16 thumbnail...")
