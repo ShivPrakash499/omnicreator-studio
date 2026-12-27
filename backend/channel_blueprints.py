@@ -43,7 +43,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         ),
         "reference_channels": "ByteByteGo, Fireship, Reducible",
         "rpm_range": "$10 – $18+ US RPM",
-        "target_audience": "US software engineers, CS students, cloud architects & AI builders",
+        "target_audience": "Curious everyday US viewers, tech users, students & builders who want plain-English answers",
         "country": "US",
         "default_niche": "AI & Future Tech",
         "default_language": "English (US · Tech & System Design — Fireship/ByteByteGo)",
@@ -55,24 +55,23 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_video_format": "long_and_short",
         "default_cinema_preset": DEFAULT_CINEMA_PRESET,
         "default_animation_style": "cinematic_ken_burns_fx",
-        "default_target_minutes": 7.0,
-        "weekly_long_goal": 3,
-        "weekly_shorts_goal": 7,
-        "publish_days": [1, 3, 6],
+        "default_target_minutes": 8.0,
+        "weekly_long_goal": 2,
+        "weekly_shorts_goal": 4,
+        "publish_days": [1, 4],
         "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
-            "System Design, Distributed Architecture & AI Mechanics — visualized from first principles.\n\n"
-            "Every week on CoreArc System, we dissect how modern internet-scale "
-            "engineering actually works — from Stripe payment pipelines, Kafka event streams, and SQL B-Tree "
-            "indexes to LLM Transformer attention matrices and distributed consensus — using crisp animated "
-            "architecture diagrams with zero fluff.\n\n"
-            "Schedule: 2 Deep-Dive Architecture Explainers + Daily 60-Second Engineering Visuals.\n"
-            "Built for software engineers, CS students, and system architects. Subscribe to master how the stack really runs."
+            "How AI, Apps & Everyday Technology Actually Work — visualized in plain English.\n\n"
+            "Every week on CoreArc System, we reveal what really happens behind the screens you use every day — "
+            "from why AI still struggles with hands and text, how Netflix streams movies without buffering, "
+            "and what happens in the 0.2 seconds after you tap 'Pay' to why your phone battery slows down after 80% — "
+            "with crisp visuals and zero textbook jargon.\n\n"
+            "Subscribe to finally see how modern technology really works under the hood."
         ),
         "keywords": (
-            '"system design" "software architecture" "bytebytego style" "distributed systems" '
-            '"ai mechanics" "llm attention explained" "coding animated" "backend engineering" '
-            '"cloud architecture" "corearc system" "corearc systems" "sql indexing" "kafka explained"'
+            '"how technology works" "how ai works explained" "everyday tech explained" "corearc system" '
+            '"corearc systems" "why ai cant draw hands" "how netflix streams" "tap to pay explained" '
+            '"tech mysteries explained" "plain english tech" "how apps work"'
         ),
         "profile_pic_prompt": (
             "Ultra-clean minimalist 1:1 circular-safe YouTube logo icon for 'CoreArc Systems' software architecture channel. "
@@ -88,35 +87,35 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         ),
         "playlists": [
             {
-                "title": "System Design Visually",
-                "description": "Animated architecture breakdowns of Stripe, Uber, Netflix, Discord & internet-scale backend systems.",
+                "title": "Everyday AI & Tech Mysteries",
+                "description": "Plain-English visual answers to why AI makes weird mistakes, how Shazam hears songs, and how phone batteries age.",
             },
             {
-                "title": "AI & LLM Mechanics",
-                "description": "Visual deep dives into Transformer attention, KV caches, tokenization, diffusion models & GPU inference.",
+                "title": "How Everyday Apps Actually Work",
+                "description": "What happens behind the screen when you watch Netflix, tap Apple Pay, check Google Maps traffic, or call an Uber.",
             },
             {
-                "title": "Database & Cloud Internals",
-                "description": "How B-Tree indexes, Kafka logs, Redis memory, Raft consensus & load balancers work under the hood.",
+                "title": "Hidden Rules Inside Your Devices",
+                "description": "Why deleted files aren't really gone, how Wi-Fi passes through walls, and how everyday gadgets protect your data.",
             },
             {
-                "title": "Engineering in 60 Seconds (Shorts)",
-                "description": "Fast-paced 45-second visual breakdowns of tricky CS, networking & coding concepts.",
+                "title": "Tech Secrets in 45 Seconds (Shorts)",
+                "description": "45-second native 9:16 visual tech breakthroughs with one complete everyday 'aha!' answer.",
             },
         ],
         "todo_videos": [
-            {"playlist": "System Design Visually", "title": "How Stripe Processes 10,000 Payments Per Second (Visualized)", "content_type": "long", "target_minutes": 7.0, "notes": "Idempotency keys, ledger locks, webhook retries & zero-double-charge flow."},
-            {"playlist": "AI & LLM Mechanics", "title": "How ChatGPT Attention Actually Works (Animated Matrix)", "content_type": "long", "target_minutes": 7.0, "notes": "Q/K/V dot products, softmax heatmaps & multi-head token routing."},
-            {"playlist": "Database & Cloud Internals", "title": "SQL B-Tree Indexing Explained Visually (Why Queries Run 1000x Faster)", "content_type": "long", "target_minutes": 6.5, "notes": "Full table scan vs balanced B+Tree leaf lookup & write amplification."},
-            {"playlist": "System Design Visually", "title": "How Uber Matches 1 Million Riders in Milliseconds (H3 Hex Grid)", "content_type": "long", "target_minutes": 7.0, "notes": "Geospatial H3 hexagonal indexing, ETA routing & surge zones."},
-            {"playlist": "Database & Cloud Internals", "title": "How Apache Kafka Handles Trillions of Events Per Day", "content_type": "long", "target_minutes": 7.0, "notes": "Append-only sequential disk I/O, zero-copy sendfile & consumer partitions."},
-            {"playlist": "System Design Visually", "title": "How Netflix Streams 4K to 280M Users Without Buffering (Open Connect)", "content_type": "long", "target_minutes": 7.0, "notes": "ISP edge CDN boxes, adaptive bitrate ladder & midnight cache pre-fill."},
-            {"playlist": "AI & LLM Mechanics", "title": "How Diffusion Models Paint Photorealistic Images From Pure Noise", "content_type": "long", "target_minutes": 7.0, "notes": "Forward noise schedule, U-Net/DiT denoising steps & latent space decoding."},
-            {"playlist": "AI & LLM Mechanics", "title": "KV Cache & Tokenization Explained Visually (Why LLMs Eat VRAM)", "content_type": "long", "target_minutes": 6.5, "notes": "Prefill vs decode memory bandwidth bottleneck & PagedAttention."},
-            {"playlist": "Database & Cloud Internals", "title": "Redis vs. Postgres: Why In-Memory Caching Breaks at Scale", "content_type": "long", "target_minutes": 6.5, "notes": "Cache stampede, thundering herd, single-threaded event loop & eviction."},
-            {"playlist": "Engineering in 60 Seconds (Shorts)", "title": "Why 0.1 + 0.2 !== 0.3 in Every Programming Language #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "IEEE 754 binary floating-point visualization."},
-            {"playlist": "Engineering in 60 Seconds (Shorts)", "title": "How the HTTPS TLS Handshake Works in 45 Seconds #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Asymmetric key exchange -> symmetric AES tunnel."},
-            {"playlist": "Engineering in 60 Seconds (Shorts)", "title": "Consistent Hashing Explained Visually in 45 Seconds #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Hash ring & virtual nodes preventing massive cache reshuffles."},
+            {"playlist": "Everyday AI & Tech Mysteries", "title": "Why AI Still Can't Draw Hands or Text Perfectly", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 Spearhead #1 | Plain-English pixel-pattern analogy showing why AI predicts flat textures instead of 3D finger bones or spelling rules (zero math/jargon). | Pinned Question: What's the dumbest or funniest mistake ChatGPT or Gemini made for you this week?"},
+            {"playlist": "How Everyday Apps Actually Work", "title": "How Netflix Streams Movies Without Buffering (Even on Slow Wi-Fi)", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 Spearhead #2 | Hidden neighborhood hard-drive boxes inside local internet providers pre-loaded at 3 AM + instant quality-switching frames. | Pinned Question: What's the worst buffering moment you've ever had during a live game or season finale?"},
+            {"playlist": "How Everyday Apps Actually Work", "title": "What Happens in the 0.2 Seconds After You Tap \"Pay\"", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 Spearhead #3 | Follow a coffee-shop tap from one-time digital disguise token to bank fraud check and green checkmark in 200 milliseconds (zero B2B jargon). | Pinned Question: Do you trust phone tap-to-pay more than physical cards, or do you still carry cash?"},
+            {"playlist": "Tech Secrets in 45 Seconds (Shorts)", "title": "What Happens in 0.2 Seconds When You Tap \"Pay\" #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Reveals how your phone invents a disposable card number so thieves can't clone it + CTA to full Tap-to-Pay Long video."},
+            {"playlist": "Hidden Rules Inside Your Devices", "title": "Why Your Phone Battery Degrades Faster After 80% (The 20–80 Rule)", "content_type": "long", "target_minutes": 8.0, "notes": "Crowded stadium parking-lot analogy showing lithium ions squeezing into the last 20% of battery spots and generating heat. | Pinned Question: Do you charge your phone to 100% overnight, or cap it at 80%?"},
+            {"playlist": "Tech Secrets in 45 Seconds (Shorts)", "title": "Why Charging Your Phone From 80% to 100% Takes So Long #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Parking-lot visual explaining fast 0-80% fill vs slow 80-100% trickle + CTA to full Phone Battery Long video."},
+            {"playlist": "How Everyday Apps Actually Work", "title": "How Google Maps Predicts Traffic Jams Before They Even Happen", "content_type": "long", "target_minutes": 8.0, "notes": "Anonymous pocket speed sensors + Tuesday-rain memory patterns + why routing everyone down one side street can accidentally create a brand-new jam. | Pinned Question: Has Google Maps or Waze ever sent you down a 'shortcut' that was way worse?"},
+            {"playlist": "How Everyday Apps Actually Work", "title": "How Uber Finds Your Closest Driver in 0.3 Seconds", "content_type": "long", "target_minutes": 8.0, "notes": "Why the nearest car on the map isn't the fastest across rivers or highway dividers, visualized with glowing city honeycomb zones (zero H3/API code jargon). | Pinned Question: What's the weirdest route a rideshare app ever took you on?"},
+            {"playlist": "Everyday AI & Tech Mysteries", "title": "How Shazam Identifies Any Song in 3 Seconds Inside a Noisy Cafe", "content_type": "long", "target_minutes": 8.0, "notes": "Star-constellation audio fingerprint analogy showing how 3 loudest musical peaks cut straight through coffee grinders and chatter. | Pinned Question: What's the best song Shazam ever rescued for you right before it ended?"},
+            {"playlist": "Hidden Rules Inside Your Devices", "title": "Why Deleting a File Doesn't Actually Erase It From Your Phone or Laptop", "content_type": "long", "target_minutes": 8.0, "notes": "Library index-card analogy showing why tearing out the catalog card leaves your actual photos sitting untouched on the storage chip until overwritten. | Pinned Question: How many gigabytes of old photos are still sitting on your phone right now?"},
+            {"playlist": "Tech Secrets in 45 Seconds (Shorts)", "title": "Why AI Still Struggles With Hands and Spelling on Signs #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Shows why AI paints finger-like pixel patterns without counting 3D bones + CTA to full AI Hands Long video."},
+            {"playlist": "Tech Secrets in 45 Seconds (Shorts)", "title": "How Shazam Names Any Song in 3 Seconds Inside a Loud Room #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Audio star-constellation match over cafe noise + CTA to full Shazam Long video."},
         ],
     },
     {
@@ -179,35 +178,35 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         ),
         "playlists": [
             {
-                "title": "US Tax & Retirement Math",
-                "description": "Visual breakdowns of Roth IRA, 401(k), HSA triple tax advantage & marginal tax brackets.",
-            },
-            {
                 "title": "Compound Wealth Visualized",
-                "description": "Animated math behind reaching $100K, $1M, index investing & long-term asset backtests.",
+                "description": "Plain-English visual math behind your first $100K, $1M milestones, and long-term index investing.",
             },
             {
-                "title": "Debt, Mortgages & Macro",
-                "description": "How 30-year mortgages, Federal Reserve rate cycles, inflation & housing math really work.",
+                "title": "Everyday Housing & Debt Math",
+                "description": "Honest side-by-side numbers on Rent vs. Buy, 30-year mortgages, extra principal payments, and credit cards.",
+            },
+            {
+                "title": "Simple Paycheck & Tax Math",
+                "description": "Crystal-clear visual breakdowns of pay raises, tax brackets, Roth IRA vs. 401(k), and retirement rules.",
             },
             {
                 "title": "60-Second Money Math (Shorts)",
-                "description": "Quick 45-second visual finance truths that save thousands over a lifetime.",
+                "description": "45-second native 9:16 everyday money truths that save thousands over a lifetime.",
             },
         ],
         "todo_videos": [
-            {"playlist": "US Tax & Retirement Math", "title": "Roth IRA vs. 401(k) — Visual Tax Bracket Breakdown (2026 Math)", "content_type": "long", "target_minutes": 7.0, "notes": "Effective vs marginal tax waterfall, employer match order & breakeven curve."},
-            {"playlist": "Compound Wealth Visualized", "title": "How $500/Month Becomes $1,000,000 (Animated Compound Math)", "content_type": "long", "target_minutes": 7.0, "notes": "Principal vs compounding inflection year & cost of waiting 5 years."},
-            {"playlist": "Debt, Mortgages & Macro", "title": "Why a 30-Year Mortgage Actually Costs Double (Amortization Visualized)", "content_type": "long", "target_minutes": 7.0, "notes": "Front-loaded interest curve vs 15-year vs 1 extra payment/year."},
-            {"playlist": "US Tax & Retirement Math", "title": "How US Marginal Tax Brackets Actually Work (Why a Raise NEVER Loses Money)", "content_type": "long", "target_minutes": 6.5, "notes": "Animated tax buckets filling up step-by-step."},
-            {"playlist": "Compound Wealth Visualized", "title": "Why Your First $100,000 Is Scientifically the Hardest (Animated Math)", "content_type": "long", "target_minutes": 7.0, "notes": "Charlie Munger rule visualized: years from $0->$100K vs $100K->$1M."},
-            {"playlist": "Debt, Mortgages & Macro", "title": "How the Federal Reserve Prints & Destroys Trillions (Balance Sheet Flowchart)", "content_type": "long", "target_minutes": 7.5, "notes": "QE vs QT, Treasury yields, bank reserves & mortgage rate transmission."},
-            {"playlist": "US Tax & Retirement Math", "title": "The HSA Triple Tax Loophole Explained Visually", "content_type": "long", "target_minutes": 6.5, "notes": "Tax-free contribution, growth & receipt-stacking retirement strategy."},
-            {"playlist": "Compound Wealth Visualized", "title": "S&P 500 vs. Real Estate: 30-Year Animated Wealth Backtest", "content_type": "long", "target_minutes": 7.5, "notes": "Leverage, maintenance, property taxes, dividends & net IRR compared."},
-            {"playlist": "Debt, Mortgages & Macro", "title": "Renting vs. Buying a Home in 2026 — The Uncomfortable Visual Math", "content_type": "long", "target_minutes": 7.5, "notes": "5% rule, opportunity cost of down payment & 10-year break-even chart."},
-            {"playlist": "60-Second Money Math (Shorts)", "title": "The 4% Retirement Rule Explained Visually in 45 Seconds #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Trinity Study 25x annual expenses formula."},
-            {"playlist": "60-Second Money Math (Shorts)", "title": "Why Paying $100 Extra on Your Mortgage Saves $48,000 #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Early principal reduction snowball effect."},
-            {"playlist": "60-Second Money Math (Shorts)", "title": "Why 7% Inflation Cuts Your Cash in Half Every 10 Years #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Rule of 72 purchasing-power decay curve."},
+            {"playlist": "Compound Wealth Visualized", "title": "Why Your First $100,000 Takes 7.8 Years (And the Next $100K Takes 3)", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 #1 | Snowball compounding math at $750/month showing the exact crossover year when your money works harder than your paycheck (zero tax-code jargon). | Pinned Question: Honest poll: If you had $500/month extra today — Roth IRA, S&P 500 index fund, or pay down mortgage?"},
+            {"playlist": "Everyday Housing & Debt Math", "title": "Rent vs. Buy a $400,000 Home: The Honest 10-Year Math", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 #2 | Plain-English side-by-side comparison counting hidden property taxes, roof repairs, insurance, closing fees, and investing the down payment. | Pinned Question: In your city right now, is renting actually cheaper than buying a starter home?"},
+            {"playlist": "Everyday Housing & Debt Math", "title": "Why Paying $100 Extra on a Mortgage Cuts Years Off Your Loan", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 #3 | Visual month-1 breakdown showing why ~80% of early payments go to bank interest — and how $100 extra hits raw principal directly. | Pinned Question: Would you pay off a 6.5% mortgage early, or invest the extra $100 in the S&P 500?"},
+            {"playlist": "60-Second Money Math (Shorts)", "title": "Why Paying $100 Extra on Your Mortgage Saves $48,000 #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Early principal snowball cutting years of bank interest + CTA to full Extra Mortgage Payment Long video."},
+            {"playlist": "Compound Wealth Visualized", "title": "How $500 a Month Quietly Grows Into $1,000,000 (And What Waiting 5 Years Costs)", "content_type": "long", "target_minutes": 8.0, "notes": "Twin saver visual (starting at 25 vs 30) showing why 5 early years beat 25 late years of saving. | Pinned Question: What's the one money lesson you wish high school had actually taught in plain English?"},
+            {"playlist": "Everyday Housing & Debt Math", "title": "Why a 30-Year Mortgage Actually Costs Double the House Price", "content_type": "long", "target_minutes": 8.0, "notes": "Clean visual timeline on a $350,000 house showing total cash paid vs sticker price — and 15-year vs biweekly payment shortcuts. | Pinned Question: Did the total 30-year interest number surprise you when you saw your first mortgage sheet?"},
+            {"playlist": "Simple Paycheck & Tax Math", "title": "Why Getting a Pay Raise Can NEVER Lower Your Take-Home Pay", "content_type": "long", "target_minutes": 7.5, "notes": "Animated overflowing water buckets debunking the #1 workplace myth about 'jumping into a higher tax bracket' (zero IRS Section numbers). | Pinned Question: Have you ever heard a coworker say they turned down overtime because of 'tax brackets'?"},
+            {"playlist": "Everyday Housing & Debt Math", "title": "Why Minimum Credit Card Payments Keep You in Debt for 17 Years", "content_type": "long", "target_minutes": 8.0, "notes": "How a $5,000 card balance quietly balloons past $11,400 at 22% interest — and how fixed payments break the trap. | Pinned Question: Do you prefer knocking out the smallest debt first (snowball) or the highest interest rate first?"},
+            {"playlist": "Compound Wealth Visualized", "title": "Index Funds vs. Rental Property: Honest 20-Year Math With Zero Hype", "content_type": "long", "target_minutes": 8.0, "notes": "Calm side-by-side comparison of passive S&P 500 growth vs rental leverage, vacancies, property taxes, and 2 AM repairs (zero IRR jargon). | Pinned Question: Would you rather own 100% hands-off index funds or a physical rental house you can see?"},
+            {"playlist": "60-Second Money Math (Shorts)", "title": "Why Your First $100K Takes Longer Than $100K to $300K #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Snowball crossover visual + CTA to full First $100,000 Long video."},
+            {"playlist": "60-Second Money Math (Shorts)", "title": "Why 4% Inflation Quietly Eats One-Third of Idle Cash in 10 Years #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Grocery-cart purchasing power comparison vs high-yield savings."},
+            {"playlist": "60-Second Money Math (Shorts)", "title": "Why a Pay Raise NEVER Costs You More in Taxes Than You Earn #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | 3 tax buckets filling step-by-step + CTA to full Pay Raise Tax Brackets Long video."},
         ],
     },
     {
@@ -269,35 +268,35 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         ),
         "playlists": [
             {
-                "title": "Electricity & Electronics 3D",
-                "description": "How electricity, Poynting fields, transistors, semiconductors & wireless power actually work.",
+                "title": "How Everyday Machines Work",
+                "description": "3D cutaways of airplane windows, noise-canceling headphones, jet engines, GPS, and things you use every day.",
             },
             {
-                "title": "How Modern Engineering Works",
-                "description": "3D cutaways of GPS satellites, jet engines, fiber optics, touchscreens & everyday marvels.",
+                "title": "Everyday Physics Mysteries",
+                "description": "Plain-English visual answers to microwave door meshes, highway bridge gaps, magnets, and everyday forces.",
             },
             {
-                "title": "Mind-Bending Physics & Math Paradoxes",
-                "description": "Visual intuition behind Fourier transforms, quantum refraction, wave cancellation & paradoxes.",
+                "title": "Electricity & Everyday Tech 3D",
+                "description": "How wireless chargers, induction stoves, touchscreens, and phone sensors work with zero equations.",
             },
             {
-                "title": "60-Second Physics Visuals (Shorts)",
-                "description": "Instant 45-second 3D science 'aha!' moments you can visualize forever.",
+                "title": "60-Second Science Secrets (Shorts)",
+                "description": "45-second native 9:16 3D science 'aha!' moments anyone can understand instantly.",
             },
         ],
         "todo_videos": [
-            {"playlist": "Electricity & Electronics 3D", "title": "How a Transistor Actually Thinks (3D Semiconductor Visualized)", "content_type": "long", "target_minutes": 7.0, "notes": "Silicon doping, MOSFET gate electric field, logic gates -> CPU."},
-            {"playlist": "How Modern Engineering Works", "title": "How GPS Satellites Pinpoint You Using Einstein's Relativity", "content_type": "long", "target_minutes": 7.0, "notes": "Trilateration spheres + 38 microsecond/day gravitational & velocity clock drift."},
-            {"playlist": "How Modern Engineering Works", "title": "How a Jet Engine Squeezes Air to 1,000 MPH (3D Cutaway)", "content_type": "long", "target_minutes": 7.0, "notes": "High-bypass turbofan intake, compressor stages, combustor & thrust."},
-            {"playlist": "Electricity & Electronics 3D", "title": "How Wireless Charging Works Without Touching (3D EM Fields)", "content_type": "long", "target_minutes": 6.5, "notes": "Alternating magnetic flux, Faraday induction & Qi resonant coils."},
-            {"playlist": "How Modern Engineering Works", "title": "How Fiber Optic Cables Carry the Entire Internet at Light Speed", "content_type": "long", "target_minutes": 6.5, "notes": "Total internal reflection, WDM laser wavelengths & erbium amplifiers."},
-            {"playlist": "Mind-Bending Physics & Math Paradoxes", "title": "Why Light Actually Slows Down in Glass (Not Bouncing Off Atoms!)", "content_type": "long", "target_minutes": 7.0, "notes": "Superposition of incident light wave + oscillating electron re-radiation."},
-            {"playlist": "Mind-Bending Physics & Math Paradoxes", "title": "The Fourier Transform: How Every Sound Becomes Rotating Circles", "content_type": "long", "target_minutes": 7.5, "notes": "3Blue1Brown-style epicycles decomposing audio waveforms into frequencies."},
-            {"playlist": "Mind-Bending Physics & Math Paradoxes", "title": "How Noise-Canceling Headphones Erase Sound With Pure Wave Math", "content_type": "long", "target_minutes": 6.5, "notes": "180-degree phase inversion, destructive interference & DSP latency."},
-            {"playlist": "Electricity & Electronics 3D", "title": "How AC vs. DC Power Grids Deliver Electricity Across Continents", "content_type": "long", "target_minutes": 7.0, "notes": "Transformers, I^2R line losses, 3-phase sine waves & HVDC undersea links."},
-            {"playlist": "60-Second Physics Visuals (Shorts)", "title": "Why Airplane Wings Actually Lift (It's NOT Just Bernoulli!) #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Angle of attack, downwash & pressure gradient visualized."},
-            {"playlist": "60-Second Physics Visuals (Shorts)", "title": "How a Smartphone Touchscreen Knows Exactly Where Your Finger Is #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Capacitive diamond ITO grid & local electric field distortion."},
-            {"playlist": "60-Second Physics Visuals (Shorts)", "title": "Why Permanent Magnets Never Run Out of Energy #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Aligned electron spin domains & static field vs mechanical work."},
+            {"playlist": "How Everyday Machines Work", "title": "Why Airplane Windows Have That Tiny Hole at the Bottom", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 Spearhead #1 | 3D triple-pane cabin window cutaway showing how that tiny breather hole puts 100% of cabin pressure on the outer pane and stops fogging (zero equations). | Pinned Question: Which everyday machine always felt like black magic to you as a kid?"},
+            {"playlist": "How Everyday Machines Work", "title": "How Noise-Canceling Headphones Erase Sound Before You Hear It", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 Spearhead #2 | Water-ripple analogy showing how a tiny outer mic flips airplane engine rumble upside-down in milliseconds (zero wave equations!). | Pinned Question: Do noise-canceling headphones feel peaceful to you, or give you that weird 'eardrum pressure' feeling?"},
+            {"playlist": "Everyday Physics Mysteries", "title": "Why Your Microwave Has a Metal Mesh on the Glass Door", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 Spearhead #3 | Basketball-vs-tennis-net visual showing why 5-inch heating waves bounce safely stay inside while tiny light waves let you watch your food. | Pinned Question: What's one kitchen appliance you use every day without knowing how it actually works inside?"},
+            {"playlist": "60-Second Science Secrets (Shorts)", "title": "Why Airplane Windows Need That Tiny Breather Hole #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | 3-pane window pressure cutaway + CTA to full Airplane Window Long video."},
+            {"playlist": "Electricity & Everyday Tech 3D", "title": "How Wireless Chargers Push Power Through Plastic Without Sparks", "content_type": "long", "target_minutes": 8.0, "notes": "Invisible magnetic-swing analogy showing two flat copper coils passing energy safely right through a rubber phone case and your fingers. | Pinned Question: Do you prefer wireless charging pads or plugging in a fast cable?"},
+            {"playlist": "60-Second Science Secrets (Shorts)", "title": "Why Microwaves Can't Escape That Tiny Door Mesh #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | 5-inch heating wave vs 2mm metal holes + CTA to full Microwave Door Long video."},
+            {"playlist": "How Everyday Machines Work", "title": "How Your Phone Knows Where You Are in the Middle of the Ocean (GPS)", "content_type": "long", "target_minutes": 8.0, "notes": "Lightning-and-thunder stopwatch analogy showing how 4 orbiting satellites pinpoint your blue dot with zero cell towers or Wi-Fi. | Pinned Question: Could you still navigate across a new city today using only paper maps?"},
+            {"playlist": "Electricity & Everyday Tech 3D", "title": "How an Induction Stove Boils Water in 60 Seconds While Staying Cool", "content_type": "long", "target_minutes": 8.0, "notes": "Why an ice cube doesn't melt right next to a boiling steel pot on the exact same glass cooktop — explained with spinning magnets. | Pinned Question: Gas flame, electric coil, or induction cooktop — which one wins in your kitchen?"},
+            {"playlist": "How Everyday Machines Work", "title": "How a Jet Engine Squeezes Freezing Thin Air Into 1,000 MPH Thrust", "content_type": "long", "target_minutes": 8.0, "notes": "Clean 3D cutaway of the giant front fan pulling 1.2 tons of air every second — and why 80% of the air actually bypasses the flames. | Pinned Question: Window seat over the wing/engine or aisle seat — where do you always sit?"},
+            {"playlist": "Everyday Physics Mysteries", "title": "Why Highway Bridges Roll on Hidden Steel Bearings and Metal Teeth", "content_type": "long", "target_minutes": 8.0, "notes": "What those loud metal 'finger joints' you drive over actually do when summer heat stretches a steel bridge by over a foot. | Pinned Question: What piece of everyday road or building engineering did you never notice until someone pointed it out?"},
+            {"playlist": "60-Second Science Secrets (Shorts)", "title": "How a Phone Screen Knows Where Your Bare Finger Is (But Ignores Gloves) #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Visualizes how skin's natural tiny charge tugs an invisible grid under the glass."},
+            {"playlist": "60-Second Science Secrets (Shorts)", "title": "How Noise-Canceling Headphones Play 'Anti-Sound' to Create Silence #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Upside-down sound wave canceling cabin roar + CTA to full Headphones Long video."},
         ],
     },
     {
@@ -358,35 +357,35 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         ),
         "playlists": [
             {
-                "title": "Global Infrastructure & Logistics",
-                "description": "High-speed rail, Panama Canal economics, aviation hubs & overnight shipping networks.",
+                "title": "Everyday Map Mysteries",
+                "description": "Animated maps explaining missing bridges, invisible population lines, empty continents, and weird borders.",
             },
             {
-                "title": "Corporate Monopolies & Supply Chains",
-                "description": "How Nvidia, ASML, TSMC, Boeing & global industrial giants rise, dominate, or stumble.",
+                "title": "Global Routes & Everyday Prices",
+                "description": "How Panama lakes, overnight cargo hubs, undersea cables, and sea lanes shape everyday life.",
             },
             {
-                "title": "Geopolitical Chokepoints & Maps",
-                "description": "Animated maps revealing sea lanes, empty continents, undersea cables & border economics.",
+                "title": "Hidden Megaprojects & Chokepoints",
+                "description": "Real animated world maps unpacking bold tunnels, canals, energy grids, and global shortcuts.",
             },
             {
-                "title": "60-Second Map & Business Facts (Shorts)",
-                "description": "Fast 45-second animated geography & corporate economics hooks.",
+                "title": "60-Second Map Mysteries (Shorts)",
+                "description": "45-second native 9:16 animated geography & real-world logistics hooks.",
             },
         ],
         "todo_videos": [
-            {"playlist": "Global Infrastructure & Logistics", "title": "Why US High-Speed Rail Costs 10x More Than Europe & Japan", "content_type": "long", "target_minutes": 8.0, "notes": "Cost-per-mile chart, land acquisition, bespoke stations & consultant overhead."},
-            {"playlist": "Corporate Monopolies & Supply Chains", "title": "How Nvidia Built an Unbreakable AI Chip Monopoly (CUDA Moat)", "content_type": "long", "target_minutes": 8.0, "notes": "2006 CUDA bet, TSMC CoWoS packaging bottleneck & software lock-in timeline."},
-            {"playlist": "Geopolitical Chokepoints & Maps", "title": "Why 80% of Global Trade Depends on Just 5 Narrow Sea Chokepoints", "content_type": "long", "target_minutes": 8.0, "notes": "Malacca, Hormuz, Suez, Panama & Bab el-Mandeb animated shipping map."},
-            {"playlist": "Corporate Monopolies & Supply Chains", "title": "ASML: The Single Dutch Company Controlling Every Microchip on Earth", "content_type": "long", "target_minutes": 8.0, "notes": "EUV tin-droplet laser optics, Zeiss mirrors & 5,000-supplier moat."},
-            {"playlist": "Global Infrastructure & Logistics", "title": "How the Panama Canal Drought Reshaped Global Shipping Routes", "content_type": "long", "target_minutes": 7.5, "notes": "Gatun Lake freshwater locks, Cape Horn detours & freight cost spikes."},
-            {"playlist": "Global Infrastructure & Logistics", "title": "The Insane Logistics of Overnight Package Delivery (FedEx vs. Amazon)", "content_type": "long", "target_minutes": 7.5, "notes": "Memphis SuperHub midnight aircraft wave vs Amazon regionalization."},
-            {"playlist": "Corporate Monopolies & Supply Chains", "title": "Why Boeing Lost Its Engineering Dominance (Animated Timeline)", "content_type": "long", "target_minutes": 7.5, "notes": "1997 McDonnell Douglas merger, outsourcing tier-1 fuselage & Airbus rise."},
-            {"playlist": "Geopolitical Chokepoints & Maps", "title": "Why Nobody Lives in 80% of Canada & Australia (Animated Map)", "content_type": "long", "target_minutes": 7.0, "notes": "Canadian Shield bedrock, Great Dividing Range rain shadow & population density."},
-            {"playlist": "Geopolitical Chokepoints & Maps", "title": "How Undersea Internet Cables Carry 99% of Global Finance", "content_type": "long", "target_minutes": 7.5, "notes": "Subsea cable map, Egypt corridor vulnerability & cable-repair ships."},
-            {"playlist": "60-Second Map & Business Facts (Shorts)", "title": "Why Airlines Actually Make Money as Banks, Not Flying Planes #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Frequent-flyer mileage sales to credit card issuers vs thin flight margins."},
-            {"playlist": "60-Second Map & Business Facts (Shorts)", "title": "Why Container Ships Never Sail in a Straight Line #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Great-circle routes on Mercator projections + ocean currents."},
-            {"playlist": "60-Second Map & Business Facts (Shorts)", "title": "Why One Tiny Island Makes 90% of the World's Advanced Chips #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "Taiwan's 'Silicon Shield' & TSMC foundry ecosystem."},
+            {"playlist": "Everyday Map Mysteries", "title": "Why No Bridge Crosses the 9-Mile Strait of Gibraltar (Yet)", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 #1 | Spain and Morocco sit just 9 miles apart — animated seafloor map revealing 3,000-foot underwater canyons, two-layer Atlantic currents, and the 2030 undersea rail tunnel plan. | Pinned Question: Would you take an undersea train from Europe to Africa if the Gibraltar tunnel opens by 2030?"},
+            {"playlist": "Everyday Map Mysteries", "title": "Why 80% of Americans Live East of This One Invisible Line", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 #2 | Natural Earth US map splitting right down the 100th Meridian where annual rainfall drops below 20 inches, linking the Rocky Mountain rain shadow to cities, farms, and night lights. | Pinned Question: Do you live East or West of this line — and can you feel the landscape change when you drive across it?"},
+            {"playlist": "Global Routes & Everyday Prices", "title": "How One Freshwater Lake in Panama Quietly Controls US Grocery Prices", "content_type": "long", "target_minutes": 8.0, "notes": "Phase 3 #3 | Animated water-elevator lock cutaway showing why every Panama Canal ship flushes 50 million gallons of fresh rainwater from Gatun Lake — and how drought reroutes East Coast cargo. | Pinned Question: Did you realize the Panama Canal runs on fresh rainwater instead of ocean water?"},
+            {"playlist": "60-Second Map Mysteries (Shorts)", "title": "Why There's Zero Bridge Across the 9-Mile Gap Between Europe and Africa #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | 3,000-foot Strait of Gibraltar canyon vs Golden Gate Bridge height + CTA to full Gibraltar Long video."},
+            {"playlist": "Everyday Map Mysteries", "title": "Why Planes Still Avoid Flying Straight Over the Pacific Ocean (And Tibet)", "content_type": "long", "target_minutes": 8.0, "notes": "3D globe string test showing why 'curved' Alaska routes are thousands of miles shorter — plus 29,000-foot Himalayan cabin-oxygen and emergency-airport rules. | Pinned Question: What's the longest non-stop flight route you've ever tracked on the seatback map?"},
+            {"playlist": "60-Second Map Mysteries (Shorts)", "title": "Why 80% of Americans Live on One Side of This Invisible Map Line #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | US night-lights map splitting down the 20-inch rainfall line + CTA to full 100th Meridian Long video."},
+            {"playlist": "Global Routes & Everyday Prices", "title": "How Amazon & FedEx Move Your Package 2,000 Miles Overnight While You Sleep", "content_type": "long", "target_minutes": 8.0, "notes": "Animated US midnight flight map converging on Memphis and Louisville where 150 cargo jets swap 1.5 million boxes in 3 hours before dawn. | Pinned Question: What's the fastest an online order has ever shown up at your front door?"},
+            {"playlist": "Everyday Map Mysteries", "title": "Why Nobody Lives in 80% of Canada and Australia (Animated Map)", "content_type": "long", "target_minutes": 8.0, "notes": "Why 90% of Canadians live within 100 miles of the US border (bare granite Canadian Shield) while Australians hug one green coastal rim. | Pinned Question: Which massive empty region on the world map fascinates you the most?"},
+            {"playlist": "Global Routes & Everyday Prices", "title": "Why 99% of International Internet Still Uses Undersea Cables (Not Satellites)", "content_type": "long", "target_minutes": 8.0, "notes": "Garden-hose-thin glass cables crossing ocean trenches, fishing-anchor cuts, and specialized repair ships splicing hair-thin glass at sea. | Pinned Question: Did you assume your overseas video calls bounced off satellites or traveled under the ocean?"},
+            {"playlist": "Everyday Map Mysteries", "title": "Why Time Zones Have Such Weird Zig-Zag Borders Around the World", "content_type": "long", "target_minutes": 8.0, "notes": "Why China uses 1 single clock across 3,000 miles, why crossing one border shifts time by 3 hours 30 minutes, and how train wrecks invented time zones. | Pinned Question: Should the US abolish Daylight Saving Time permanently — yes or no?"},
+            {"playlist": "60-Second Map Mysteries (Shorts)", "title": "Why Airlines Make More Profit From Credit Cards Than Flying Planes #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | Frequent-flyer mile sales to big banks vs razor-thin seat profits."},
+            {"playlist": "60-Second Map Mysteries (Shorts)", "title": "Why Ships and Planes Follow Curved Lines on Every Flat Map #Shorts", "content_type": "short", "target_minutes": 0.75, "notes": "45s 80%-Payoff Native 9:16 Bridge Short | 3D globe shortcut vs flat map illusion + CTA to full Pacific Flight Routes Long video."},
         ],
     },
     {
