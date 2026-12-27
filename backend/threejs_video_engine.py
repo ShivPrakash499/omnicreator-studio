@@ -598,7 +598,7 @@ def _is_pure_map_focus_scene(scene: SceneClipSpec, ch_theme: str) -> bool:
     return map_hits >= 2
 
 
-_PROGRESSIVE_BLUEPRINT_THEMES = {"bytebytego_tech", "blue3brown_science"}
+_PROGRESSIVE_BLUEPRINT_THEMES: set[str] = set()
 
 _MACRO_FINANCE_BACKDROP_SCENES = (
     "neoclassical white-marble Federal Reserve and central bank facade with grand columns at twilight",
@@ -794,12 +794,13 @@ def _build_scenic_backdrop_prompt(
         )
     elif ch_theme == "bytebytego_tech":
         prompt = (
-            f"Ultra-clean {ar_lbl} photorealistic 3D hardware & system-architecture visual plate "
-            f"on a vivid royal-cobalt architectural blueprint mat (#1B4F91) with fine white millimeter grid lines "
-            f"and subtle CAD schematics against a clean light slate-gray studio backdrop — crisp metallic bevels, "
-            f"glowing cyan/orange internal pathway highlights. {topic_sync}"
-            f"Generous uncluttered breathing space for borderless animated overlays. "
-            f"STRICTLY ZERO text, ZERO code letters, ZERO numbers, ZERO people, ZERO faces, ZERO logos, ZERO watermarks."
+            f"Cinematic {ar_lbl} natural real-world & architectural visual scene (ByteByteGo / Fireship / Netflix tech-documentary aesthetic). "
+            f"{topic_sync}"
+            f"Place the subject in its authentic, natural physical or architectural environment and true scale matching THIS exact scene "
+            f"(e.g., real retail payment terminal, subsea fiber-optic ocean floor, dark glass server hall, glowing silicon wafer, satellite link, or urban transit network — "
+            f"NEVER on a blue blueprint mat, cutting pad, gray tabletop, or fixed pedestal!). "
+            f"Lighting: {mood_desc}, with rich dark-cinematic contrast and natural uncluttered negative space so borderless animated overlays pop cleanly. "
+            f"STRICTLY ZERO text, ZERO code letters, ZERO numbers, ZERO people, ZERO faces, ZERO blue blueprint mats, ZERO logos, ZERO watermarks."
         )
     elif ch_theme == "wendover_geo":
         prompt = (
@@ -811,12 +812,13 @@ def _build_scenic_backdrop_prompt(
         )
     elif ch_theme == "blue3brown_science":
         prompt = (
-            f"Ultra-clean {ar_lbl} photorealistic 3D engineering cutaway visual plate "
-            f"on a vivid royal-cobalt architectural blueprint mat (#1B4F91) with fine white millimeter grid lines "
-            f"and delicate CAD schematics beneath the physical apparatus against a clean studio horizon backdrop, "
-            f"with glowing orange-red stress/heat and electric-cyan flow accents. {topic_sync}"
-            f"Clean uncluttered space for borderless overlays and animated arrows. "
-            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO people, ZERO cartoon avatars, ZERO watermarks."
+            f"Cinematic {ar_lbl} natural real-world physics & 3D engineering visual scene (Veritasium / Real Engineering / Branch Education documentary aesthetic). "
+            f"{topic_sync}"
+            f"Depict the subject in its true, natural real-world setting, scale, and organic color palette dictated purely by the topic "
+            f"(e.g., real aircraft wing slicing through twilight sky airflow, spacecraft in orbital vacuum above Earth, macro view inside real silicon/copper, ocean wave mechanics, or industrial turbine — "
+            f"NEVER sitting on a blue blueprint mat, cutting pad, gray studio tabletop, or fixed pedestal!). "
+            f"Lighting: {mood_desc}, with rich dark-cinematic contrast and clean uncluttered space for borderless overlays and animated arrows. "
+            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO blue blueprint mats, ZERO people, ZERO cartoon avatars, ZERO watermarks."
         )
     elif ch_theme == "plain_bagel_finance":
         fin_scene = _MACRO_FINANCE_BACKDROP_SCENES[int(getattr(scene, "scene_index", 1) or 1) % len(_MACRO_FINANCE_BACKDROP_SCENES)]
@@ -1253,28 +1255,25 @@ def plan_threejs_scene_blueprint(
                 ch_theme = bp.get("channel_visual_theme") or infer_channel_visual_theme(agent1)
                 theme_guides = {
                     "bytebytego_tech": (
-                        "CHANNEL VISUAL IDENTITY: **CoreArc Systems (ByteByteGo / Fireship + Progressive Blueprint 3D Plates)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.16, vignette: 0.22 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech', u); }` — keep the cobalt CAD blueprint mat and 3D cutaway razor-sharp and bright!\n"
-                        "- Draw **100% BACKGROUND-FREE** crisp glowing architecture nodes (`helpers.drawDiagramBox(...)`), animated labeled arrows (`helpers.drawLabeledArrow(...)`, using `crossedOut: true` for slow/broken paths!), and bold borderless callouts (`helpers.drawCinemaStat` / `helpers.drawMetricPill` / `helpers.drawNaturalText`).\n"
-                        "- **ZERO DARK BOXES BEHIND TEXT:** Keep text naturally floating over the blueprint plate so the 3D hardware cutaway shines through."
+                        "CHANNEL VISUAL IDENTITY: **CoreArc System (Photorealistic 2K Flow Tech Cinema + Borderless Pointer HUD)**.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.20, vignette: 0.28 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech', u); }` — letting the realistic 2K topic-aligned Flow photograph shine vividly!\n"
+                        "- **ULTRA-SIMPLE & RELATABLE (ZERO OPAQUE DARK BOXES OVER PHOTOGRAPHY):** Keep the center realistic 2K Flow subject unobstructed — overlay borderless outlined typography (`helpers.drawCinemaStat`, `helpers.drawMetricPill`, `helpers.drawNaturalText`), glowing pointer lines/targeting rings, or translucent frosted HUD pills (`alpha <= 0.55`). NEVER draw unanchored dotted/crossed-out lines into empty sky or opaque dark boxes hiding the photograph!"
                     ),
                     "plain_bagel_finance": (
                         "CHANNEL VISUAL IDENTITY: **MacroCurve Finance (The Plain Bagel / Humphrey Yang / Money & Macro)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.34 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance', u); }` — showcasing real money, banks, vaults, and government finance offices behind the curves.\n"
-                        "- Draw glowing animated compound curves, clean axis lines, side-by-side dollar bars, **background-free** bold dollar counters (`helpers.drawMetricPill` / `helpers.drawCinemaStat`), and clean relatable comparisons (`helpers.drawDiagramBox`, e.g., 'Alex: $148K' vs 'Sam: $152K').\n"
-                        "- **ZERO DARK BOXES:** Plot luminous curves and `helpers.drawNaturalText(...)` directly over the bank/money/office backdrop."
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.22, vignette: 0.28 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance', u); }` — showcasing realistic 2K Flow money, banks, vaults, and architecture clearly behind the curves.\n"
+                        "- Draw glowing animated compound curves, clean axis lines, side-by-side dollar bars, and **background-free** bold dollar counters (`helpers.drawMetricPill` / `helpers.drawCinemaStat` / `helpers.drawNaturalText`) directly over the realistic photograph with ZERO opaque dark boxes."
                     ),
                     "blue3brown_science": (
-                        "CHANNEL VISUAL IDENTITY: **VectorLab 3D (Veritasium / Real Engineering / Progressive Blueprint 3D Cutaways)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.16, vignette: 0.22 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science', u); }` — keep the cobalt CAD blueprint grid and glowing orange/cyan cutaway crisp and clear!\n"
-                        "- Visualize forces, airflow, heat, and physical motion with sleek animated arrows, crisp floating callouts (`helpers.drawCinemaStat` / `helpers.drawMetricPill` / `helpers.drawNaturalText`), and borderless labels (`helpers.drawDiagramBox`).\n"
-                        "- **ZERO DARK BOXES BEHIND TEXT:** Float crisp white/yellow typography cleanly over the blueprint 3D cutaway."
+                        "CHANNEL VISUAL IDENTITY: **VectorLab 3D (Veritasium / Real Engineering Photorealistic 2K Flow Cinema)**.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.20, vignette: 0.26 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science', u); }` — letting the realistic 2K physics/engineering photograph fill the screen vividly!\n"
+                        "- **ULTRA-SIMPLE & RELATABLE (ZERO OPAQUE DARK BOXES):** Anchor pulsing targeting reticles, pointer lines, and borderless/translucent frosted HUD labels (`alpha <= 0.55`) directly to the real object on screen (max 2–3 short everyday labels; NEVER cover the realistic Flow photograph with opaque boxes)."
                     ),
                     "wendover_geo": (
                         "CHANNEL VISUAL IDENTITY: **Meridian Brief (Wendover Productions / RealLifeLore / Vox)**.\n"
-                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.42 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
+                        "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.22, vignette: 0.28 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
                         "- **NO OPAQUE BOXES / NO FORMULAS / NO `KEY FACTS` CARDS!** Meridian Brief is a cinematic documentary channel, NOT a bullet-point tutorial! NEVER call `helpers.drawBulletPanel`, `helpers.drawFormulaCard`, or dark boxed containers.\n"
-                        "- Let the **FULL-BLEED Real Natural Earth Vector Map** (`helpers.drawWorldMapStage(ctx, 44, 36, 1832, 948, routes, pins, progress, t, 'wendover_geo', { region, highlightCountries, highlightStates, zoomFrom: 1.0, zoomTo: 1.16 })`) OR the **FULL-BLEED Nano Banana artwork** fill 85–95% of the frame, and overlay **BIG, BOLD, BACKGROUND-FREE documentary typography** with `helpers.drawCinemaStat(ctx, x, y, '14 DAYS FASTER', 'ASIA TO EUROPE SHORTCUT', '#f59e0b', progress, 'left')` + `helpers.drawNaturalText(...)` + sleek glowing animated arrows/bars!"
+                        "- Let the **FULL-BLEED Real Natural Earth Vector Map** (`helpers.drawWorldMapStage(ctx, 44, 36, 1832, 948, routes, pins, progress, t, 'wendover_geo', { region, highlightCountries, highlightStates, zoomFrom: 1.0, zoomTo: 1.16 })`) OR the **FULL-BLEED 2K Flow/Nano Banana photograph** fill 85–95% of the frame, and overlay **BIG, BOLD, BACKGROUND-FREE documentary typography** with `helpers.drawCinemaStat(ctx, x, y, '14 DAYS FASTER', 'ASIA TO EUROPE SHORTCUT', '#f59e0b', progress, 'left')` + `helpers.drawNaturalText(...)` + sleek glowing animated arrows/bars!"
                     ),
                 }
                 js_prompt = (
@@ -1294,7 +1293,7 @@ def plan_threejs_scene_blueprint(
                     f"(allowed sfxName: 'whoosh', 'pop', 'switch_snap', 'stamp_slam', 'tick', 'chime', 'power_bloom' — NEVER 'hum_swell' or 'spark_burst').\n\n"
                     f"BUILT-IN CRASH-PROOF HELPERS:\n"
                     f"- `helpers.clamp(v, a, b)`, `helpers.lerp(a, b, t)`, `helpers.prog(u, a, b)`, `helpers.easeOutCubic(x)`, `helpers.easeInOutCubic(x)`, `helpers.easeOutBack(x)`\n"
-                    f"- `helpers.hasBackdrop` (boolean), `helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, {{ scrim: 0.44, zoomFrom: 1.02, zoomTo: 1.11 }})`, `helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u)`\n"
+                    f"- `helpers.hasBackdrop` (boolean), `helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, {{ scrim: 0.22, vignette: 0.28, zoomFrom: 1.02, zoomTo: 1.09 }})`, `helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u)`\n"
                     f"- `helpers.getTheme('{ch_theme}')`, `helpers.drawChannelBackdrop(ctx, 1920, 1080, t, '{ch_theme}', u)`\n"
                     f"- REAL NATURAL EARTH VECTOR MAP: `helpers.drawWorldMapStage(ctx, x, y, w, h, routes, pins, progress, t, '{ch_theme}', {{ region: 'usa'|'california'|'europe'|'japan'|'china'|'india'|'world', highlightCountries: ['United States of America'], highlightStates: ['California'], zoomFrom: 1.0, zoomTo: 1.16, mapCaption: 'REGION' }})`\n"
                     f"  -> `routes`: `[{{ from: 'San Francisco', to: 'Los Angeles', col: '#ef4444', label: '$128B' }}]` (supports 60+ real city names or `[lat, lon]`!)\n"

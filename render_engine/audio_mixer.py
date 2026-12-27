@@ -24,6 +24,7 @@ import re
 import shutil
 import struct
 import subprocess
+import threading
 import time
 import urllib.request
 import wave
@@ -41,6 +42,7 @@ from backend.config import (
     MUSIC_LYRIA_MODEL,
     TTS_EXPRESSIVE_MODEL,
     VERTEX_LYRIA_MODEL,
+    ZERO_GCP_MODE,
     OmniStudioConfig,
     call_interaction_with_fallback,
     enforce_deity_honorifics,
@@ -48,12 +50,23 @@ from backend.config import (
     get_genai_client,
     get_language_voice_profile,
     get_niche_profile,
+    get_unbilled_flow_gemini_key,
     get_vertex_adc_credentials,
+    is_narrator_speaker,
+    naturalize_character_dialogue,
     resolve_current_model,
 )
 from google.genai import types as genai_types
 
 logger = logging.getLogger("omni_studio.audio_mixer")
+
+# Bounds concurrent Microsoft Edge-TTS WebSocket handshakes so parallel scene threads never get throttled
+_EDGE_TTS_SEMAPHORE = threading.Semaphore(2)
+_RUBBERBAND_FFMPEG_PATH: Optional[str] = (
+    "/Users/shivprakash/.local/bin/ffmpeg"
+    if Path("/Users/shivprakash/.local/bin/ffmpeg").exists()
+    else None
+)
 
 
 def get_wav_duration_sec(wav_path: Path) -> float:
@@ -79,8 +92,21 @@ def _convert_any_audio_to_wav24k(src_path: Path, dst_wav: Path) -> Path:
     return dst_wav
 
 
+_ENGLISH_DISCOURSE_COLON_OPENERS = {
+    "here's", "heres", "that's", "thats", "what's", "whats", "it's", "its",
+    "step", "rule", "part", "phase", "leg", "stage", "act", "point", "reason", "tip",
+    "fact", "myth", "truth", "secret", "catch", "twist", "problem", "solution", "answer",
+    "lesson", "result", "warning", "danger", "reality", "paradox", "question", "example",
+    "takeaway", "summary", "verdict", "bonus", "plot", "bottom", "bad", "good", "big",
+    "first", "second", "third", "fourth", "next", "final", "last", "now", "today",
+    "remember", "imagine", "think", "watch", "look", "listen", "notice", "picture",
+    "translation", "short", "simple", "quick", "key", "one", "two", "three",
+}
+
+
 def _strip_ssml_for_plain_tts(text: str) -> str:
-    # Strip any stray inline speaker prefixes (e.g. "Sutradhar: ..." / "हनुमान: ...") so TTS never reads names aloud!
+    # Strip genuine inline speaker prefixes (e.g. "Narrator: ..." / "Sutradhar: ..." / "हनुमान: ...")
+    # WITHOUT swallowing normal English colon openers like "Here's why: ...", "The catch: ...", or "Step 1: ..."!
     clean_lines: List[str] = []
     for raw_ln in str(text or "").splitlines():
         ln = raw_ln.strip()
@@ -92,7 +118,17 @@ def _strip_ssml_for_plain_tts(text: str) -> str:
         )
         if m_sp:
             cand_spk = m_sp.group(1).strip()
-            if len(cand_spk.split()) <= 3 and not re.search(r"https?|\d{2,}", cand_spk, re.IGNORECASE):
+            cand_words = [w.strip(".,'\"-").lower() for w in cand_spk.split() if w.strip(".,'\"-")]
+            has_dev = bool(re.search(r"[\u0900-\u097F]", cand_spk))
+            is_known_narrator = cand_spk.lower() in {"narrator", "sutradhar", "storyteller", "host", "voiceover", "vo", "speaker"}
+            is_discourse_phrase = any(w in _ENGLISH_DISCOURSE_COLON_OPENERS for w in cand_words) or ("'" in cand_spk)
+            is_title_case_name = all(w[:1].isupper() for w in cand_spk.split() if w and w[0].isalpha())
+            if (
+                1 <= len(cand_words) <= 3
+                and not re.search(r"https?|\d", cand_spk, re.IGNORECASE)
+                and (is_known_narrator or has_dev or (is_title_case_name and not is_discourse_phrase and len(cand_words) <= 2))
+                and not is_discourse_phrase
+            ):
                 ln = m_sp.group(2).strip()
         if ln:
             clean_lines.append(ln)
@@ -133,7 +169,12 @@ def _parse_break_seconds(raw_val: str) -> float:
     return max(0.15, min(1.25, sec))
 
 
-def _prepare_gemini_expressive_transcript(voiceover_text: str, ssml_voice_cues: str = "") -> str:
+def _prepare_gemini_expressive_transcript(
+    voiceover_text: str,
+    ssml_voice_cues: str = "",
+    *,
+    inject_auto_pauses: bool = True,
+) -> str:
     """
     Converts scene narration + SSML `<break time="..."/>` cues into an expressive Gemini 3.8 TTS
     transcript using official inline `<short pause>` / `<pause>` / `<long pause>` tags while
@@ -172,7 +213,7 @@ def _prepare_gemini_expressive_transcript(voiceover_text: str, ssml_voice_cues: 
 
     # If the author did not include explicit break cues, gently inject natural human breath pauses
     # after short chapter/topic openers (ByteByteGo style) and major sentence pivots (max 2 per scene).
-    if "<short pause>" not in txt and "<pause>" not in txt and "<long pause>" not in txt:
+    if inject_auto_pauses and "<short pause>" not in txt and "<pause>" not in txt and "<long pause>" not in txt:
         sentences = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", txt) if s.strip()]
         if len(sentences) >= 2:
             rebuilt: List[str] = []
@@ -200,13 +241,24 @@ def _prepare_gemini_expressive_transcript(voiceover_text: str, ssml_voice_cues: 
     return txt or plain_text
 
 
-def _parse_pause_segments(voiceover_text: str, ssml_voice_cues: str = "", max_segments: int = 4) -> List[Tuple[str, float]]:
+def _parse_pause_segments(
+    voiceover_text: str,
+    ssml_voice_cues: str = "",
+    max_segments: int = 4,
+    *,
+    continuous_english: bool = False,
+) -> List[Tuple[str, float]]:
     """
     Splits scene narration into ordered `(spoken_text, pause_after_sec)` segments so Edge-TTS
-    preserves genuine human visual-settle pauses instead of rushing through sentences flatly.
+    preserves genuine human visual-settle pauses on dramatic Hindi lines while keeping
+    conversational English scenes in one continuous breath stream when `continuous_english=True`.
     """
     raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
     if not raw_src:
+        return [(plain_text, 0.0)] if plain_text else []
+
+    has_devanagari_txt = bool(re.search(r"[\u0900-\u097F]", plain_text or ""))
+    if continuous_english and not has_devanagari_txt:
         return [(plain_text, 0.0)] if plain_text else []
 
     cleaned = re.sub(r"\[[^\]]+\]", " ", raw_src)
@@ -233,24 +285,30 @@ def _parse_pause_segments(voiceover_text: str, ssml_voice_cues: str = "", max_se
     if tail:
         segments.append((tail, 0.0))
 
-    # If no explicit breaks were present, synthesize natural sentence-boundary breath pauses
+    # Only split un-cued paragraphs into artificial pause chunks for Hindi dramatic storytelling;
+    # for English conversational explainers, keep the entire scene paragraph as ONE continuous
+    # breath stream so neural TTS preserves natural cross-sentence flow with zero dead silence cuts!
+    has_devanagari_txt = bool(re.search(r"[\u0900-\u097F]", plain_text or ""))
     if len(segments) <= 1 and plain_text:
-        sents = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", plain_text) if s.strip()]
-        if len(sents) >= 2:
-            segments = []
-            for idx_s, s_txt in enumerate(sents):
-                if idx_s == len(sents) - 1:
-                    segments.append((s_txt, 0.0))
-                else:
-                    wc = len(s_txt.split())
-                    p_sec = 0.38 if (idx_s == 0 and wc <= 7) else 0.24
-                    segments.append((s_txt, p_sec))
+        if not has_devanagari_txt:
+            segments = [(plain_text, 0.0)]
         else:
-            m_piv = re.match(r"^([^:—–]{12,85}[:—–])\s+(.{18,})$", plain_text)
-            if m_piv:
-                segments = [(m_piv.group(1).strip(), 0.28), (m_piv.group(2).strip(), 0.0)]
+            sents = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", plain_text) if s.strip()]
+            if len(sents) >= 2:
+                segments = []
+                for idx_s, s_txt in enumerate(sents):
+                    if idx_s == len(sents) - 1:
+                        segments.append((s_txt, 0.0))
+                    else:
+                        wc = len(s_txt.split())
+                        p_sec = 0.38 if (idx_s == 0 and wc <= 7) else 0.24
+                        segments.append((s_txt, p_sec))
             else:
-                segments = [(plain_text, 0.0)]
+                m_piv = re.match(r"^([^:—–]{12,85}[:—–])\s+(.{18,})$", plain_text)
+                if m_piv:
+                    segments = [(m_piv.group(1).strip(), 0.28), (m_piv.group(2).strip(), 0.0)]
+                else:
+                    segments = [(plain_text, 0.0)]
 
     # Cap total sub-segments to keep Edge-TTS latency low while keeping the most impactful pauses
     while len(segments) > max_segments:
@@ -291,11 +349,47 @@ def _synthesize_pause_aware_edge_tts(
             mp3_seg = output_wav_path.with_suffix(f".edge_{seg_idx}.mp3")
             wav_seg = output_wav_path.with_suffix(f".edge_{seg_idx}.wav")
             try:
-                comm = edge_tts.Communicate(text=seg_txt, voice=voice_name, rate=edge_rate, pitch=edge_pitch)
-                await asyncio.wait_for(comm.save(str(mp3_seg)), timeout=20.0)
-                if not mp3_seg.exists() or mp3_seg.stat().st_size <= 256:
+                seg_ok = False
+                # CRITICAL ZERO-BUG FIX: Never pass `+NHz` SSML pitch/rate strings into `edge_tts.Communicate`
+                # (Microsoft's endpoint rejects `+1Hz`/`+10Hz` with `NoAudioReceived`), and retry cold WebSocket
+                # drops up to 5 times with backoff inside `_EDGE_TTS_SEMAPHORE`!
+                for attempt in range(1, 6):
+                    mp3_seg.unlink(missing_ok=True)
+                    try:
+                        with _EDGE_TTS_SEMAPHORE:
+                            comm = edge_tts.Communicate(text=seg_txt, voice=voice_name)
+                            await asyncio.wait_for(comm.save(str(mp3_seg)), timeout=24.0)
+                        if mp3_seg.exists() and mp3_seg.stat().st_size > 256:
+                            seg_ok = True
+                            break
+                    except Exception as seg_exc:
+                        logger.debug("Edge-TTS chunk retry %d/5 (%s): %s", attempt, voice_name, seg_exc)
+                    await asyncio.sleep(0.65 * attempt)
+                if not seg_ok:
                     return None
                 _convert_any_audio_to_wav24k(mp3_seg, wav_seg)
+                # Apply any gentle local pitch/rate character shaping cleanly via FFmpeg Rubberband (formant-preserved)
+                m_hz = re.match(r"^\s*([+-]?\d+)\s*Hz\s*$", str(edge_pitch or "0Hz"), flags=re.IGNORECASE)
+                delta_hz = int(m_hz.group(1)) if m_hz else 0
+                m_rt = re.match(r"^\s*([+-]?\d+)\s*%\s*$", str(edge_rate or "0%"))
+                delta_pct = int(m_rt.group(1)) if m_rt else 0
+                if (abs(delta_hz) >= 2 or abs(delta_pct) >= 3) and _RUBBERBAND_FFMPEG_PATH:
+                    p_ratio = max(0.84, min(1.22, 1.0 + (delta_hz * 0.011)))
+                    t_ratio = max(0.86, min(1.20, 1.0 + (delta_pct * 0.01)))
+                    rb_tmp = wav_seg.with_suffix(".rb.wav")
+                    try:
+                        subprocess.run(
+                            [
+                                _RUBBERBAND_FFMPEG_PATH, "-y", "-i", str(wav_seg),
+                                "-af", f"rubberband=pitch={p_ratio:.4f}:tempo={t_ratio:.4f}:formant=preserved:transients=smooth",
+                                "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(rb_tmp),
+                            ],
+                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        )
+                        if rb_tmp.exists() and rb_tmp.stat().st_size > 512:
+                            rb_tmp.replace(wav_seg)
+                    except Exception:
+                        rb_tmp.unlink(missing_ok=True)
                 _trim_wav_edge_silence(wav_seg, lead_keep_sec=0.04, tail_keep_sec=0.06)
                 with wave.open(str(wav_seg), "rb") as wf_s:
                     raw = wf_s.readframes(wf_s.getnframes())
@@ -316,9 +410,18 @@ def _synthesize_pause_aware_edge_tts(
                 wav_seg.unlink(missing_ok=True)
         return combined if len(combined) > int(0.4 * sr) * 2 else None
 
-    for v_name in voice_candidates:
-        if not v_name:
+    # Retry primary voice twice on transient Edge WebSocket blips before switching to fallback voice
+    # so narrator identity stays 100% consistent across every scene of a video!
+    expanded_candidates: List[str] = []
+    for idx_v, vn in enumerate(voice_candidates):
+        if not vn:
             continue
+        if idx_v == 0:
+            expanded_candidates.extend([vn, vn])
+        elif vn not in expanded_candidates:
+            expanded_candidates.append(vn)
+
+    for v_name in expanded_candidates:
         try:
             loop = asyncio.new_event_loop()
             try:
@@ -415,20 +518,42 @@ def synthesize_scene_voiceover(
     edge_pitch_override: Optional[str] = None,
     eq_filter_override: Optional[str] = None,
     delivery_mode: str = "standard",
+    is_character_dialogue: bool = False,
+    speaker_name: str = "",
+    narrator_speed: Optional[float] = None,
 ) -> Tuple[Path, float, str]:
     """
     Synthesizes one scene's narration WAV and returns `(wav_path, actual_duration_sec, engine_used)`.
     Supports optional per-character voice overrides (`voice_override`, `edge_voice_override`,
-    `edge_pitch_override`, `eq_filter_override`) and dynamic `delivery_mode`:
+    `edge_pitch_override`, `eq_filter_override`), natural in-story dialogue addressing
+    (`is_character_dialogue=True`), pitch-preserving `narrator_speed` control, and `delivery_mode`:
     - `'standard'`: Deep, warm, authoritative human baritone for main narrative & explanation scenes.
     - `'hook_climax_hype'`: Elevated-pitch, energetic, persuasive commercial/marketing trailer delivery
       for Opening Hook & Climax scenes to compel viewers to stay on the video!
     """
     cfg = config or OmniStudioConfig()
-    # Guarantee respectful deity honorifics in spoken narration even for legacy/edited scripts
-    _is_dev_lang = any(k in (language_tone or "").lower() for k in ("hindi", "devotion", "sanskrit", "myth"))
-    voiceover_text = enforce_deity_honorifics(voiceover_text, include_english_ram=_is_dev_lang)
-    ssml_voice_cues = enforce_deity_honorifics(ssml_voice_cues, include_english_ram=_is_dev_lang)
+    _lang_low = (language_tone or "").lower()
+    _is_dev_lang = any(k in _lang_low for k in ("hindi", "devotion", "sanskrit", "myth"))
+    _is_hindi_like = any(k in _lang_low for k in ("hindi", "hinglish"))
+    if is_character_dialogue and not is_narrator_speaker(speaker_name):
+        # Keep in-story character dialogue culturally natural (e.g. Maa Yashoda / Balarama say 'कान्हा', NOT 'कान्हा जी')!
+        voiceover_text = naturalize_character_dialogue(voiceover_text, speaker=speaker_name)
+        ssml_voice_cues = naturalize_character_dialogue(ssml_voice_cues, speaker=speaker_name)
+    else:
+        # Guarantee respectful deity honorifics in Narrator spoken voiceover
+        voiceover_text = enforce_deity_honorifics(voiceover_text, include_english_ram=_is_dev_lang)
+        ssml_voice_cues = enforce_deity_honorifics(ssml_voice_cues, include_english_ram=_is_dev_lang)
+
+    if is_character_dialogue:
+        eff_narrator_speed = 1.0
+    elif narrator_speed is not None and float(narrator_speed) > 0.5:
+        eff_narrator_speed = max(0.85, min(1.45, float(narrator_speed)))
+    elif _is_hindi_like:
+        eff_narrator_speed = max(0.85, min(1.45, float(getattr(cfg, "hindi_narrator_speed", 1.10) or 1.10)))
+    else:
+        # Crisp modern US creator conversational tempo (1.07x) — eliminates sluggish 1.00x AI drag!
+        eff_narrator_speed = max(0.85, min(1.35, float(getattr(cfg, "english_narrator_speed", 1.07) or 1.07)))
+
     eff_delivery = "hook_climax_hype" if str(delivery_mode or "").strip().lower() in ("hook_climax_hype", "hook", "climax", "hype", "marketing") else "standard"
     vprof = dict(get_language_voice_profile(language_tone))
     if voice_override and str(voice_override).strip():
@@ -452,8 +577,18 @@ def synthesize_scene_voiceover(
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
 
     raw_src, plain_text = _select_best_vocal_source(voiceover_text, ssml_voice_cues)
-    expressive_text = _prepare_gemini_expressive_transcript(voiceover_text, ssml_voice_cues)
-    pause_segments = _parse_pause_segments(voiceover_text, ssml_voice_cues)
+    # Never auto-inject mechanical `<short pause>` tags into clean multi-sentence English prose:
+    # Gemini 3.8 TTS phrases multi-sentence conversational paragraphs naturally without forced sentence stops!
+    expressive_text = _prepare_gemini_expressive_transcript(
+        voiceover_text,
+        ssml_voice_cues,
+        inject_auto_pauses=bool(_is_hindi_like and eff_narrator_speed <= 1.03),
+    )
+    pause_segments = _parse_pause_segments(
+        voiceover_text,
+        ssml_voice_cues,
+        continuous_english=(not _is_hindi_like),
+    )
     planned_pause_sec = sum(p for _, p in pause_segments)
 
     word_count = max(1, len(plain_text.split()))
@@ -481,13 +616,19 @@ def synthesize_scene_voiceover(
             "highpass=f=60,equalizer=f=135:width_type=q:w=1.0:g=2.4,equalizer=f=2850:width_type=q:w=1.1:g=-2.6,"
             "equalizer=f=4600:width_type=q:w=1.1:g=2.6,equalizer=f=8200:width_type=q:w=1.2:g=1.8"
             if eff_delivery == "hook_climax_hype"
-            else "highpass=f=52,equalizer=f=118:width_type=q:w=1.0:g=4.2,equalizer=f=215:width_type=q:w=1.1:g=2.0,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6"
+            else (
+                "highpass=f=52,equalizer=f=118:width_type=q:w=1.0:g=4.2,equalizer=f=215:width_type=q:w=1.1:g=2.0,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6"
+                if _is_hindi_like
+                else "highpass=f=65,equalizer=f=135:width_type=q:w=1.1:g=1.8,equalizer=f=3400:width_type=q:w=1.2:g=1.4,equalizer=f=7600:width_type=q:w=1.3:g=0.8"
+            )
         )
     )
     effective_eq_af = (eq_filter_override or "").strip() or default_warm_eq
-    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|dm={eff_delivery}|eq={effective_eq_af}"
+    spd_tag = f"|spd={eff_narrator_speed:.3f}" if abs(eff_narrator_speed - 1.0) > 0.005 else ""
+    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|dm={eff_delivery}|eq={effective_eq_af}{spd_tag}"
+    cache_ver = "v5_dynamic_hook_climax" if _is_hindi_like else "v7_continuous_us_multilingual_hd"
     voice_sig = hashlib.sha1(
-        f"v5_dynamic_hook_climax|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
+        f"{cache_ver}|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
@@ -497,17 +638,19 @@ def synthesize_scene_voiceover(
     output_wav_path.unlink(missing_ok=True)
 
     def _finalize_cached(dur_val: float, eng_label: str) -> Tuple[Path, float, str]:
-        if effective_eq_af and output_wav_path.exists() and output_wav_path.stat().st_size > 1024:
+        if (effective_eq_af or abs(eff_narrator_speed - 1.0) > 0.005) and output_wav_path.exists() and output_wav_path.stat().st_size > 1024:
             try:
                 ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
                 eq_tmp = output_wav_path.with_suffix(".chareq.wav")
                 # On Vertex/Gemini/Cloud/Kokoro TTS (where Edge SSML pitch wasn't applied), add a crisp,
                 # natural +4.2% (~0.7 semitone) energetic pitch lift during Hook & Climax persuasive delivery!
-                pitch_prefix = (
-                    "asetrate=24000*1.042,aresample=24000,atempo=0.985,"
-                    if (eff_delivery == "hook_climax_hype" and not str(eng_label).startswith("edge_tts"))
-                    else ""
-                )
+                if eff_delivery == "hook_climax_hype" and not str(eng_label).startswith("edge_tts"):
+                    compensated_atempo = max(0.80, min(1.60, (eff_narrator_speed / 1.042) * 1.026))
+                    pitch_prefix = f"asetrate=24000*1.042,aresample=24000,atempo={compensated_atempo:.4f},"
+                elif abs(eff_narrator_speed - 1.0) > 0.005:
+                    pitch_prefix = f"atempo={eff_narrator_speed:.4f},"
+                else:
+                    pitch_prefix = ""
                 comp_af = (
                     "acompressor=threshold=-16dB:ratio=2.5:attack=8:release=90"
                     if eff_delivery == "hook_climax_hype"
@@ -526,7 +669,7 @@ def synthesize_scene_voiceover(
                 )
                 if eq_tmp.exists() and eq_tmp.stat().st_size > 1024:
                     eq_tmp.replace(output_wav_path)
-                    dur_val = get_wav_duration_sec(output_wav_path)
+                    dur_val = _trim_wav_edge_silence(output_wav_path, lead_keep_sec=0.05, tail_keep_sec=0.14)
             except Exception:
                 pass
         sig_file.write_text(voice_sig, encoding="utf-8")
@@ -667,34 +810,74 @@ def synthesize_scene_voiceover(
             except Exception as exc:
                 logger.info("Gemini 3.8 TTS fell back to Edge-TTS: %s", exc)
 
+    # 2A. Zero-GCP Local Flow MCP `flow_narrate` (Unbilled Free-Tier AI Studio Gemini Voices -> 0 credits, $0 billing!)
+    has_deva = bool(re.search(r"[\u0900-\u097F]", plain_text))
+    flow_free_key = get_unbilled_flow_gemini_key()
+    if flow_free_key and eff_tts_pref not in ("edge_tts", "kokoro_local"):
+        try:
+            from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient
+
+            f_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
+            if f_client.health(timeout=1.5):
+                short_style = (
+                    "warm affectionate storytelling"
+                    if eff_delivery != "hook_climax_hype"
+                    else "energetic dramatic trailer conviction"
+                )
+                res = f_client.narrate(
+                    project="omni_zero_gcp_voice",
+                    text=plain_text[:2800],
+                    engine="gemini",
+                    voice=vprof["gemini_voice"],
+                    style=short_style,
+                )
+                if isinstance(res, dict) and not (has_deva and res.get("fell_back_from") == "gemini"):
+                    raw_file = res.get("output") or res.get("file") or res.get("path")
+                    if raw_file and Path(str(raw_file)).exists() and Path(str(raw_file)).stat().st_size > 256:
+                        _convert_any_audio_to_wav24k(Path(str(raw_file)), output_wav_path)
+                        dur = _trim_wav_edge_silence(output_wav_path)
+                        if 0.5 < dur <= max_sane_dur:
+                            return _finalize_cached(dur, f"flow_mcp_gemini({vprof['gemini_voice']})")
+        except Exception as exc:
+            logger.debug("Flow MCP unbilled Gemini TTS skipped (%s); falling back locally.", exc)
+
     # 2B. Local CPU Kokoro-82M ($0 via flow-mcp /api/narrate, English/non-Devanagari text; falls back cleanly to Edge-TTS)
-    if eff_tts_pref == "kokoro_local" and not re.search(r"[\u0900-\u097F]", plain_text):
+    if (eff_tts_pref == "kokoro_local" or (ZERO_GCP_MODE and str(vprof.get("language_code", "")).startswith("en") and eff_tts_pref == "kokoro")) and not has_deva:
         try:
             from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient
 
             kokoro_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
             if kokoro_client.health(timeout=1.5):
                 k_spd = 1.04 if eff_delivery == "hook_climax_hype" else 0.95
-                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro", voice="am_onyx", speed=k_spd)
+                k_voice = "af_heart" if is_female_voice else "am_michael"
+                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro", voice=k_voice, speed=k_spd)
                 raw_file = None
                 if isinstance(res, dict):
-                    raw_file = res.get("file") or res.get("path") or (res.get("files") or [None])[0]
+                    raw_file = res.get("output") or res.get("file") or res.get("path") or (res.get("files") or [None])[0]
                 if raw_file and Path(str(raw_file)).exists() and Path(str(raw_file)).stat().st_size > 256:
                     _convert_any_audio_to_wav24k(Path(str(raw_file)), output_wav_path)
                     dur = _trim_wav_edge_silence(output_wav_path)
                     if dur > 0.5:
-                        return _finalize_cached(dur, "kokoro_local_cpu")
+                        return _finalize_cached(dur, f"kokoro_local_cpu({k_voice})")
         except Exception as exc:
             logger.debug("Kokoro local CPU TTS skipped (%s); falling back to Edge-TTS.", exc)
 
-    # 3. High-clarity Pause-Aware local Edge-TTS (deep natural baritone pacing & pitch)
+    # 3. High-clarity Pause-Aware local Edge-TTS (zero-SSML-crash + Rubberband formant-preserved pacing & pitch)
     try:
-        e_rate = str(vprof.get("edge_rate") or "-1%")
+        # When `eff_narrator_speed` applies exact FFmpeg `atempo` in `_finalize_cached`, keep Edge-TTS base rate neutral (+0%)
+        # so `1.10x` and `1.15x` produce exact 1.10x and 1.15x tempos without double-compounding!
+        e_rate = "+0%" if abs(eff_narrator_speed - 1.0) > 0.005 else str(vprof.get("edge_rate") or "-1%")
         e_pitch = str(vprof.get("edge_pitch") or "-5Hz")
+        # Keep same-gender voice consistency on Devanagari Hindi (male narrator retries Madhur rather than switching to female Swara)!
+        fb_cand = (
+            vprof["edge_voice"]
+            if has_deva
+            else vprof["edge_fallback"]
+        )
         edge_res = _synthesize_pause_aware_edge_tts(
             pause_segments or [(plain_text, 0.0)],
             output_wav_path,
-            voice_candidates=(vprof["edge_voice"], vprof["edge_fallback"]),
+            voice_candidates=(vprof["edge_voice"], fb_cand),
             edge_rate=e_rate,
             edge_pitch=e_pitch,
         )
@@ -703,6 +886,26 @@ def synthesize_scene_voiceover(
             return _finalize_cached(dur, eng_lbl)
     except Exception as exc:
         logger.debug("Edge-TTS fallback skipped: %s", exc)
+
+    # 3B. Offline macOS Neural/System Speech (`say -v Lekha` for Hindi / `say -v Samantha` for English)
+    #     Ensures intelligible spoken words even 100% offline — NEVER a silent 138 Hz synthetic buzzer hum!
+    if shutil.which("say") and plain_text.strip():
+        try:
+            mac_voice = "Lekha" if has_deva else "Samantha"
+            aiff_tmp = output_wav_path.with_suffix(".macsay.aiff")
+            subprocess.run(
+                ["say", "-v", mac_voice, "-o", str(aiff_tmp), plain_text[:2500]],
+                check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+            )
+            if aiff_tmp.exists() and aiff_tmp.stat().st_size > 1024:
+                _convert_any_audio_to_wav24k(aiff_tmp, output_wav_path)
+                aiff_tmp.unlink(missing_ok=True)
+                dur = _trim_wav_edge_silence(output_wav_path)
+                if dur > 0.5:
+                    return _finalize_cached(dur, f"macos_say({mac_voice})")
+            aiff_tmp.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.debug("macOS say fallback skipped: %s", exc)
 
     # 4. Guaranteed offline voice-cadence WAV fallback
     sr = 24000
@@ -731,7 +934,7 @@ GEMINI_CHARACTER_VOICE_ROSTER: Dict[str, Dict[str, str]] = {
     "narrator": {
         "gemini_voice": "Charon",
         "label": "Narrator (Deep Warm Baritone · Charon)",
-        "edge_rate": "-2%",
+        "edge_rate": "+6%",
         "edge_pitch": "-6Hz",
         "edge_gender": "male",
         "eq_af": "highpass=f=50,equalizer=f=118:width_type=q:w=1.0:g=4.5,equalizer=f=215:width_type=q:w=1.1:g=2.2,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6",
@@ -1121,11 +1324,12 @@ def synthesize_multi_speaker_scene_voiceover(
     tts_engine_preference: str = "auto",
     flow_mcp_url: str = "",
     delivery_mode: str = "standard",
+    narrator_speed: Optional[float] = None,
 ) -> Tuple[Path, float, str, List[Dict[str, Any]]]:
     """
     Synthesizes a scene containing 1+ distinct character dialogue lines (`Narrator`, `Bheem`, `Duryodhana`,
     `Little Krishna`, etc.), giving EVERY speaker their own distinct Gemini 3.8 TTS voice (or pitch-distinct
-    Edge-TTS voice at $0), subtle character EQ, crisp 0.34s turn-taking pauses, and returning exact
+    Edge-TTS voice at $0), subtle character EQ, crisp turn-taking pauses, and returning exact
     per-line timing metadata for color-coded speaker subtitles!
     Falls back cleanly to standard single-voice `synthesize_scene_voiceover` if no speaker lines exist.
     """
@@ -1142,6 +1346,7 @@ def synthesize_multi_speaker_scene_voiceover(
             tts_engine_preference=tts_engine_preference,
             flow_mcp_url=flow_mcp_url,
             delivery_mode=delivery_mode,
+            narrator_speed=narrator_speed,
         )
         return p, d, eng, []
 
@@ -1156,9 +1361,9 @@ def synthesize_multi_speaker_scene_voiceover(
             cast_overrides=cast_overrides,
         )
 
-    lead_pad = 0.14
-    turn_gap = 0.36
-    tail_pad = 0.22
+    lead_pad = 0.08
+    turn_gap = 0.24
+    tail_pad = 0.14
     combined_pcm = bytearray(b"\x00\x00" * int(round(lead_pad * sr)))
     cursor = lead_pad
     segments_meta: List[Dict[str, Any]] = []
@@ -1167,6 +1372,7 @@ def synthesize_multi_speaker_scene_voiceover(
     for idx, ln in enumerate(lines):
         spk = _clean_speaker_key(ln["speaker"])
         sl = spk.lower()
+        is_narr = is_narrator_speaker(spk)
         prof = profiles.get(sl)
         if prof is None:
             arch = _infer_character_archetype(spk, character_bible=character_bible)
@@ -1175,9 +1381,9 @@ def synthesize_multi_speaker_scene_voiceover(
             prof["edge_voice"] = get_language_voice_profile(language_tone)["edge_voice"]
 
         line_wav = output_wav_path.with_suffix(f".spk_{idx:02d}.wav")
-        line_dm = delivery_mode if sl in ("narrator", "sutradhar", "सूत्रधार", "host") else "standard"
+        line_dm = delivery_mode if is_narr else "standard"
         # Locked toddler Kanhaiya voice (User-approved Option 2: Achernar + coupled formant/pitch lift)
-        is_toddler_krishna = any(
+        is_toddler_krishna = (not is_narr) and any(
             tok in sl
             for tok in ("bal shri krishna", "baal shri krishna", "bal_shri_krishna", "bal krishna", "bal_krishna", "little krishna", "toddler krishna", "kanhaiya", "kanha", "बाल श्रीकृष्ण", "बाल श्री कृष्ण", "बाल कृष्ण", "कन्हैया", "कान्हा", "नन्हे कृष्ण")
         )
@@ -1187,9 +1393,14 @@ def synthesize_multi_speaker_scene_voiceover(
             if is_toddler_krishna
             else prof.get("eq_af")
         )
+        spoken_ln_text = (
+            enforce_deity_honorifics(ln["text"], include_english_ram=True)
+            if is_narr
+            else naturalize_character_dialogue(ln["text"], speaker=spk)
+        )
         lp, ldur, leng = synthesize_scene_voiceover(
-            ln["text"],
-            ln["text"],
+            spoken_ln_text,
+            spoken_ln_text,
             line_wav,
             language_tone=language_tone,
             target_duration_sec=max(2.0, target_duration_sec / max(1, len(lines))),
@@ -1203,6 +1414,9 @@ def synthesize_multi_speaker_scene_voiceover(
             edge_pitch_override="+10Hz" if is_toddler_krishna else prof.get("edge_pitch"),
             eq_filter_override=eq_override,
             delivery_mode=line_dm,
+            is_character_dialogue=(not is_narr),
+            speaker_name=spk,
+            narrator_speed=narrator_speed if is_narr else None,
         )
         if is_toddler_krishna and Path(lp).exists() and not str(leng).startswith("edge_tts"):
             try:
@@ -1235,7 +1449,7 @@ def synthesize_multi_speaker_scene_voiceover(
         segments_meta.append({
             "speaker": prof.get("display_name") or spk,
             "raw_speaker": spk,
-            "text": _strip_ssml_for_plain_tts(ln["text"]),
+            "text": _strip_ssml_for_plain_tts(spoken_ln_text),
             "start_sec": round(cursor, 3),
             "end_sec": round(cursor + actual_l_dur, 3),
             "color_ass": prof.get("color_ass", "&H0060D8FF"),
@@ -2250,7 +2464,9 @@ def mix_scene_master_audio(
     bgm_rms = float(np.sqrt(np.mean(b_arr * b_arr))) if b_arr.size else 0.0
     bgm_norm_gain = min(2.2, max(0.25, active_voice_rms / bgm_rms)) if bgm_rms > 60.0 else 1.0
 
-    # NEVER boost quiet Foley/ambient SFX upward into audible hiss/buzz — only attenuate if overly loud!
+    # Match Foley/reaction loudness cleanly: allow gentle lift up to 1.8x when an explicit warm native
+    # reaction duck target (`foley_db >= -14.0`, e.g. -10 dB character giggles/ambience) is requested,
+    # while keeping synthetic low-level Foley capped at <=1.0x so quiet hiss is never amplified!
     foley_norm_gain = 1.0
     if f_samples is not None:
         f_arr = np.asarray(f_samples, dtype=np.float64)
@@ -2259,16 +2475,17 @@ def mix_scene_master_audio(
             float(np.sqrt(np.mean(f_arr * f_arr))) if f_arr.size else 0.0
         )
         if foley_rms > 40.0:
-            foley_norm_gain = min(1.0, max(0.15, active_voice_rms / foley_rms))
+            max_f_boost = 1.85 if float(foley_db) >= -14.0 else 1.0
+            foley_norm_gain = min(max_f_boost, max(0.15, active_voice_rms / foley_rms))
 
     # Smooth broadcast sidechain ducking gains (applied AFTER relative RMS matching!)
     clamped_duck = max(-26.0, min(-8.0, float(duck_db)))
     bgm_speech_gain = math.pow(10.0, clamped_duck / 20.0) * bgm_norm_gain
     bgm_pause_gain = math.pow(10.0, min(-5.0, clamped_duck + 5.0) / 20.0) * bgm_norm_gain
 
-    clamped_foley = max(-32.0, min(-16.0, float(foley_db)))
+    clamped_foley = max(-32.0, min(-6.0, float(foley_db)))
     foley_speech_gain = math.pow(10.0, clamped_foley / 20.0) * foley_norm_gain
-    foley_pause_gain = math.pow(10.0, min(-12.0, clamped_foley + 4.0) / 20.0) * foley_norm_gain
+    foley_pause_gain = math.pow(10.0, min(-4.0, clamped_foley + 4.0) / 20.0) * foley_norm_gain
 
     # Smooth RMS-like speech activity envelope follower (attack ~55ms, release ~320ms — zero pumping!)
     attack_coeff = 1.0 - math.exp(-1.0 / (0.055 * sr))

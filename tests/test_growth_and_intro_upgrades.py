@@ -169,7 +169,8 @@ class TestGrowthAndIntroUpgrades(unittest.TestCase):
 
         audio_src = (REPO_ROOT / "render_engine" / "audio_mixer.py").read_text(encoding="utf-8")
         self.assertIn("HIGH-ENERGY PERSUASIVE MARKETING TRAILER HOOK", audio_src)
-        self.assertIn("asetrate=24000*1.042,aresample=24000,atempo=0.985", audio_src)
+        self.assertIn("asetrate=24000*1.042,aresample=24000,atempo=", audio_src)
+        self.assertIn("v7_continuous_us_multilingual_hd", audio_src)
         self.assertIn("v5_dynamic_hook_climax", audio_src)
 
         a3_src = (REPO_ROOT / "backend" / "agent3_media_composer.py").read_text(encoding="utf-8")

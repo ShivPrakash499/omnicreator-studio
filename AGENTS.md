@@ -8,13 +8,16 @@ Whenever the user requests **any change to audio (BGM, intro music, SFX, voice s
 
 ## 2. Global Accessibility & Visual Quality Rules (All Channels)
 - **Zero Raw Math Formulas & Zero Technical Jargon Popups:** Never use `drawFormulaCard`, `drawCodeCard`, algebraic/Greek equations, code snippets, or insider jargon popups on explainer videos. Target Grade 6–8 clear global English (US/Europe/Asia) with everyday analogies first.
-- **Topic-Synced Dark-Cinema Backdrops:** Keep 2K visual backdrops sleek, rich, dark-cinematic contrast synced literally to the exact video topic and title (keep pleasant/upbeat mood in audio BGM unless specified otherwise).
-- **High-CTR Thumbnail Bottom Kicker:** Populate `thumbnail_bottom_hook` with a punchy 3–6 word casual curiosity hook (never repeat the formal YouTube title).
-- **Brand-Synced Channel Intros:** Every channel's 3.0s Vertex AI intro must visually sync with its real `storage/channel_branding/<channel>/profile_pic.png` and `banner_2560x1440.png` and include premium music + Whoosh-In & Whoosh-Out transitions.
+- **0-Credit 2K Realistic Flow MCP Backdrops (`scrim: 0.20–0.24`, Zero Opaque Boxes):** Always generate literal topic-synced 2K realistic dark-cinema photographs via Flow MCP (both `16:9` Longs and `9:16` Shorts) and composite borderless outlined typography, targeting reticles/pointer lines, or translucent frosted HUD pills (`alpha <= 0.56`) so the realistic 2K photography shines right through (keep pleasant/upbeat mood in audio BGM unless specified otherwise).
+- **Mobile-First Stacked `16:9` Thumbnails:** Stack 2–4 giant (`168px`) high-contrast white + gold words cleanly in the left scrim column (including `A →` / `B` comparisons — never stamp a floating `→` glyph over the center of maps/subjects and avoid tiny unreadable bottom title-repeat bars). Populate `thumbnail_bottom_hook` cleanly for metadata/reference without repeating the formal YouTube title.
+- **US Channel Retention, Voice & Bridge-Short Standard (`CoreArc System`, `MacroCurve Finance`, `VectorLab 3D`, `Meridian Brief`):**
+  - **Zero `00:08` Logo Commercial Interruption on Cold-Traffic US Channels:** Skip the 4s mid-hook brand bumper on the 4 US explainer channels (`--channel-intro off` / `auto`, replaced by a subtle top-right channel watermark pill) so Scene 1 hooks flow straight into Scene 2's visual proof; keep `DharmaGatha`'s brand-synced musical intro enabled.
+  - **Continuous `1.07x` Multilingual HD US Voice Flow:** Synthesize each English scene as one continuous conversational breath stream at `1.07x` tempo (`0Hz` native pitch, `AndrewMultilingualNeural` / `BrianMultilingualNeural` or Gemini TTS) with natural contractions and zero `<break>` sentence-chopping or swallowed colon openers (`"Here's why:"`).
+  - **45s Native `9:16` "80%-Payoff" Bridge Shorts & Dub-Gated Titles:** Generate 38–52s native `1080×1920` Bridge Shorts over vertical 2K Flow backdrops delivering one complete mini-answer + `TAP FULL VIDEO ABOVE TITLE ↑`, and only expose translated foreign titles on YouTube after their `.m4a` dubbed audio tracks are confirmed `done` in YouTube Studio.
 
 ## 3. Reverent Deity & Sacred Honorifics Rule (DharmaGatha & Devotional Content)
-- **ALWAYS use respectful honorifics** for every deity and revered sacred figure across **all** titles, descriptions, storyboards, narration, character dialogue, subtitles, thumbnails, and metadata — **never** call deities casually by a bare first name alone:
-  - `Shri Krishna` / `Bhagwan Shri Krishna` / `Bal Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`
+- **Narrator, Titles, Descriptions, Thumbnails, Metadata & Narrator Subtitles:** ALWAYS use respectful honorifics — **never** call deities casually by a bare first name alone in narrator or outer packaging:
+  - `Shri Krishna` / `Bhagwan Shri Krishna` / `Bal Shri Krishna` / `श्रीकृष्ण` / `बाल श्रीकृष्ण` / `कान्हा जी`
   - `Shri Ram` / `प्रभु श्रीराम`
   - `Shri Hanuman` / `हनुमान जी`
   - `Bhagwan Shiv` / `महादेव` / `भगवान शिव`
@@ -26,4 +29,9 @@ Whenever the user requests **any change to audio (BGM, intro music, SFX, voice s
   - `Bhagwan Vishnu` / `भगवान विष्णु`
   - `Maa Durga` / `माँ दुर्गा`
   - `Shri Ganesh` / `गणेश जी`
-- Applies to both English and Hindi/Devanagari output (and regional dubs).
+- **In-Story Character Dialogue (Keep Interpersonal Relationships Natural!):** Inside character dialogue and character subtitles/bubbles, keep family, age, and social relationships culturally natural — **do NOT force over-honorifics onto elders or peers**:
+  - Parents, elders, older siblings, and childhood friends addressing little Krishna (e.g., `Maa Yashoda`, `Nand Baba`, elder brother `Shri Balarama`, Gopikas, boyhood friends) naturally call him **`कान्हा`**, **`लल्ला`**, **`मोहन`**, or **`कृष्ण`** (`Kanha` / `Lalla`) — **never** `"कान्हा जी"` from his own mother or older brother!
+  - Younger characters still address elders affectionately with respect (`मैया`, `दाऊ भैया`, `बाबा`).
+- **DharmaGatha Lip-Sync, Pace & Audio Balance Standard:**
+  - Lock Hindi Narrator speaking pace at **`1.10x`** pitch-preserved tempo.
+  - Separate **Narrator scenes** (closed-mouth expressions, smiles, giggles, and action; native character giggles/ambient sounds ducked cleanly at **`-10 dB`** without vocal-notch muffling) from **Character Dialogue scenes** (real Flow `Omni 1.2 Flash` lip-sync speaking the exact Hindi line at `1.0x` native speed and full volume, with zero duplicate TTS or overlapping Narrator speech).

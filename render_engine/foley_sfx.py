@@ -443,14 +443,15 @@ def extract_native_video_foley(
     target_duration_sec: float,
     start_offset_sec: float = 0.0,
     source_slice_sec: Optional[float] = None,
+    suppress_speech_formants: bool = False,
 ) -> Optional[Path]:
     """
-    Extracts frame-accurate native Foley SFX ONCE from an Omni 1.2 Flash, Veo 3.1, or sewn Google Flow
-    MP4 clip (NEVER loops audio mid-scene!). Supports optional `[start_offset_sec, start_offset_sec + source_slice_sec]`
-    slicing when enriching a single pre-stitched Google Flow master video. Applies vocal-formant notch EQ
-    (suppressing any accidental model speech/singing so it never overlaps our narrator!), pads trailing
-    silence to exact scene duration, and adds clean 60ms fade-in / 250ms fade-out.
-    Returns `output_foley_wav` if real non-silent audio was present, else `None`.
+    Extracts frame-accurate native Foley & character reaction audio (giggles, laughs, butter churning,
+    anklets, birds, footsteps) ONCE from an Omni 1.2 Flash, Veo 3.1, or sewn Google Flow MP4 clip.
+    By default (`suppress_speech_formants=False`), preserves full natural midrange clarity so non-verbal
+    character giggles/reactions sound crisp and warm when ducked at `-10 dB` under the Narrator.
+    Normalizes gently to `-14.0 dBFS` RMS (matching active voice reference) and pads trailing silence
+    to exact scene duration with clean 60ms fade-in / 250ms fade-out.
     """
     if not raw_video_path.exists():
         return None
@@ -482,13 +483,16 @@ def extract_native_video_foley(
     fade_out_d = min(0.28, play_dur * 0.25)
     fade_out_st = max(0.05, play_dur - fade_out_d)
 
-    # Suppress speech/vocal formants (350Hz, 1.2kHz, 2.6kHz) so accidental Omni voices never overlap narrator,
-    # while keeping crisp Foley transients (arrows, chakra shimmer, thunder sub-bass, fire, rain) vivid!
+    notch_eq = (
+        "equalizer=f=350:width_type=q:w=0.9:g=-7,"
+        "equalizer=f=1200:width_type=q:w=0.8:g=-9,"
+        "equalizer=f=2600:width_type=q:w=1.0:g=-7,"
+        if suppress_speech_formants
+        else ""
+    )
     af_chain = (
         f"highpass=f=55,"
-        f"equalizer=f=350:width_type=q:w=0.9:g=-7,"
-        f"equalizer=f=1200:width_type=q:w=0.8:g=-9,"
-        f"equalizer=f=2600:width_type=q:w=1.0:g=-7,"
+        f"{notch_eq}"
         f"afade=t=in:st=0:d=0.06,"
         f"afade=t=out:st={fade_out_st:.3f}:d={fade_out_d:.3f},"
         f"apad=whole_dur={dur:.4f}"
@@ -512,8 +516,8 @@ def extract_native_video_foley(
             stderr=subprocess.PIPE,
         )
         rms = _compute_wav_rms(output_foley_wav)
-        if rms > 120.0:
-            # Normalize native Foley gently to ~-18 dBFS RMS & lock to exact sample count
+        if rms > 100.0:
+            # Normalize native reaction/Foley to -14.0 dBFS RMS (matching voice ref) so -10 dB ducking is a true -10 dB!
             with wave.open(str(output_foley_wav), "rb") as wf:
                 raw = wf.readframes(wf.getnframes())
             n = len(raw) // 2
@@ -523,8 +527,8 @@ def extract_native_video_foley(
             else:
                 samples = samples[:exact_samples]
             peak = max((abs(s) for s in samples), default=1)
-            target_rms = 32767.0 * math.pow(10.0, -18.0 / 20.0)
-            gain = min(4.0, max(0.22, target_rms / rms), 24000.0 / float(max(1, peak)))
+            target_rms = 32767.0 * math.pow(10.0, -14.0 / 20.0)
+            gain = min(5.0, max(0.22, target_rms / rms), 26000.0 / float(max(1, peak)))
             out_b = bytearray(exact_samples * 2)
             for i, s in enumerate(samples):
                 struct.pack_into("<h", out_b, i * 2, int(max(-32767, min(32767, s * gain))))
@@ -539,6 +543,96 @@ def extract_native_video_foley(
         logger.debug("Native video Foley extraction skipped (%s)", exc)
         output_foley_wav.unlink(missing_ok=True)
     return None
+
+
+def extract_native_lipsync_dialogue_wav(
+    raw_video_path: Path,
+    output_voice_wav: Path,
+) -> Tuple[Optional[Path], float]:
+    """
+    Extracts full-bandwidth, un-notched native lip-synced character dialogue + in-scene ambience
+    directly from a Google Flow `Omni 1.2 Flash` MP4 clip at its EXACT native duration (1.000x speed)
+    so character mouth movements remain 100% frame-accurate with zero duplicate TTS voiceover.
+    Returns `(output_voice_wav, exact_clip_duration_sec)` if active audio is present, else `(None, 0.0)`.
+    """
+    if not raw_video_path.exists():
+        return None, 0.0
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    probe = subprocess.run(
+        [ffmpeg_exe, "-i", str(raw_video_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    stderr_txt = probe.stderr or ""
+    if "Audio:" not in stderr_txt:
+        return None, 0.0
+
+    import re as _re
+    src_dur = 0.0
+    m_dur = _re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr_txt)
+    if m_dur:
+        src_dur = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+    if src_dur < 1.0:
+        return None, 0.0
+
+    output_voice_wav.parent.mkdir(parents=True, exist_ok=True)
+    fade_out_st = max(0.05, src_dur - 0.06)
+    af_chain = (
+        f"highpass=f=65,"
+        f"equalizer=f=3100:width_type=q:w=1.1:g=1.6,"
+        f"acompressor=threshold=-19dB:ratio=2.1:attack=10:release=110,"
+        f"afade=t=in:st=0:d=0.025,"
+        f"afade=t=out:st={fade_out_st:.4f}:d=0.055"
+    )
+    try:
+        subprocess.run(
+            [
+                ffmpeg_exe, "-y",
+                "-i", str(raw_video_path),
+                "-vn",
+                "-af", af_chain,
+                "-ar", str(SAMPLE_RATE), "-ac", "1", "-c:a", "pcm_s16le",
+                str(output_voice_wav),
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        rms = _compute_wav_rms(output_voice_wav)
+        if rms > 120.0:
+            with wave.open(str(output_voice_wav), "rb") as wf:
+                n_frames_w = wf.getnframes()
+                raw = wf.readframes(n_frames_w)
+            n = len(raw) // 2
+            if n < SAMPLE_RATE:
+                output_voice_wav.unlink(missing_ok=True)
+                return None, 0.0
+            samples = list(struct.unpack(f"<{n}h", raw[: n * 2]))
+            active_s = [abs(s) for s in samples if abs(s) > 350]
+            eff_rms = (
+                math.sqrt(sum(s * s for s in active_s) / float(len(active_s)))
+                if len(active_s) > int(0.15 * SAMPLE_RATE)
+                else rms
+            )
+            peak = max((abs(s) for s in samples), default=1)
+            target_rms = 32767.0 * math.pow(10.0, -13.5 / 20.0)
+            gain = min(5.5, max(0.25, target_rms / max(1.0, eff_rms)), 27500.0 / float(max(1, peak)))
+            out_b = bytearray(n * 2)
+            for i, s in enumerate(samples):
+                struct.pack_into("<h", out_b, i * 2, int(max(-32767, min(32767, s * gain))))
+            with wave.open(str(output_voice_wav), "wb") as wf_o:
+                wf_o.setnchannels(1)
+                wf_o.setsampwidth(2)
+                wf_o.setframerate(SAMPLE_RATE)
+                wf_o.writeframes(out_b)
+            exact_dur = round(n / float(SAMPLE_RATE), 4)
+            return output_voice_wav, exact_dur
+        output_voice_wav.unlink(missing_ok=True)
+    except Exception as exc:
+        logger.debug("Native lip-sync dialogue extraction skipped (%s)", exc)
+        output_voice_wav.unlink(missing_ok=True)
+    return None, 0.0
 
 
 def _one_pole_bandpass(noise: List[float], low_hz: float, high_hz: float, sr: int = SAMPLE_RATE) -> List[float]:

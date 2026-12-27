@@ -22,6 +22,7 @@ with zero errors and zero extra dependencies.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import shutil
@@ -44,6 +45,8 @@ from backend.config import (
     format_flow_agent_memory_block,
     get_niche_profile,
     is_comic_visual_preset,
+    is_narrator_speaker,
+    naturalize_character_dialogue,
     normalize_canonical_channel_id,
     parse_characters_from_bible,
     sanitize_policy_safe_visual_text,
@@ -70,6 +73,49 @@ def default_flow_mcp_home() -> Path:
 
 def default_flow_mcp_token_path() -> Path:
     return default_flow_mcp_home() / "token"
+
+
+def stage_fast_flow_upload_image(raw_path: Optional[str], *, max_bytes: int = 2_200_000) -> Optional[str]:
+    """
+    Compresses oversized local 2K/4K PNGs (often 20-26 MB) into cached 1080p q=93 JPEGs (<1 MB)
+    before uploading to Google Flow so `first_frame` / `reference_images` uploads never hit Flow's 90s timeout.
+    Leaves `asset:<title>` references, `.mp4` clips, and already-compact images untouched.
+    """
+    if not raw_path:
+        return raw_path
+    s = str(raw_path).strip()
+    if not s or s.startswith("asset:"):
+        return s
+    p = Path(s)
+    if not p.exists() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        return s
+    try:
+        st = p.stat()
+        if st.st_size <= max_bytes and p.suffix.lower() in (".jpg", ".jpeg"):
+            return s
+        if st.st_size <= max_bytes:
+            return s
+        import hashlib
+        from PIL import Image
+
+        cache_dir = default_flow_mcp_home() / "staged_fast_uploads"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha1(f"{p.resolve()}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")).hexdigest()[:14]
+        staged = cache_dir / f"{p.stem[:36]}_{key}.jpg"
+        if staged.exists() and staged.stat().st_size > 4096:
+            return str(staged)
+        with Image.open(p) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            max_edge = max(w, h)
+            if max_edge > 1920:
+                scale = 1920.0 / float(max_edge)
+                rgb = rgb.resize((max(2, int(round(w * scale))), max(2, int(round(h * scale)))), Image.Resampling.LANCZOS)
+            rgb.save(staged, format="JPEG", quality=93)
+        return str(staged)
+    except Exception as exc:
+        logger.debug("Fast Flow upload staging skipped for %s: %s", s, exc)
+        return s
 
 
 class FlowMCPError(RuntimeError):
@@ -237,7 +283,7 @@ class FlowMCPClient:
             self.ensure_project_open()
         body: Dict[str, Any] = {"name": name[:60]}
         if image:
-            body["image"] = str(image)
+            body["image"] = stage_fast_flow_upload_image(str(image))
             if look:
                 body["look"] = look[:1200]
         else:
@@ -259,7 +305,19 @@ class FlowMCPClient:
     ) -> Dict[str, Any]:
         if auto_open_project:
             self.ensure_project_open(title=f"OmniStudio - {project[:48]}")
-        payload: Dict[str, Any] = {"project": project, "scenes": scenes}
+        staged_scenes: List[Dict[str, Any]] = []
+        for sc in scenes:
+            sc_copy = dict(sc)
+            if sc_copy.get("first_frame"):
+                sc_copy["first_frame"] = stage_fast_flow_upload_image(str(sc_copy["first_frame"]))
+            if sc_copy.get("last_frame"):
+                sc_copy["last_frame"] = stage_fast_flow_upload_image(str(sc_copy["last_frame"]))
+            if sc_copy.get("reference_images"):
+                sc_copy["reference_images"] = [
+                    stage_fast_flow_upload_image(str(r)) for r in sc_copy["reference_images"] if r
+                ]
+            staged_scenes.append(sc_copy)
+        payload: Dict[str, Any] = {"project": project, "scenes": staged_scenes}
         c = max(1, min(4, int(concurrency)))
         if c > 1:
             payload["concurrency"] = c
@@ -369,8 +427,9 @@ class FlowMCPClient:
         engine: str = "kokoro",
         voice: Optional[str] = None,
         speed: Optional[float] = None,
+        style: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Generates $0 local CPU narration via Kokoro (or Gemini fallback) on flow-mcp (`POST /api/narrate`)."""
+        """Generates $0 local narration via Kokoro or unbilled Free-Tier Gemini TTS on flow-mcp (`POST /api/narrate`)."""
         payload: Dict[str, Any] = {
             "project": project,
             "engine": engine,
@@ -380,6 +439,8 @@ class FlowMCPClient:
             payload["voice"] = voice.strip()
         if speed is not None:
             payload["speed"] = max(0.5, min(2.0, float(speed)))
+        if style and style.strip():
+            payload["style"] = style.strip()[:200]
         return self.call("narrate", payload, timeout=180.0)
 
     def wait(
@@ -491,6 +552,38 @@ def probe_flow_mcp(
 # ==============================================================================
 # SCENE / SHORT / THUMBNAIL PAYLOAD BUILDERS (reusing OmniCreator PG-13 rules)
 # ==============================================================================
+def _extract_scene_character_lipsync_line(sc: Any) -> Optional[Tuple[str, str, str]]:
+    """
+    Returns `(speaker, naturalized_text, emotion)` when `sc` is a dedicated character-speaking
+    scene (1+ non-Narrator character dialogue lines and 0 Narrator lines) so Flow `Omni 1.2 Flash`
+    can render frame-accurate Hindi lip-sync directly on camera without narrator overlap.
+    """
+    raw_dl = getattr(sc, "dialogue_lines", None) if not isinstance(sc, dict) else sc.get("dialogue_lines")
+    if not raw_dl:
+        return None
+    char_lines: List[Tuple[str, str, str]] = []
+    for entry in raw_dl:
+        if isinstance(entry, dict):
+            spk = str(entry.get("speaker") or "Narrator").strip()
+            txt = str(entry.get("text") or "").strip()
+            emo = str(entry.get("emotion") or "").strip()
+        else:
+            spk = str(getattr(entry, "speaker", "Narrator") or "Narrator").strip()
+            txt = str(getattr(entry, "text", "") or "").strip()
+            emo = str(getattr(entry, "emotion", "") or "").strip()
+        if not txt:
+            continue
+        if is_narrator_speaker(spk):
+            return None
+        char_lines.append((spk, naturalize_character_dialogue(txt, speaker=spk), emo))
+    if not char_lines:
+        return None
+    first_spk = char_lines[0][0]
+    joined_txt = " ".join(t for _, t, _ in char_lines).strip()
+    first_emo = next((e for _, _, e in char_lines if e), "")
+    return (first_spk, joined_txt, first_emo) if joined_txt else None
+
+
 def _build_clean_scene_prompt(
     sc: Any,
     *,
@@ -529,11 +622,24 @@ def _build_clean_scene_prompt(
             "no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
         )
     )
+    lipsync_info = _extract_scene_character_lipsync_line(sc)
+    if lipsync_info is not None:
+        char_spk, char_line, char_emo = lipsync_info
+        emo_clause = f" with {char_emo.replace('_', ' ')} expression" if char_emo else " with warm expressive acting"
+        return (
+            f"{visual_core} "
+            f'LIP-SYNC HINDI DIALOGUE (EXACT VERBATIM LINE): {char_spk} speaks this exact Hindi line clearly on camera{emo_clause} and accurate lip-sync: "{char_line}" '
+            f"After finishing this exact line, hold a warm natural expression without improvising extra words. "
+            f"Ambient sound: {ambient_cue}, subtle natural courtyard/environmental ambience only (strictly NO background music, NO narrator voiceover). "
+            f"Execution: Single unbroken continuous {int(duration_sec)}-second {aspect_label} theatrical shot with clear character lip-sync. "
+            f"{style_guard}"
+        )
     return (
         f"{visual_core} "
-        f"Ambient sound: {ambient_cue}, subtle natural environmental ambience only (no music, no narration). "
-        f"Execution: Single unbroken continuous {int(duration_sec)}-second {aspect_label} theatrical shot with "
-        f"lived-in natural micro-motion. "
+        f"NON-SPEAKING VISUAL ACTING ONLY: Characters on screen must NEVER speak words or move their lips as if talking — "
+        f"show ONLY closed-mouth expressions, warm smiles, playful non-verbal giggles/laughs, eye reactions, or physical action while an off-screen narrator tells the story! "
+        f"Ambient sound: {ambient_cue}, subtle natural environmental ambience and warm non-verbal character reactions/giggles only (strictly NO spoken words, NO dialogue, NO background music). "
+        f"Execution: Single unbroken continuous {int(duration_sec)}-second {aspect_label} theatrical shot with lived-in natural micro-motion. "
         f"{style_guard}"
     )
 
@@ -705,12 +811,21 @@ def build_flow_mcp_scene_payloads(
         if wanted_set is not None and s_idx not in wanted_set:
             continue
 
+        lipsync_info_sc = _extract_scene_character_lipsync_line(sc)
+        eff_model_sc = "Omni 1.2 Flash" if lipsync_info_sc is not None else (video_model.strip() if video_model and video_model.strip() else "")
+        eff_is_omni = "omni" in eff_model_sc.lower() or lipsync_info_sc is not None
+        if lipsync_info_sc is not None:
+            est_sec = int(math.ceil(len(lipsync_info_sc[1].split()) * 0.46 + 1.8))
+            sc_dur = max(5, min(10, est_sec))
+        else:
+            sc_dur = clamped_dur
+
         prompt_text = _build_clean_scene_prompt(
             sc,
             fallback_idx=offset + 1,
             niche=agent2.niche,
             cinema_preset=cinema_preset,
-            duration_sec=clamped_dur,
+            duration_sec=sc_dur,
             aspect_label="16:9 widescreen",
         )
         scene_chars = detect_scene_characters(
@@ -733,12 +848,12 @@ def build_flow_mcp_scene_payloads(
             "retries": 1,
             "on_screen_text": False,
         }
-        if video_model and video_model.strip():
-            item["model"] = video_model.strip()
-        if is_omni:
-            item["duration"] = clamped_dur
-            if resolution in ("360p", "720p"):
-                item["resolution"] = resolution
+        if eff_model_sc:
+            item["model"] = eff_model_sc
+        if eff_is_omni:
+            item["duration"] = sc_dur
+            eff_res = resolution if resolution in ("360p", "720p") else "360p"
+            item["resolution"] = eff_res
         if download_quality in ("original", "upscaled"):
             item["download_quality"] = download_quality
 

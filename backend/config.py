@@ -124,6 +124,34 @@ TRANSCRIBE_MODEL: str = os.getenv("TRANSCRIBE_MODEL", "gemini-3.5-transcribe")
 MUSIC_LYRIA_MODEL: str = os.getenv("MUSIC_MODEL", "lyria-3.5")
 VERTEX_LYRIA_MODEL: str = os.getenv("VERTEX_LYRIA_MODEL", "lyria-002")
 
+# Permanent Zero-GCP Guardrail: defaults to TRUE so OmniCreator Studio runs with 100% zero dependency
+# on Google Cloud Billing / Vertex AI (`aiplatform.googleapis.com`), preventing unexpected Cloud charges.
+ZERO_GCP_MODE: bool = os.getenv("ZERO_GCP_MODE", "true").strip().lower() not in ("0", "false", "no")
+
+
+def get_unbilled_flow_gemini_key() -> str:
+    """
+    Returns an optional Free-Tier Google AI Studio key saved in `~/.flow-mcp/gemini-key` (or `GEMINI_API_KEY`)
+    so local `flow-mcp` / AI Studio free tier can run with zero Cloud Billing dependency.
+    """
+    cand = os.getenv("GEMINI_API_KEY", "").strip()
+    if not cand:
+        flow_key_file = Path(os.getenv("FLOW_MCP_HOME") or (Path.home() / ".flow-mcp")).expanduser() / "gemini-key"
+        if flow_key_file.exists():
+            try:
+                cand = flow_key_file.read_text(encoding="utf-8").strip()
+            except Exception:
+                cand = ""
+    if (
+        not cand
+        or len(cand) < 20
+        or cand == "your_gemini_api_key_here"
+        or cand.upper().startswith(("YOUR", "PASTE", "<", "$"))
+        or any(tok in cand.upper() for tok in ("_KEY", "KEY_HERE", "EXAMPLE"))
+    ):
+        return ""
+    return cand
+
 # Safety guard against legacy deprecated models in `.env`
 _DEPRECATED_PREFIXES = ("gemini-1.5-", "gemini-2.0-", "gemini-2.5-", "gemini-3.1-flash-image")
 
@@ -2319,12 +2347,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
             "edge_voice": "hi-IN-MadhurNeural",
             "edge_fallback": "en-IN-PrabhatNeural",
-            "edge_rate": "-2%",
+            "edge_rate": "+6%",
             "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Deep, heavy, resonant masculine Indian baritone narrator speaking natural conversational Hinglish. "
-                "Rich warm chest gravity, relaxed human breathing, authentic studio microphone closeness, "
-                "confident storytelling pauses — strictly natural human voice, NEVER synthetic or robotic."
+                "Deep, heavy, resonant masculine Indian baritone narrator speaking natural conversational Hinglish "
+                "at a brisk, lively, engaging YouTube storytelling pace. Rich warm chest gravity, crisp pacing, "
+                "authentic studio microphone closeness — strictly natural human voice, NEVER sluggish or robotic."
             ),
         }
     if "hindi" in low:
@@ -2335,12 +2363,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
             "edge_voice": "hi-IN-MadhurNeural",
             "edge_fallback": "en-IN-PrabhatNeural",
-            "edge_rate": "-2%",
+            "edge_rate": "+6%",
             "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Deep, heavy, commanding masculine Indian baritone storyteller speaking rich cinematic Hindi with "
-                "warm chest resonance, natural human breath, unhurried emotional gravitas, and dramatic pauses — "
-                "strictly authentic human narrator, NEVER thin, rushed, or robotic."
+                "Deep, commanding masculine Indian baritone storyteller speaking rich cinematic Hindi at an "
+                "engaging, brisk, flowing storytelling pace with warm chest resonance and natural human breath — "
+                "strictly authentic human narrator, NEVER slow, dragging, or robotic."
             ),
         }
     extra_map = [
@@ -2368,21 +2396,21 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
                 "edge_fallback": v_fb,
                 "style_prompt": st_prompt,
             }
-    # Reference-channel US English creator narrator profiles — rich, deep, warm human baritone (zero robotic tone!)
+    # Reference-channel US English creator narrator profiles — modern Multilingual HD voices at 0Hz pitch (zero phase-vocoder warble!)
     if "fireship" in low or "bytebytego" in low or "system design" in low:
         return {
             "language_code": "en-US",
             "youtube_code": "en",
             "gemini_voice": "Algenib",
             "chirp3_voice": "en-US-Chirp3-HD-Fenrir",
-            "edge_voice": "en-US-ChristopherNeural",
-            "edge_fallback": "en-US-AndrewMultilingualNeural",
+            "edge_voice": "en-US-AndrewMultilingualNeural",
+            "edge_fallback": "en-US-BrianMultilingualNeural",
             "edge_rate": "-1%",
-            "edge_pitch": "-5Hz",
+            "edge_pitch": "+0Hz",
             "style_prompt": (
-                "Deep, warm, heavy masculine American baritone senior systems architect explaining engineering cleanly. "
-                "Relaxed studio-mic chest resonance, natural conversational human breathing and pauses, "
-                "crisp enunciation on technical terms — authentic human warmth, NEVER robotic or stiff."
+                "Warm, crisp, conversational American senior systems architect explaining engineering cleanly. "
+                "Natural studio-mic presence, smooth continuous multi-sentence phrasing, "
+                "clear enunciation — authentic human warmth, NEVER robotic or stiff."
             ),
         }
     if "plain bagel" in low or "money & macro" in low or "finance & macro" in low:
@@ -2392,12 +2420,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "gemini_voice": "Charon",
             "chirp3_voice": "en-US-Chirp3-HD-Charon",
             "edge_voice": "en-US-BrianMultilingualNeural",
-            "edge_fallback": "en-US-ChristopherNeural",
+            "edge_fallback": "en-US-AndrewMultilingualNeural",
             "edge_rate": "-1%",
-            "edge_pitch": "-6Hz",
+            "edge_pitch": "+0Hz",
             "style_prompt": (
-                "Deep, steady, trustworthy masculine North American baritone finance narrator. "
-                "Warm chest voice, relaxed conversational pacing, natural human emphasis on dollar numbers, "
+                "Calm, steady, trustworthy North American personal finance narrator. "
+                "Warm natural voice, smooth conversational pacing, clear emphasis on dollar numbers, "
                 "studio podcast intimacy — strictly natural human speech, zero robotic cadence."
             ),
         }
@@ -2407,26 +2435,25 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
             "youtube_code": "en",
             "gemini_voice": "Orus",
             "chirp3_voice": "en-US-Chirp3-HD-Orus",
-            "edge_voice": "en-US-ChristopherNeural",
-            "edge_fallback": "en-US-BrianMultilingualNeural",
+            "edge_voice": "en-US-BrianMultilingualNeural",
+            "edge_fallback": "en-US-AndrewMultilingualNeural",
             "edge_rate": "-1%",
-            "edge_pitch": "-5Hz",
+            "edge_pitch": "+0Hz",
             "style_prompt": (
-                "Deep, warm, resonant masculine STEM educator baritone with genuine curiosity and authority. "
-                "Rich natural chest resonance, unhurried thoughtful micro-pauses before breakthroughs, "
-                "human warmth and clarity — never high-pitched or robotic."
+                "Warm, curious, articulate STEM educator with genuine enthusiasm and clarity. "
+                "Smooth continuous conversational phrasing, crystal-clear pronunciation — never robotic."
             ),
         }
     if "wendover" in low or "polymatter" in low or "geopolitics & essays" in low:
         return {
             "language_code": "en-US",
             "youtube_code": "en",
-            "gemini_voice": "Charon",
-            "chirp3_voice": "en-US-Chirp3-HD-Charon",
-            "edge_voice": "en-US-ChristopherNeural",
+            "gemini_voice": "Alnilam",
+            "chirp3_voice": "en-US-Chirp3-HD-Alnilam",
+            "edge_voice": "en-US-AndrewMultilingualNeural",
             "edge_fallback": "en-US-BrianMultilingualNeural",
             "edge_rate": "-1%",
-            "edge_pitch": "-6Hz",
+            "edge_pitch": "+0Hz",
             "style_prompt": (
                 "Deep, authoritative, heavy masculine American documentary baritone narrator. "
                 "Rich warm low-end presence, steady human breath and unhurried cinematic essay cadence — "
@@ -2469,6 +2496,8 @@ class OmniStudioConfig:
     resolution: str = field(default_factory=lambda: os.getenv("OMNI_VIDEO_RESOLUTION", "1080p").strip())
     fps: int = field(default_factory=lambda: int(os.getenv("OMNI_VIDEO_FPS", "24")))
     bgm_duck_db: float = field(default_factory=lambda: float(os.getenv("OMNI_BGM_DUCK_DB", "-13.5")))
+    native_foley_duck_db: float = field(default_factory=lambda: float(os.getenv("OMNI_NATIVE_FOLEY_DUCK_DB", "-10.0")))
+    hindi_narrator_speed: float = field(default_factory=lambda: float(os.getenv("OMNI_HINDI_NARRATOR_SPEED", "1.10")))
     max_workers: int = field(default_factory=lambda: int(os.getenv("OMNI_MAX_WORKERS", "4")))
     use_cloud_tts_chirp3: bool = field(
         default_factory=lambda: os.getenv("USE_CLOUD_TTS_CHIRP3", "false").strip().lower() in ("1", "true", "yes")
@@ -2494,14 +2523,19 @@ class OmniStudioConfig:
 
     @property
     def has_valid_gemini_key(self) -> bool:
-        """Returns True when either Vertex AI ADC credentials (Priority 1) or GEMINI_API_KEY is available."""
+        """Returns True when Vertex AI ADC (if ZERO_GCP_MODE=false) or a valid AI Studio key is available."""
         creds, proj = get_vertex_adc_credentials()
         if creds is not None and proj:
             return True
-        return bool(self.gemini_api_key) and self.gemini_api_key != "your_gemini_api_key_here"
+        eff_key = (self.gemini_api_key if (self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here") else "") or get_unbilled_flow_gemini_key()
+        return bool(eff_key)
 
     @property
     def active_auth_summary(self) -> str:
+        if ZERO_GCP_MODE:
+            if (self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here") or get_unbilled_flow_gemini_key():
+                return "Zero-GCP Mode + Free AI Studio Key ($0 Cloud Billing)"
+            return "Zero-GCP Local Flow Mode ($0 Cloud Billing)"
         creds, proj = get_vertex_adc_credentials()
         if creds is not None and proj:
             return f"Vertex AI ADC ({proj} • global)"
@@ -2534,12 +2568,10 @@ _VERTEX_ADC_CACHE: Dict[str, Any] = {"checked": False, "creds": None, "project":
 def get_vertex_adc_credentials(force_refresh: bool = False) -> Tuple[Optional[GoogleUserCredentials], str]:
     """
     Priority-1 Google AI Ultra / Cloud Credits Auth via Vertex AI ADC (identical to `coindcx_box_bot`).
-    Resolution order:
-    1. Streamlit Server Secrets (`VERTEX_ADC_JSON` or `[vertex_adc]`)
-    2. `VERTEX_ADC_JSON` environment variable
-    3. `GOOGLE_APPLICATION_CREDENTIALS` or `config/credentials/vertex_adc.json`
-    4. Local gcloud ADC (`%APPDATA%/gcloud/application_default_credentials.json` or `~/.config/gcloud/...`)
+    Immediately disabled when `ZERO_GCP_MODE=true` so zero requests ever hit GCP / Vertex AI.
     """
+    if ZERO_GCP_MODE:
+        return None, ""
     if not force_refresh and _VERTEX_ADC_CACHE["checked"] and _VERTEX_ADC_CACHE["creds"] is not None:
         creds = _VERTEX_ADC_CACHE["creds"]
         try:
@@ -2618,15 +2650,18 @@ def get_vertex_adc_credentials(force_refresh: bool = False) -> Tuple[Optional[Go
 def get_genai_client(api_key: Optional[str] = None, location: str = "global") -> genai.Client:
     """
     Returns a `google.genai.Client`:
-    - If `PREFER_AI_STUDIO_KEY=true` and `GEMINI_API_KEY` is configured, uses Google AI Studio API Key
-      (ideal when Google AI Ultra monthly developer credits are linked to an AI Studio key).
+    - When `ZERO_GCP_MODE=true`, strictly never uses Vertex AI (`vertexai=True`), using only an optional
+      unbilled Free-Tier AI Studio key (`GEMINI_API_KEY` or `~/.flow-mcp/gemini-key`) if present.
     - Otherwise Priority 1: Vertex AI ADC (`vertexai=True`, `location='global'`).
-    - Priority 2: Developer API key (`GEMINI_API_KEY`).
     """
-    key = (api_key or os.getenv("GEMINI_API_KEY", "")).strip()
-    prefer_ai_studio = os.getenv("PREFER_AI_STUDIO_KEY", "").strip().lower() in ("1", "true", "yes")
-    if prefer_ai_studio and key and key != "your_gemini_api_key_here":
-        return genai.Client(api_key=key)
+    key = ((api_key or os.getenv("GEMINI_API_KEY", "")).strip())
+    if not key or key == "your_gemini_api_key_here":
+        key = get_unbilled_flow_gemini_key()
+    prefer_ai_studio = ZERO_GCP_MODE or (os.getenv("PREFER_AI_STUDIO_KEY", "").strip().lower() in ("1", "true", "yes"))
+    if prefer_ai_studio:
+        if key:
+            return genai.Client(api_key=key)
+        raise RuntimeError("ZERO_GCP_MODE is enabled and no Free-Tier AI Studio key is configured; skipping cloud Gemini call.")
 
     v_creds, v_proj = get_vertex_adc_credentials()
     if v_creds is not None and v_proj:
@@ -2775,4 +2810,44 @@ def enforce_deity_honorifics(text: str, *, include_english_ram: bool = False) ->
         out = pat.sub(repl, out)
     if include_english_ram:
         out = _EN_RAM_RULE.sub("Shri Ram", out)
+    return out
+
+
+_NARRATOR_SPEAKER_TOKENS = {"", "narrator", "sutradhar", "सूत्रधार", "storyteller", "host", "voiceover", "vo"}
+_KRISHNA_ELDER_OR_PEER_TOKENS = (
+    "yashoda", "यशोदा", "nand", "nanda", "नंद", "नन्द", "balarama", "balram", "बलराम", "दाऊ", "dau",
+    "rohini", "रोहिणी", "vasudeva", "vasudev", "वसुदेव", "devaki", "देवकी",
+    "radha", "राधा", "sudama", "सुदामा", "madhumangal", "मधुमंगल", "sridama", "gopi", "गोपी", "ग्वाल",
+)
+
+
+def is_narrator_speaker(speaker: str) -> bool:
+    """Returns True when `speaker` refers to the off-screen Narrator / Sutradhar rather than an in-story character."""
+    clean = re.sub(r"[\"'“”‘’\[\]()`:]+", "", str(speaker or "")).strip().lower()
+    if clean in _NARRATOR_SPEAKER_TOKENS:
+        return True
+    return any(tok in clean for tok in ("narrat", "sutradhar", "सूत्रधार", "storyteller", "voiceover"))
+
+
+def naturalize_character_dialogue(text: str, speaker: str = "") -> str:
+    """
+    Keeps in-story character dialogue culturally natural (never over-honorific):
+      - Removes over-formal 'कान्हा जी' / 'Kanha Ji' / 'लल्ला जी' so parents, elders, older brother
+        Balarama, and childhood friends address little Krishna naturally as 'कान्हा' / 'लल्ला'.
+      - When spoken by Krishna's parents/elders/older brother/peers, also softens narrator-style
+        'बाल श्रीकृष्ण' -> 'कान्हा' if an LLM leaked narrator phrasing into direct family speech.
+    """
+    out = str(text or "")
+    if not out:
+        return out
+    out = re.sub(rf"{_DEV_B}कान्हा\s+जी{_DEV_E}", "कान्हा", out)
+    out = re.sub(rf"{_DEV_B}कन्हैया\s+जी{_DEV_E}", "कन्हैया", out)
+    out = re.sub(rf"{_DEV_B}लल्ला\s+जी{_DEV_E}", "लल्ला", out)
+    out = re.sub(r"\bKanha\s+[Jj]i\b", "Kanha", out)
+    out = re.sub(r"\bKanhaiya\s+[Jj]i\b", "Kanhaiya", out)
+    out = re.sub(r"\bLalla\s+[Jj]i\b", "Lalla", out)
+    spk_low = str(speaker or "").strip().lower()
+    if not spk_low or any(tok in spk_low for tok in _KRISHNA_ELDER_OR_PEER_TOKENS):
+        out = re.sub(rf"{_DEV_B}बाल\s+श्री\s*कृष्ण{_DEV_E}", "कान्हा", out)
+        out = re.sub(r"\b(?:Bal|Baal)\s+Shri\s+Krishna\b", "Kanha", out)
     return out

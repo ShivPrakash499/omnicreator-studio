@@ -338,7 +338,20 @@ async function inspectRowStatus(page, aliases) {
 }
 
 async function ensureLanguageRowAndOpenModal(page, aliases) {
+  // Wait briefly if YouTube Studio is re-rendering translation rows right after closing captions/language modals
+  for (let w = 0; w < 8; w++) {
+    const rowCount = await page.evaluate(
+      () => Array.from(document.querySelectorAll("ytgn-video-translation-row")).filter((r) => r.offsetParent !== null).length
+    );
+    if (rowCount > 0) break;
+    await sleep(500);
+  }
   let st = await inspectRowStatus(page, aliases);
+  if (!st.exists) {
+    await closeOpenLanguageDialogs(page);
+    await sleep(500);
+    st = await inspectRowStatus(page, aliases);
+  }
   if (!st.exists) {
     await closeOpenLanguageDialogs(page);
     const addLangBtn = page
@@ -346,7 +359,7 @@ async function ensureLanguageRowAndOpenModal(page, aliases) {
       .first();
     await addLangBtn.waitFor({ state: "visible", timeout: 15000 });
     await addLangBtn.click({ force: true });
-    await sleep(1000);
+    await sleep(1200);
 
     const picked = await page.evaluate((aliasList) => {
       const norm = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -375,9 +388,14 @@ async function ensureLanguageRowAndOpenModal(page, aliases) {
 
     if (!picked) {
       await page.keyboard.press("Escape").catch(() => {});
-      return { ok: false, error: `Language option not found in Add language menu (${aliases.join(" / ")})` };
+      await sleep(700);
+      st = await inspectRowStatus(page, aliases);
+      if (!st.exists) {
+        return { ok: false, error: `Language option not found in Add language menu (${aliases.join(" / ")})` };
+      }
+    } else {
+      await sleep(1600);
     }
-    await sleep(1600);
   }
 
   // Check if ytgn-language-dialog's inner modal is actually open for this language; if not, click button.language-display-name
@@ -634,9 +652,9 @@ async function saveAndCloseLanguageModal(page) {
   });
 
   if (clickedUpdate) {
-    // Wait up to 75s for YouTube Studio to finish uploading the .m4a/.jpg and close `ytgn-language-dialog` naturally!
+    // Wait up to 120s for YouTube Studio to finish uploading the 8MB+ .m4a/.jpg and close `ytgn-language-dialog` naturally!
     // NEVER click Cancel while Update is actively uploading, or YouTube aborts the upload!
-    const closeDeadline = Date.now() + 45000;
+    const closeDeadline = Date.now() + 120000;
     while (Date.now() < closeDeadline) {
       await sleep(600);
       const stillOpen = await page.evaluate(() => {

@@ -488,6 +488,7 @@ def run_channel_todo_batch(
                 cinema_preset=ch_defaults["cinema_preset"],
                 bgm_preset=eff_topic_bgm,
                 bgm_duck_db=float(ch_defaults["bgm_duck_db"]),
+                enable_channel_intro=bool(ch_defaults.get("is_comic_channel", False)),
                 enable_foley_sfx=True,
                 burn_subtitles=True,
                 reuse_existing_clips=True,

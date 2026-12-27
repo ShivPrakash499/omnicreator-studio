@@ -1024,16 +1024,26 @@ def publish_project_to_meta(
 
     @contextlib.contextmanager
     def _cloud_ctx(vpath: Optional[Path]) -> Any:
+        cm = None
+        url = None
         if use_cloud_pull and project_id:
             try:
                 from storage.gdrive_sync import resolve_cloud_pull_url_for_media
 
-                with resolve_cloud_pull_url_for_media(project_id, vpath, proj_rec, db=database) as url:
-                    yield url
-                    return
+                cm = resolve_cloud_pull_url_for_media(project_id, vpath, proj_rec, db=database)
+                url = cm.__enter__()
             except Exception as c_exc:
                 logger.debug("Cloud pull URL skipped for %s: %s", project_id, c_exc)
-        yield None
+                cm = None
+                url = None
+        try:
+            yield url
+        finally:
+            if cm is not None:
+                try:
+                    cm.__exit__(None, None, None)
+                except Exception:
+                    pass
 
     @contextlib.contextmanager
     def _local_or_restored(vpath: Optional[Path], has_cloud_url: bool) -> Any:
@@ -1043,14 +1053,24 @@ def publish_project_to_meta(
         if has_cloud_url:
             yield None
             return
+        cm = None
+        eff_p = vpath
         try:
             from storage.gdrive_sync import open_cloud_or_local_video
 
-            with open_cloud_or_local_video(project_id, vpath, proj_rec, db=database) as tmp_p:
-                yield tmp_p
-                return
+            cm = open_cloud_or_local_video(project_id, vpath, proj_rec, db=database)
+            eff_p = cm.__enter__()
         except Exception:
-            yield vpath
+            cm = None
+            eff_p = vpath
+        try:
+            yield eff_p
+        finally:
+            if cm is not None:
+                try:
+                    cm.__exit__(None, None, None)
+                except Exception:
+                    pass
 
     for t in clean_targets:
         try:

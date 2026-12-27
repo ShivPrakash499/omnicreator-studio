@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import threading
+import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -63,8 +64,10 @@ from backend.config import (
     is_anime_2d_preset,
     is_character_cast_channel,
     is_comic_visual_preset,
+    is_narrator_speaker,
     is_stylized_animation_preset,
     is_tutorial_video,
+    naturalize_character_dialogue,
     normalize_canonical_channel_id,
     parse_characters_from_bible,
     resolve_current_model,
@@ -81,6 +84,7 @@ from render_engine.audio_mixer import (
     synthesize_scene_voiceover,
 )
 from render_engine.foley_sfx import (
+    extract_native_lipsync_dialogue_wav,
     extract_native_video_foley,
     synthesize_scene_foley_fallback,
     synthesize_synced_events_foley,
@@ -2561,17 +2565,33 @@ def _resolve_short_hook_script(
     if allow_llm and config.has_valid_gemini_key:
         try:
             client = get_genai_client(config.gemini_api_key, location="global")
-            prompt = (
-                f"Write ONE razor-sharp, scroll-stopping YouTube Shorts narration hook (strictly 26 to 36 words, "
-                f"~12 to 17 seconds spoken aloud) in {agent1.language_tone} for the video '{agent1.topic}'.\n"
-                f"Story hook context: {agent1.hook_script_0_45s[:220]}\n"
-                f"Climax twist context: {agent1.climax_misconception_aha[:220]}\n\n"
-                f"RULES:\n"
-                f"- Open immediately with a provocative question, hidden fear, shocking warning, or intense mystery.\n"
-                f"- Do NOT reveal the final answer — create a powerful cliffhanger.\n"
-                f"- End with a crisp 1-line CTA telling viewers to tap the full video link in the description right now.\n"
-                f"- Return ONLY the plain spoken narration text (no quotes, no labels, no stage directions, no markdown)."
-            )
+            if not is_hindi and not is_hinglish:
+                prompt = (
+                    f"Write ONE high-retention 45-second YouTube Shorts '80%-Payoff' Bridge Script (strictly 95 to 122 words, "
+                    f"~42 to 50 seconds spoken aloud) in natural conversational {agent1.language_tone} for '{agent1.topic}'.\n"
+                    f"Story hook context: {agent1.hook_script_0_45s[:300]}\n"
+                    f"Core breakthrough context: {agent1.climax_misconception_aha[:320]}\n\n"
+                    f"RULES:\n"
+                    f"- 0-7s: Open immediately with a surprising everyday paradox or question.\n"
+                    f"- 7-38s: Deliver ONE complete, crystal-clear plain-English 'aha!' answer (80% payoff, Grade 6-8 clarity, zero formulas/jargon) so viewers feel genuinely rewarded and subscribe.\n"
+                    f"- 38-46s: Open ONE deeper second-order twist and end with: 'Tap the full breakdown linked right above the title to see the rest.'\n"
+                    f"- Use natural contractions ('here\\'s', 'doesn\\'t', 'you\\'d') and flowing human sentences.\n"
+                    f"- Return ONLY the plain spoken narration text (no quotes, no labels, no markdown)."
+                )
+                min_wc, max_wc = 60, 145
+            else:
+                prompt = (
+                    f"Write ONE razor-sharp, scroll-stopping YouTube Shorts narration hook (strictly 26 to 36 words, "
+                    f"~12 to 17 seconds spoken aloud) in {agent1.language_tone} for the video '{agent1.topic}'.\n"
+                    f"Story hook context: {agent1.hook_script_0_45s[:220]}\n"
+                    f"Climax twist context: {agent1.climax_misconception_aha[:220]}\n\n"
+                    f"RULES:\n"
+                    f"- Open immediately with a provocative question, hidden fear, shocking warning, or intense mystery.\n"
+                    f"- Do NOT reveal the final answer — create a powerful cliffhanger.\n"
+                    f"- End with a crisp 1-line CTA telling viewers to tap the full video link in the description right now.\n"
+                    f"- Return ONLY the plain spoken narration text (no quotes, no labels, no stage directions, no markdown)."
+                )
+                min_wc, max_wc = 14, 52
             inter = call_interaction_with_fallback(
                 client,
                 models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
@@ -2579,7 +2599,7 @@ def _resolve_short_hook_script(
                 input=prompt,
             )
             raw = (getattr(inter, "output_text", None) or "").strip().strip('"').strip("'")
-            if 14 <= len(raw.split()) <= 52:
+            if min_wc <= len(raw.split()) <= max_wc:
                 return raw
         except Exception as exc:
             logger.info("Auto Short hook generation fell back to template: %s", exc)
@@ -2647,6 +2667,8 @@ def run_agent3_media_pipeline(
     bgm_preset: str = DEFAULT_BGM_PRESET,
     custom_bgm_path: Optional[str] = None,
     bgm_duck_db: Optional[float] = None,
+    native_foley_duck_db: Optional[float] = None,
+    narrator_speed: Optional[float] = None,
     enable_foley_sfx: bool = True,
     burn_subtitles: bool = True,
     reuse_existing_clips: bool = False,
@@ -2804,6 +2826,9 @@ def run_agent3_media_pipeline(
     # Quantize every scene to an EXACT integer frame count (`24000 Hz / 24 fps = 1000 samples/frame EXACTLY`)!
     # Eliminates cumulative floating-point A/V drift & visual/audio overlap across 30-50+ stitched scenes.
     scene_frame_counts: Dict[int, int] = {}
+    native_lipsync_scenes: set = set()
+    split_flow_char_scenes: Dict[int, Dict[str, Any]] = {}
+    _lipsync_lock = threading.Lock()
 
     def _synth_one(sc: SceneClipSpec) -> Tuple[int, Path, float, int, str, List[Dict[str, Any]]]:
         wav_p = audio_dir / f"scene_{sc.scene_index:03d}_voice.wav"
@@ -2815,6 +2840,192 @@ def run_agent3_media_pipeline(
             or "climax" in bp_low
             or "climax" in ch_low
         )
+        # Real Flow Lip-Sync Priority:
+        # Case A: Companion `scene_XXX_char_flow.mp4` exists for a mixed `[Narrator, Character]` (or Character-only) scene!
+        #         Synthesizes Narrator setup at 1.10x over the static 2K panel, then seamlessly transitions into the
+        #         100% living-human native Flow `Omni 1.2 Flash` lip-synced character performance at 1.000x!
+        cap_raw = str(getattr(sc, "custom_asset_path", "") or "").strip()
+        cap_p = Path(cap_raw) if cap_raw else None
+        raw_dls = getattr(sc, "dialogue_lines", None) or []
+        char_flow_p: Optional[Path] = None
+        if cap_p is not None and cap_p.parent.exists():
+            cand_cf = cap_p.parent / f"scene_{sc.scene_index:03d}_char_flow.mp4"
+            if cand_cf.exists() and cand_cf.stat().st_size > 16384:
+                char_flow_p = cand_cf
+        if char_flow_p is None:
+            cand_cf2 = proj_dir / "custom_assets" / f"scene_{sc.scene_index:03d}_char_flow.mp4"
+            if cand_cf2.exists() and cand_cf2.stat().st_size > 16384:
+                char_flow_p = cand_cf2
+
+        if allow_character_cast and char_flow_p is not None and raw_dls:
+            narr_lines: List[str] = []
+            char_lines_split: List[Tuple[str, str]] = []
+            for _dl in raw_dls:
+                _spk = str((_dl.get("speaker") if isinstance(_dl, dict) else getattr(_dl, "speaker", "")) or "Narrator").strip()
+                _txt = str((_dl.get("text") if isinstance(_dl, dict) else getattr(_dl, "text", "")) or "").strip()
+                if not _txt:
+                    continue
+                if is_narrator_speaker(_spk):
+                    narr_lines.append(_txt)
+                else:
+                    char_lines_split.append((_spk, naturalize_character_dialogue(_txt, speaker=_spk)))
+            if char_lines_split:
+                char_raw_wav = audio_dir / f"scene_{sc.scene_index:03d}_char_flow_raw.wav"
+                lip_wav, lip_dur = extract_native_lipsync_dialogue_wav(char_flow_p, char_raw_wav)
+                if lip_wav is not None and lip_dur >= 1.5:
+                    # Normalize Flow character voice cleanly to -16 LUFS 24kHz mono PCM so character dialogue sits clearly above BGM!
+                    ffmpeg_norm = imageio_ffmpeg.get_ffmpeg_exe()
+                    norm_char_wav = audio_dir / f"scene_{sc.scene_index:03d}_char_flow_norm.wav"
+                    try:
+                        subprocess.run(
+                            [
+                                ffmpeg_norm, "-y", "-i", str(lip_wav),
+                                "-af", "highpass=f=75,loudnorm=I=-16.0:TP=-1.5:LRA=11",
+                                "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(norm_char_wav),
+                            ],
+                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        )
+                        if norm_char_wav.exists() and norm_char_wav.stat().st_size > 1024:
+                            lip_wav = norm_char_wav
+                    except Exception:
+                        pass
+
+                    sr = 24000
+                    samples_per_frame = int(round(sr / float(cfg.fps)))
+                    spk_segs_split: List[Dict[str, Any]] = []
+                    combined_pcm_split = bytearray()
+                    narr_frames = 0
+
+                    if narr_lines:
+                        narr_txt = " ".join(narr_lines).strip()
+                        narr_wav_p = audio_dir / f"scene_{sc.scene_index:03d}_narr_intro.wav"
+                        np_out, ndur, _neng = synthesize_scene_voiceover(
+                            narr_txt,
+                            narr_txt,
+                            narr_wav_p,
+                            language_tone=agent1.language_tone,
+                            target_duration_sec=max(2.5, sc.duration_sec * 0.45),
+                            config=cfg,
+                            prefer_fast_local_tts=prefer_fast_local_tts,
+                            tts_engine_preference=tts_engine_preference,
+                            flow_mcp_url=flow_mcp_url,
+                            delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
+                            narrator_speed=narrator_speed,
+                        )
+                        with wave.open(str(np_out), "rb") as w_n:
+                            raw_n = w_n.readframes(w_n.getnframes())
+                        lead_samples = int(round(0.06 * sr))
+                        gap_samples = int(round(0.16 * sr))
+                        narr_pcm = (b"\x00\x00" * lead_samples) + raw_n + (b"\x00\x00" * gap_samples)
+                        n_narr_samples = len(narr_pcm) // 2
+                        narr_frames = max(cfg.fps, int(math.ceil(n_narr_samples / float(samples_per_frame))))
+                        target_narr_samples = narr_frames * samples_per_frame
+                        if target_narr_samples > n_narr_samples:
+                            narr_pcm += b"\x00\x00" * (target_narr_samples - n_narr_samples)
+                        else:
+                            narr_pcm = narr_pcm[: target_narr_samples * 2]
+                        combined_pcm_split.extend(narr_pcm)
+                        narr_prof = episode_voice_cast.get("narrator", {})
+                        spk_segs_split.append({
+                            "speaker": narr_prof.get("display_name") or "सूत्रधार",
+                            "raw_speaker": "Narrator",
+                            "text": narr_txt,
+                            "start_sec": 0.06,
+                            "end_sec": round(max(0.5, (narr_frames / float(cfg.fps)) - 0.12), 3),
+                            "color_ass": narr_prof.get("color_ass", "&H0060D8FF"),
+                            "gemini_voice": "Narrator",
+                        })
+
+                    with wave.open(str(lip_wav), "rb") as w_c:
+                        raw_c = w_c.readframes(w_c.getnframes())
+                    n_char_samples = len(raw_c) // 2
+                    char_frames = max(cfg.fps * 2, int(round(n_char_samples / float(samples_per_frame))))
+                    target_char_samples = char_frames * samples_per_frame
+                    if target_char_samples > n_char_samples:
+                        char_pcm = raw_c + (b"\x00\x00" * (target_char_samples - n_char_samples))
+                    else:
+                        char_pcm = raw_c[: target_char_samples * 2]
+                    combined_pcm_split.extend(char_pcm)
+
+                    with wave.open(str(wav_p), "wb") as wf_sp:
+                        wf_sp.setnchannels(1)
+                        wf_sp.setsampwidth(2)
+                        wf_sp.setframerate(sr)
+                        wf_sp.writeframes(combined_pcm_split)
+
+                    total_frames_sp = narr_frames + char_frames
+                    exact_dur_sp = total_frames_sp / float(cfg.fps)
+                    narr_sec_sp = narr_frames / float(cfg.fps)
+                    first_spk = char_lines_split[0][0]
+                    prof_c = episode_voice_cast.get(first_spk.lower(), {})
+                    joined_nat = " ".join(t for _, t in char_lines_split).strip()
+                    spk_segs_split.append({
+                        "speaker": prof_c.get("display_name") or first_spk,
+                        "raw_speaker": first_spk,
+                        "text": joined_nat,
+                        "start_sec": round(narr_sec_sp + 0.12, 3),
+                        "end_sec": round(max(narr_sec_sp + 0.6, exact_dur_sp - 0.16), 3),
+                        "color_ass": prof_c.get("color_ass", "&H00D088FF"),
+                        "gemini_voice": "FlowOmniLipSync",
+                        "is_native_lipsync": True,
+                    })
+                    still_img_p = (
+                        cap_p
+                        if (cap_p is not None and cap_p.exists() and cap_p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+                        else (proj_dir / "custom_assets" / f"scene_{sc.scene_index:03d}_flow_img.png")
+                    )
+                    with _lipsync_lock:
+                        native_lipsync_scenes.add(sc.scene_index)
+                        split_flow_char_scenes[sc.scene_index] = {
+                            "char_mp4": char_flow_p,
+                            "img_path": still_img_p if still_img_p.exists() else None,
+                            "narr_frames": narr_frames,
+                            "char_frames": char_frames,
+                        }
+                    return sc.scene_index, wav_p, exact_dur_sp, total_frames_sp, "split_narrator_plus_flow_omni_lipsync", spk_segs_split
+        if (
+            allow_character_cast
+            and cap_p is not None
+            and cap_p.exists()
+            and cap_p.suffix.lower() in (".mp4", ".mov", ".webm")
+            and not cap_p.name.lower().endswith(("_veo_lite.mp4", "_threejs.mp4"))
+            and raw_dls
+        ):
+            char_only_lines: List[Tuple[str, str]] = []
+            has_narr_line = False
+            for _dl in raw_dls:
+                _spk = str((_dl.get("speaker") if isinstance(_dl, dict) else getattr(_dl, "speaker", "")) or "Narrator").strip()
+                _txt = str((_dl.get("text") if isinstance(_dl, dict) else getattr(_dl, "text", "")) or "").strip()
+                if not _txt:
+                    continue
+                if is_narrator_speaker(_spk):
+                    has_narr_line = True
+                    break
+                char_only_lines.append((_spk, naturalize_character_dialogue(_txt, speaker=_spk)))
+            if char_only_lines and not has_narr_line:
+                lip_wav, lip_dur = extract_native_lipsync_dialogue_wav(cap_p, wav_p)
+                if lip_wav is not None and lip_dur >= 1.5:
+                    with _lipsync_lock:
+                        native_lipsync_scenes.add(sc.scene_index)
+                    n_frames_lip = max(cfg.fps * 2, int(round(lip_dur * cfg.fps)))
+                    exact_dur_lip = n_frames_lip / float(cfg.fps)
+                    first_spk = char_only_lines[0][0]
+                    prof_c = episode_voice_cast.get(first_spk.lower(), {})
+                    joined_nat = " ".join(t for _, t in char_only_lines).strip()
+                    spk_segs_lip = [
+                        {
+                            "speaker": prof_c.get("display_name") or first_spk,
+                            "raw_speaker": first_spk,
+                            "text": joined_nat,
+                            "start_sec": 0.12,
+                            "end_sec": max(0.6, round(exact_dur_lip - 0.18, 3)),
+                            "color_ass": prof_c.get("color_ass", "&H00D088FF"),
+                            "gemini_voice": "FlowOmniLipSync",
+                            "is_native_lipsync": True,
+                        }
+                    ]
+                    return sc.scene_index, lip_wav, exact_dur_lip, n_frames_lip, "flow_omni_native_lipsync", spk_segs_lip
+
         if allow_character_cast:
             p, dur, eng, spk_segs = synthesize_multi_speaker_scene_voiceover(
                 sc.voiceover_text,
@@ -2830,6 +3041,7 @@ def run_agent3_media_pipeline(
                 tts_engine_preference=tts_engine_preference,
                 flow_mcp_url=flow_mcp_url,
                 delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
+                narrator_speed=narrator_speed,
             )
         else:
             # Non-DharmaGatha channels are STRICTLY Narrator-only: never parse inline `Label:` text as a character!
@@ -2844,9 +3056,10 @@ def run_agent3_media_pipeline(
                 tts_engine_preference=tts_engine_preference,
                 flow_mcp_url=flow_mcp_url,
                 delivery_mode="hook_climax_hype" if is_hype_scene else "standard",
+                narrator_speed=narrator_speed,
             )
             spk_segs = []
-        n_frames = max(cfg.fps * 3, int(math.ceil((dur + 0.35) * cfg.fps)))
+        n_frames = max(cfg.fps * 3, int(math.ceil((dur + 0.18) * cfg.fps)))
         exact_dur = n_frames / float(cfg.fps)
         return sc.scene_index, p, exact_dur, n_frames, eng, spk_segs
 
@@ -3407,8 +3620,68 @@ def run_agent3_media_pipeline(
         n_frames = scene_frame_counts[sc.scene_index]
         out_mp4 = clips_16_dir / f"scene_{sc.scene_index:03d}_vis.mp4"
         approved_kf = clips_16_dir / f"scene_{sc.scene_index:03d}_keyframe.png"
-        foley_wav = (audio_dir / f"scene_{sc.scene_index:03d}_foley_native.wav") if enable_foley_sfx else None
-        if using_sewn_master and sewn_p is not None and not (sc.custom_asset_path and Path(sc.custom_asset_path).exists()):
+        foley_wav = (
+            None
+            if (sc.scene_index in native_lipsync_scenes)
+            else ((audio_dir / f"scene_{sc.scene_index:03d}_foley_native.wav") if enable_foley_sfx else None)
+        )
+        if sc.scene_index in split_flow_char_scenes:
+            sp_info = split_flow_char_scenes[sc.scene_index]
+            c_mp4 = Path(sp_info["char_mp4"])
+            s_img = sp_info.get("img_path")
+            n_fr_narr = int(sp_info["narr_frames"])
+            n_fr_char = int(sp_info["char_frames"])
+            ffmpeg_sp = imageio_ffmpeg.get_ffmpeg_exe()
+            if n_fr_narr > 0 and s_img is not None and Path(s_img).exists():
+                narr_part_mp4 = clips_16_dir / f"scene_{sc.scene_index:03d}_partA_narr.mp4"
+                char_part_mp4 = clips_16_dir / f"scene_{sc.scene_index:03d}_partB_char.mp4"
+                # Gentle pull-back settle from 1.06x -> 1.000x on the 2K panel so its final frame matches
+                # frame 0 of `c_mp4` (`first_frame` I2V) pixel-for-pixel with zero jump cut!
+                step_sp = round(0.06 / float(max(1, n_fr_narr - 1)), 6)
+                vf_part_a = (
+                    f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase,crop={target_w}:{target_h},"
+                    f"unsharp=5:5:0.75:5:5:0.0,eq=contrast=1.06:saturation=1.10,"
+                    f"zoompan=z='max(1.0,1.06-on*{step_sp:.6f})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                    f"d={n_fr_narr}:s={target_w}x{target_h}:fps={cfg.fps},"
+                    f"fade=t=in:st=0:d=0.18,setsar=1,setpts=PTS-STARTPTS,fps={cfg.fps},format=yuv420p"
+                )
+                with _FFMPEG_ENCODE_LOCK:
+                    subprocess.run(
+                        [
+                            ffmpeg_sp, "-y", "-i", str(s_img), "-vf", vf_part_a,
+                            "-r", str(cfg.fps), "-frames:v", str(n_fr_narr),
+                            "-video_track_timescale", "24000", "-bf", "0", "-g", str(cfg.fps),
+                            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                            "-an", "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
+                            *_LOW_RAM_X264_ARGS, str(narr_part_mp4),
+                        ],
+                        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    )
+                _normalize_video_clip_exact(
+                    c_mp4, char_part_mp4, w=target_w, h=target_h, fps=cfg.fps, exact_frames=n_fr_char
+                )
+                concat_list_p = clips_16_dir / f"scene_{sc.scene_index:03d}_split_concat.txt"
+                concat_list_p.write_text(
+                    f"file '{narr_part_mp4.resolve()}'\nfile '{char_part_mp4.resolve()}'\n",
+                    encoding="utf-8",
+                )
+                with _FFMPEG_ENCODE_LOCK:
+                    subprocess.run(
+                        [
+                            ffmpeg_sp, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list_p),
+                            "-c", "copy", str(out_mp4),
+                        ],
+                        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    )
+                narr_part_mp4.unlink(missing_ok=True)
+                char_part_mp4.unlink(missing_ok=True)
+                concat_list_p.unlink(missing_ok=True)
+            else:
+                _normalize_video_clip_exact(
+                    c_mp4, out_mp4, w=target_w, h=target_h, fps=cfg.fps, exact_frames=n_frames
+                )
+            p, src = out_mp4, "split_panel_plus_flow_omni_lipsync"
+        elif using_sewn_master and sewn_p is not None and not (sc.custom_asset_path and Path(sc.custom_asset_path).exists()):
             # Single-pass proportional slice directly from the sewn Google Flow master video (ZERO double-encode, ZERO drift!)
             seg_len = sewn_total_dur / float(max(1, total_scenes))
             seg_start = max(0.0, (sc.scene_index - 1) * seg_len)
@@ -3666,6 +3939,8 @@ def run_agent3_media_pipeline(
                 if not vp_sc.exists():
                     continue
                 for s_i, sg in enumerate(segs):
+                    if sg.get("is_native_lipsync"):
+                        continue
                     raw_spk = str(sg.get("raw_speaker") or sg.get("speaker") or "").strip().strip('"\'“”[]`')
                     txt_d = str(sg.get("text") or "").strip()
                     if not raw_spk or not txt_d or raw_spk.lower() in _narrator_set:
@@ -3750,6 +4025,11 @@ def run_agent3_media_pipeline(
     # STAGE 4: Topic-Matched Lyria Film Score + Frame-Synced Foley SFX + Smooth RMS Mixing (Zero Cut-Ting!)
     # ------------------------------------------------------------------
     effective_duck_db = float(bgm_duck_db) if bgm_duck_db is not None else float(cfg.bgm_duck_db)
+    effective_native_foley_db = (
+        float(native_foley_duck_db)
+        if native_foley_duck_db is not None
+        else float(getattr(cfg, "native_foley_duck_db", -10.0))
+    )
     database.upsert_job(
         job_id=f"{project_id}_bgm_mix",
         project_id=project_id,
@@ -3841,10 +4121,11 @@ def run_agent3_media_pipeline(
                     active_foley_db = -18.5
                     foley_kind = "events"
 
-            if active_foley is None:
+            if active_foley is None and sc.scene_index not in native_lipsync_scenes:
                 native_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_native.wav"
                 if native_f.exists() and native_f.stat().st_size > 2048:
                     active_foley = native_f
+                    active_foley_db = effective_native_foley_db
                     foley_kind = "native"
                 else:
                     synth_f = audio_dir / f"scene_{sc.scene_index:03d}_foley_cinema.wav"
@@ -4134,8 +4415,10 @@ def run_agent3_media_pipeline(
         )
 
         # ------------------------------------------------------------------
-        # STAGE 6: 9:16 Viral Hook Short (Strict 10s–20s Curiosity/Fear Teaser -> Full Video Funnel!)
+        # STAGE 6: 9:16 Companion Short (40–55s "80%-Payoff" Bridge Short on US channels; 12–20s Hook on Comic)
         # ------------------------------------------------------------------
+        short_hook_text = _resolve_short_hook_script(agent1, agent2, cfg, allow_llm=not is_zero_cost_mode)
+        is_bridge_short = len(short_hook_text.split()) >= 58
         database.upsert_job(
             job_id=f"{project_id}_assemble_9x16",
             project_id=project_id,
@@ -4144,27 +4427,27 @@ def run_agent3_media_pipeline(
             label=stage_defs[5][1],
             status="running",
             progress_pct=30,
-            message="Crafting 10–20s viral curiosity hook Short...",
+            message=("Crafting 45s 80%-payoff Bridge Short..." if is_bridge_short else "Crafting 10–20s viral curiosity hook Short..."),
         )
-        short_hook_text = _resolve_short_hook_script(agent1, agent2, cfg, allow_llm=not is_zero_cost_mode)
         raw_short_vo_wav = audio_dir / "shorts_hook_voice_raw.wav"
         short_vo_wav, raw_short_vo_dur, _ = synthesize_scene_voiceover(
             short_hook_text,
             short_hook_text,
             raw_short_vo_wav,
             language_tone=agent1.language_tone,
-            target_duration_sec=15.0,
+            target_duration_sec=(46.0 if is_bridge_short else 15.0),
             config=cfg,
             prefer_fast_local_tts=prefer_fast_local_tts,
             tts_engine_preference=tts_engine_preference,
             flow_mcp_url=flow_mcp_url,
-            delivery_mode="hook_climax_hype",
+            delivery_mode=("standard" if is_bridge_short else "hook_climax_hype"),
         )
-        # Strictly enforce 10.0s <= Short Duration <= 20.0s!
         fitted_short_vo_wav = audio_dir / "shorts_hook_voice_fit.wav"
-        short_vo_wav, fitted_vo_dur = _fit_wav_to_max_duration(short_vo_wav, fitted_short_vo_wav, max_sec=19.2)
-        min_short_frames = int(round(10.5 * cfg.fps))
-        max_short_frames = int(round(19.8 * cfg.fps))
+        eff_short_max_sec = 55.5 if is_bridge_short else 19.2
+        eff_short_min_sec = 32.0 if is_bridge_short else 10.5
+        short_vo_wav, fitted_vo_dur = _fit_wav_to_max_duration(short_vo_wav, fitted_short_vo_wav, max_sec=eff_short_max_sec)
+        min_short_frames = int(round(eff_short_min_sec * cfg.fps))
+        max_short_frames = int(round((eff_short_max_sec + 0.4) * cfg.fps))
         short_total_frames = max(
             min_short_frames,
             min(max_short_frames, int(math.ceil((fitted_vo_dur + 0.45) * cfg.fps))),

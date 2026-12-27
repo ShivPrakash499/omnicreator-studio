@@ -34,9 +34,11 @@ class ChannelVisualFormatTests(unittest.TestCase):
         self.assertIn("cool-ivory", prof["portrait_bg"].lower())
         self.assertNotIn("parchment", prof["portrait_bg"].lower())
 
-    def test_progressive_blueprint_only_for_corearc_and_vectorlab_not_meridian_or_macrocurve(self) -> None:
-        self.assertTrue(is_progressive_blueprint_theme("bytebytego_tech"))
-        self.assertTrue(is_progressive_blueprint_theme("blue3brown_science"))
+    def test_progressive_blueprint_disabled_for_realistic_2k_flow_backdrops(self) -> None:
+        # All 4 US channels now generate literal 2K realistic dark-cinema Flow MCP backdrops
+        # rather than flat #1B4F91 schematic blueprint mats.
+        self.assertFalse(is_progressive_blueprint_theme("bytebytego_tech"))
+        self.assertFalse(is_progressive_blueprint_theme("blue3brown_science"))
         self.assertFalse(is_progressive_blueprint_theme("wendover_geo"))
         self.assertFalse(is_progressive_blueprint_theme("plain_bagel_finance"))
 

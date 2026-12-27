@@ -687,8 +687,17 @@ def synthesize_dub_scene_wav(
             rate_str = lang_info.get("rate", "+4%")
 
             async def _run_edge(v_name: str) -> None:
-                comm = edge_tts.Communicate(text=clean_text, voice=v_name, rate=rate_str)
-                await comm.save(str(mp3_tmp))
+                for attempt in range(1, 6):
+                    mp3_tmp.unlink(missing_ok=True)
+                    try:
+                        comm = edge_tts.Communicate(text=clean_text, voice=v_name)
+                        await asyncio.wait_for(comm.save(str(mp3_tmp)), timeout=24.0)
+                        if mp3_tmp.exists() and mp3_tmp.stat().st_size > 256:
+                            return
+                    except Exception:
+                        if attempt == 5:
+                            raise
+                        await asyncio.sleep(0.65 * attempt)
 
             for v_name in (lang_info["edge_voice"], lang_info["edge_fallback"]):
                 try:
@@ -729,7 +738,7 @@ def _batch_synthesize_language_voice_pcm(
     lang_dir: Path,
     *,
     offline_only: bool = False,
-    tts_concurrency: int = 8,
+    tts_concurrency: int = 2,
 ) -> Tuple[np.ndarray, str]:
     """
     High-speed batch synthesizer for all scenes in one language:
@@ -749,19 +758,18 @@ def _batch_synthesize_language_voice_pcm(
             voices = (lang_info["edge_voice"], lang_info["edge_fallback"])
 
             async def _fetch_all() -> None:
-                sem = asyncio.Semaphore(max(1, int(tts_concurrency)))
+                sem = asyncio.Semaphore(max(1, min(3, int(tts_concurrency))))
 
                 async def _synth_text_once(txt: str, v_name: str, dst_p: Path) -> bool:
-                    for retry in range(2):
+                    for retry in range(5):
                         try:
-                            comm = edge_tts.Communicate(text=txt, voice=v_name, rate=rate_str)
-                            await asyncio.wait_for(comm.save(str(dst_p)), timeout=20.0)
+                            comm = edge_tts.Communicate(text=txt, voice=v_name)
+                            await asyncio.wait_for(comm.save(str(dst_p)), timeout=24.0)
                             if dst_p.exists() and dst_p.stat().st_size > 256:
                                 return True
                         except Exception:
                             dst_p.unlink(missing_ok=True)
-                            if retry == 0:
-                                await asyncio.sleep(0.25)
+                            await asyncio.sleep(0.65 * (retry + 1))
                     return False
 
                 async def _fetch_one(s_idx: int, raw_txt: str) -> None:

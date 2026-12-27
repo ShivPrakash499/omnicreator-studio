@@ -113,20 +113,28 @@ def _resolve_channel(cfg: OmniStudioConfig, db: OmniDatabase, query: str) -> Tup
         custom_url = str(ch.get("custom_url") or "")
         if q_low in (cid.lower(), title.lower(), custom_url.lower().lstrip("@")):
             return cid, title
+    q_bp = match_blueprint_for_channel("", q) or {}
+    q_bp_key = str(q_bp.get("blueprint_key") or "").lower()
     for ch in connected:
         cid = str(ch.get("channel_id") or "")
         title = str(ch.get("channel_title") or "")
         bp = match_blueprint_for_channel(cid, title) or {}
         bp_key = str(bp.get("blueprint_key") or "").lower()
         bp_name = str(bp.get("suggested_name") or "").lower()
-        if q_low in title.lower() or q_low == bp_key or q_low in bp_name:
+        if (
+            q_low in title.lower()
+            or title.lower() in q_low
+            or q_low == bp_key
+            or q_low in bp_name
+            or (q_bp_key and q_bp_key == bp_key)
+        ):
             return cid, title
     # Fallback to flagship blueprints even if OAuth token isn't connected
     for bp in FLAGSHIP_CHANNEL_BLUEPRINTS:
         bp_key = str(bp.get("blueprint_key") or "")
         bp_name = str(bp.get("suggested_name") or bp_key)
-        if q_low == bp_key.lower() or q_low in bp_name.lower():
-            return str(bp.get("channel_id") or bp_key), bp_name
+        if q_low == bp_key.lower() or q_low in bp_name.lower() or (q_bp_key and q_bp_key == bp_key.lower()):
+            return str(bp.get("default_channel_id") or bp.get("channel_id") or bp_key), bp_name
     raise ValueError(f"Could not match channel '{query}'. Connected channels: {[c.get('channel_title') for c in connected]}")
 
 
@@ -392,13 +400,18 @@ def cmd_attach_motion_js(args: argparse.Namespace, cfg: OmniStudioConfig, db: Om
     }
 
 
-def _parse_hero_indices(raw_spec: str, a2: Agent2Output) -> Optional[List[int]]:
+def _parse_hero_indices(raw_spec: str, a2: Agent2Output, *, max_clips: int = 10) -> Optional[List[int]]:
+    from backend.flow_mcp_bridge import _extract_scene_character_lipsync_line
+
     txt = (raw_spec or "").strip().lower()
     if not txt or txt == "auto":
         return None
     if txt in ("none", "0", "off"):
         return []
+    if txt == "all":
+        return [int(s.scene_index) for s in a2.scenes]
     out: List[int] = []
+    include_dialogue = False
     for tok in txt.split(","):
         t = tok.strip()
         if not t:
@@ -411,8 +424,20 @@ def _parse_hero_indices(raw_spec: str, a2: Agent2Output) -> Optional[List[int]]:
                 a2.scenes[int(len(a2.scenes) * 0.72)],
             )
             out.append(int(cl.scene_index))
+        elif t in ("dialogue", "lipsync", "characters"):
+            include_dialogue = True
         elif t.isdigit():
             out.append(int(t))
+    if include_dialogue and a2.scenes:
+        char_idxs = [int(s.scene_index) for s in a2.scenes if _extract_scene_character_lipsync_line(s) is not None]
+        cap = max(len(set(out)), int(max_clips or 10))
+        rem_slots = max(0, cap - len(set(out)))
+        cand_chars = [i for i in char_idxs if i not in out]
+        if len(cand_chars) <= rem_slots:
+            out.extend(cand_chars)
+        elif rem_slots > 0:
+            step_f = len(cand_chars) / float(rem_slots)
+            out.extend(cand_chars[min(len(cand_chars) - 1, int(k * step_f))] for k in range(rem_slots))
     return sorted(set(out))
 
 
@@ -427,7 +452,8 @@ def cmd_flow_hybrid(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDat
     pdir = _project_dir(cfg, args.project_id, a1.topic)
     custom_dir = pdir / "custom_assets"
     custom_dir.mkdir(parents=True, exist_ok=True)
-    hero_indices = [] if args.no_hero else _parse_hero_indices(args.hero_scenes, a2)
+    max_fc = int(getattr(args, "max_flow_clips", 8) or 8)
+    hero_indices = [] if args.no_hero else _parse_hero_indices(args.hero_scenes, a2, max_clips=max_fc)
     client = FlowMCPClient(base_url=(args.flow_url or "").strip() or DEFAULT_FLOW_MCP_URL)
 
     summary = run_flow_hybrid_cinema_pipeline(
@@ -558,6 +584,16 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         channel_title=ch_title,
         niche=a1.niche,
     )
+    intro_mode = str(getattr(args, "channel_intro", "auto") or "auto").strip().lower()
+    if intro_mode == "on":
+        eff_enable_intro = True
+    elif intro_mode == "off":
+        eff_enable_intro = False
+    else:
+        # Phase 2 US Retention Rule: skip mid-hook 4s brand bumper on cold-traffic US explainer channels;
+        # keep brand intro active on DharmaGatha comic storytelling.
+        eff_enable_intro = bool(defaults["is_comic_channel"])
+
     a3 = run_agent3_media_pipeline(
         project_id=args.project_id,
         agent1=a1,
@@ -567,6 +603,9 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         cinema_preset=(args.cinema_preset or "").strip() or defaults["cinema_preset"],
         bgm_preset=eff_bgm_preset,
         bgm_duck_db=eff_duck,
+        native_foley_duck_db=getattr(args, "native_foley_db", None),
+        narrator_speed=getattr(args, "narrator_speed", None),
+        enable_channel_intro=eff_enable_intro,
         enable_foley_sfx=True,
         burn_subtitles=not bool(args.no_subtitles),
         reuse_existing_clips=not bool(args.no_reuse),
@@ -1146,6 +1185,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_as.add_argument("--cinema-preset", default="")
     p_as.add_argument("--bgm-preset", default="")
     p_as.add_argument("--bgm-duck-db", type=float, default=None)
+    p_as.add_argument("--native-foley-db", type=float, default=None, help="Ducked dB level for native character reactions/giggles under Narrator (default -10.0 dB).")
+    p_as.add_argument("--narrator-speed", type=float, default=None, help="Pitch-preserving Narrator speech tempo multiplier (e.g. 1.10 or 1.15).")
+    p_as.add_argument(
+        "--channel-intro",
+        default="auto",
+        choices=["auto", "on", "off"],
+        help="Mid-hook channel logo bumper: 'auto' skips 4s bumper on cold-traffic US channels & keeps it on DharmaGatha.",
+    )
     p_as.add_argument("--extra-shorts", type=int, default=2)
     p_as.add_argument("--thumb-16x9", default="")
     p_as.add_argument("--thumb-9x16", default="")

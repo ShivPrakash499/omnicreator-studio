@@ -32,8 +32,8 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "blueprint_key": "core_arc",
         "default_channel_id": "studio_core_arc",
         "match_tokens": ("core arc", "corearc", "corestack", "stackarc", "bytearc"),
-        "current_name": "CoreArc Systems",
-        "suggested_name": "CoreArc Systems",
+        "current_name": "CoreArc System",
+        "suggested_name": "CoreArc System",
         "suggested_handle": "@CoreArcSystems",
         "alt_names": ["StackArc Visual", "ByteArc Lab"],
         "rename_reason": (
@@ -47,7 +47,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "country": "US",
         "default_niche": "AI & Future Tech",
         "default_language": "English (US · Tech & System Design — Fireship/ByteByteGo)",
-        "default_voice_id": "en-US-ChristopherNeural",
+        "default_voice_id": "en-US-AndrewMultilingualNeural",
         "default_voice_rate": "-1%",
         "default_bgm_preset": "💻 Crisp Tech & System Design Lo-Fi Pulse (ByteByteGo / Fireship Style)",
         "default_sfx_profile": "tech_ui",
@@ -62,7 +62,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_dub_languages": ["de-DE", "fr-FR", "es-ES", "it-IT", "pt-PT", "es-MX", "pt-BR", "hi-IN", "ta-IN", "te-IN", "bn-IN", "mr-IN"],
         "description": (
             "System Design, Distributed Architecture & AI Mechanics — visualized from first principles.\n\n"
-            "Every week on CoreArc Systems (formerly The CORE ARC), we dissect how modern internet-scale "
+            "Every week on CoreArc System, we dissect how modern internet-scale "
             "engineering actually works — from Stripe payment pipelines, Kafka event streams, and SQL B-Tree "
             "indexes to LLM Transformer attention matrices and distributed consensus — using crisp animated "
             "architecture diagrams with zero fluff.\n\n"
@@ -72,7 +72,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "keywords": (
             '"system design" "software architecture" "bytebytego style" "distributed systems" '
             '"ai mechanics" "llm attention explained" "coding animated" "backend engineering" '
-            '"cloud architecture" "corearc systems" "sql indexing" "kafka explained"'
+            '"cloud architecture" "corearc system" "corearc systems" "sql indexing" "kafka explained"'
         ),
         "profile_pic_prompt": (
             "Ultra-clean minimalist 1:1 circular-safe YouTube logo icon for 'CoreArc Systems' software architecture channel. "
@@ -229,7 +229,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "country": "US",
         "default_niche": "Science & Space",
         "default_language": "English (US · Science & Physics — 3Blue1Brown/Veritasium)",
-        "default_voice_id": "en-US-ChristopherNeural",
+        "default_voice_id": "en-US-BrianMultilingualNeural",
         "default_voice_rate": "-1%",
         "default_bgm_preset": "🔬 Curious Science & Piano Wonder (3Blue1Brown / Veritasium Style)",
         "default_sfx_profile": "science_lab",
@@ -319,7 +319,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "country": "US",
         "default_niche": "History & Geopolitics",
         "default_language": "English (US · Geopolitics & Essays — Wendover/PolyMatter)",
-        "default_voice_id": "en-US-ChristopherNeural",
+        "default_voice_id": "en-US-AndrewMultilingualNeural",
         "default_voice_rate": "-1%",
         "default_bgm_preset": "🗺️ Geopolitics & Business Essay (Wendover / PolyMatter Editorial Pulse)",
         "default_sfx_profile": "geo_documentary",
@@ -409,7 +409,7 @@ FLAGSHIP_CHANNEL_BLUEPRINTS: List[Dict[str, Any]] = [
         "default_niche": "Religious & Devotional",
         "default_language": "Hindi (Expressive Storytelling)",
         "default_voice_id": "hi-IN-MadhurNeural",
-        "default_voice_rate": "-2%",
+        "default_voice_rate": "+6%",
         "default_bgm_preset": "🪔 Indian Devotional & Bhakti (Bansuri Flute, Tanpura, Sitar & Strings)",
         "default_sfx_profile": "mythic_comic",
         "default_video_engine": "comic_motion_studio",

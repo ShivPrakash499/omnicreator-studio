@@ -129,14 +129,8 @@
         oCam.lookAt(0, 0.2, 0);
 
         const col = new THREE.Color(accentHex || '#f59e0b');
-        // Subtle 3D tilted perspective floor grid + floating luminous 3D particles & orbital glass arcs
-        const grid = new THREE.GridHelper(28, 22, col, new THREE.Color('#38bdf8'));
-        grid.position.set(0, -3.4, -4.0);
-        grid.material.opacity = 0.16;
-        grid.material.transparent = true;
-        oScene.add(grid);
-
-        const pCount = 85;
+        // Organic ambient 3D depth dust particles only (NO fixed blue floor grid or orbital ring!)
+        const pCount = 55;
         const pPos = new Float32Array(pCount * 3);
         for (let i = 0; i < pCount; i++) {
           pPos[i * 3 + 0] = (Math.sin(i * 12.9898) * 11.0);
@@ -145,16 +139,9 @@
         }
         const pGeo = new THREE.BufferGeometry();
         pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-        const pMat = new THREE.PointsMaterial({ color: col, size: 0.11, transparent: true, opacity: 0.55 });
+        const pMat = new THREE.PointsMaterial({ color: col, size: 0.09, transparent: true, opacity: 0.30 });
         const points = new THREE.Points(pGeo, pMat);
         oScene.add(points);
-
-        const ringGeo = new THREE.TorusGeometry(4.2, 0.018, 12, 96);
-        const ringMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.22 });
-        const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.position.set(0, -0.4, -5.5);
-        ring.rotation.x = Math.PI * 0.42;
-        oScene.add(ring);
 
         return (ctx, W, H, t, u) => {
           oCam.position.x = Math.sin(t * 0.35) * 0.65;
@@ -163,7 +150,6 @@
           oCam.lookAt(0, 0.1, -2.0);
           points.rotation.y = t * 0.06;
           points.position.y = Math.sin(t * 0.5) * 0.22;
-          ring.rotation.z = t * 0.22;
           threeOverlayRenderer.render(oScene, oCam);
           ctx.save();
           ctx.drawImage(threeOverlayRenderer.domElement, 0, 0, W, H);

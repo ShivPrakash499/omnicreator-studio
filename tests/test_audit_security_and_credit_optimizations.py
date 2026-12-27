@@ -134,7 +134,10 @@ class AuditHardeningAndCreditOptimizationTests(unittest.TestCase):
             # Validate top-level await script parses cleanly when wrapped in async def
             indented = "\n".join(f"    {ln}" for ln in wf_src.splitlines())
             ast.parse(f"async def _wf():\n{indented}\n")
-            self.assertIn('hero_model = str(args.get("hero_model") or "Veo 3.1 - Lite").strip()', wf_src)
+            self.assertIn(
+                'hero_model = str(args.get("hero_model") or ("Omni 1.2 Flash" if is_comic else "Veo 3.1 - Lite")).strip()',
+                wf_src,
+            )
 
     def test_channel_lyria_bgm_pool_caches_first_and_reuses_for_zero_api_calls(self) -> None:
         with tempfile.TemporaryDirectory() as td:

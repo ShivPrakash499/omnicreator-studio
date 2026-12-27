@@ -337,10 +337,14 @@ def upload_pending_studio_dubs(
                     sub_plan = dict(plan)
                     sub_plan["targets"] = pending_sub_langs
                     payload = _localization_payload(dub_man, role, sub_plan, with_captions=True, include_primary_captions=False)
+                    done_aud_for_sub = [
+                        lc for lc in pending_sub_langs if (st_tasks.get(lc) or {}).get("audio") == "done"
+                    ]
                     loc_res = push_youtube_localizations_and_captions(
                         vid,
                         payload,
                         default_language=yt_default_lang,
+                        push_titles_and_descriptions=bool(len(done_aud_for_sub) == len(pending_sub_langs)),
                         channel_id=ch_id or None,
                         config=cfg,
                         db=database,
@@ -530,18 +534,24 @@ def upload_pending_studio_dubs(
     fail_cnt = 0
     video_errors: List[str] = []
     detailed_items: List[Dict[str, Any]] = []
+    localizations_unlocked: List[Dict[str, Any]] = []
     for vr in parsed_res.get("videos") or []:
         if vr.get("error"):
             fail_cnt += 1
             video_errors.append(f"{vr.get('video_id')}: {vr.get('error')}")
+        newly_done_audio_by_pid_role: Dict[tuple, List[str]] = {}
         for it in vr.get("items") or []:
             st_val = str(it.get("status") or "failed")
             note_val = str(it.get("note") or "")
+            pid_it = str(it["project_id"])
+            role_it = str(it["role"])
+            lc_it = str(it["lang_code"])
+            item_it = str(it["item"])
             mark_studio_task(
-                str(it["project_id"]),
-                str(it["role"]),
-                str(it["lang_code"]),
-                str(it["item"]),
+                pid_it,
+                role_it,
+                lc_it,
+                item_it,
                 st_val,
                 note=note_val,
                 db=database,
@@ -549,10 +559,57 @@ def upload_pending_studio_dubs(
             detailed_items.append(it)
             if st_val == "done":
                 done_cnt += 1
+                if item_it == "audio":
+                    newly_done_audio_by_pid_role.setdefault((pid_it, role_it, str(vr.get("video_id") or "")), []).append(lc_it)
             elif st_val == "unavailable":
                 unavail_cnt += 1
             else:
                 fail_cnt += 1
+
+        # Automatically unlock translated YouTube Titles & Descriptions ONLY for languages whose `.m4a` dubbed audio succeeded!
+        for (pid_u, role_u, vid_u), _new_lcs in newly_done_audio_by_pid_role.items():
+            try:
+                rec_u = database.get_project(pid_u) or {}
+                pdir_u_raw = Path(str((rec_u.get("agent3_data") or {}).get("project_dir") or ""))
+                pdir_u = pdir_u_raw if pdir_u_raw.is_absolute() else (_REPO_ROOT / pdir_u_raw)
+                if not vid_u or not pdir_u.is_dir():
+                    continue
+                pub_u = load_publish_manifest(pdir_u)
+                dub_u = load_project_dub_manifest(pdir_u)
+                a1_u = rec_u.get("agent1_data") or {}
+                ch_id_u = str(rec_u.get("target_channel_id") or pub_u.get("channel_id") or "").strip()
+                yt_def_u = infer_youtube_default_language(str(a1_u.get("language_tone") or "English"))
+                plan_u = pub_u.get("plan") or resolve_channel_localization_plan(
+                    ch_id_u,
+                    str(rec_u.get("target_channel_title") or pub_u.get("channel_title") or ""),
+                    language_tone=str(a1_u.get("language_tone") or "English"),
+                    niche=str(a1_u.get("niche") or "Education"),
+                )
+                v_ent_u = next((ve for ve in (pub_u.get("videos") or []) if ve.get("video_id") == vid_u or ve.get("role") == role_u), None) or {}
+                all_done_aud_langs = [
+                    lc for lc, tk in (v_ent_u.get("studio_tasks") or {}).items()
+                    if not tk.get("is_primary") and tk.get("audio") == "done"
+                ]
+                if all_done_aud_langs:
+                    loc_u = push_youtube_localizations_and_captions(
+                        vid_u,
+                        _localization_payload(dub_u, role_u, plan_u, with_captions=False),
+                        default_language=yt_def_u,
+                        selected_lang_codes=all_done_aud_langs,
+                        push_titles_and_descriptions=True,
+                        channel_id=ch_id_u or None,
+                        config=cfg,
+                        db=database,
+                    )
+                    if loc_u.get("localizations_pushed"):
+                        localizations_unlocked.append({
+                            "project_id": pid_u,
+                            "role": role_u,
+                            "video_id": vid_u,
+                            "languages": loc_u["localizations_pushed"],
+                        })
+            except Exception as loc_exc:
+                logger.warning("Post-dub localization unlock skipped for %s (%s): %s", vid_u, role_u, loc_exc)
 
     _report(100, f"Studio upload complete: {done_cnt} uploaded, {unavail_cnt} unavailable, {fail_cnt} failed.")
     err_suffix = f" Errors: {'; '.join(video_errors[:3])}" if video_errors else ""

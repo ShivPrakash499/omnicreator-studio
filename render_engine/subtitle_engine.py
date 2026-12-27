@@ -19,7 +19,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.config import TRANSCRIBE_MODEL, OmniStudioConfig, call_interaction_with_fallback, enforce_deity_honorifics, get_genai_client
+from backend.config import (
+    TRANSCRIBE_MODEL,
+    OmniStudioConfig,
+    call_interaction_with_fallback,
+    enforce_deity_honorifics,
+    get_genai_client,
+    is_narrator_speaker,
+    naturalize_character_dialogue,
+)
 
 logger = logging.getLogger("omni_studio.subtitle_engine")
 
@@ -47,8 +55,9 @@ def extract_multi_speaker_word_timestamps(
     timed: List[TimedWord] = []
     for seg in speaker_segments or []:
         spk = str(seg.get("speaker") or "").strip()
+        raw_spk = str(seg.get("raw_speaker") or spk).strip()
         col = str(seg.get("color_ass") or "&H0060D8FF").strip()
-        clean = _clean_spoken_text(str(seg.get("text") or ""))
+        clean = _clean_spoken_text(str(seg.get("text") or ""), speaker=raw_spk)
         words = [w for w in clean.split() if w]
         if not words:
             continue
@@ -99,13 +108,16 @@ def _strip_speaker_prefix(text: str) -> str:
     return " ".join(lines_out)
 
 
-def _clean_spoken_text(text: str) -> str:
+def _clean_spoken_text(text: str, *, speaker: str = "") -> str:
     cleaned = _strip_speaker_prefix(text)
     cleaned = re.sub(r"<break[^>]*/>", " ", cleaned)
     cleaned = re.sub(r"<(?:short\s+|long\s+)?pause>", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[[^\]]+\]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    cleaned = enforce_deity_honorifics(cleaned)
+    if is_narrator_speaker(speaker):
+        cleaned = enforce_deity_honorifics(cleaned)
+    else:
+        cleaned = naturalize_character_dialogue(cleaned, speaker=speaker)
     return cleaned
 
 

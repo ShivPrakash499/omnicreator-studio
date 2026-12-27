@@ -754,8 +754,16 @@ def run_agent1_seo_and_storyboard(
                 if allow_cast
                 else f"8. NARRATOR-ONLY CHANNEL: Leave BOTH `character_bible` and `character_anchor_prompt` strictly as empty strings \"\" (zero recurring characters or hosts on this channel).\n"
             )
-            + f"9. {'SHORT HOOK (`short_hook_script`): Write a razor-sharp 15–25 word opening punchline for this standalone Short (do NOT mention clicking a separate long video).' if is_short_only else 'CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`): Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in ' + language_tone + ' that stops viewers from scrolling and directs them to the full video link in the description right now!'}\n"
-            f"Return STRICT JSON matching the Agent1Output schema."
+            + (
+                "9. SHORT HOOK (`short_hook_script`): Write a razor-sharp 15–25 word opening punchline for this standalone Short (do NOT mention clicking a separate long video).\n"
+                if is_short_only
+                else (
+                    f"9. CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`): Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in {language_tone} that stops viewers from scrolling and directs them to the full video link in the description right now!\n"
+                    if ("hindi" in (language_tone or "").lower() or "hinglish" in (language_tone or "").lower())
+                    else f"9. CRITICAL — 45-SECOND '80%-PAYOFF' BRIDGE SHORT SCRIPT (`short_hook_script`): Write a natural conversational 95 to 122 word (~42–50s spoken aloud) script in {language_tone} using natural contractions ('here\\'s', 'doesn\\'t', 'you\\'d'): open with a 6s everyday paradox question, deliver ONE complete plain-English 'aha!' answer in 30s so viewers feel rewarded and subscribe, then tease 1 deeper twist and end with: 'Tap the full breakdown linked right above the title to see the rest.'\n"
+                )
+            )
+            + f"Return STRICT JSON matching the Agent1Output schema."
         )
 
         models_chain = get_frontier_models_chain(prefer="carbon")

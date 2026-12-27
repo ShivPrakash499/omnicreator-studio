@@ -554,7 +554,7 @@ export function drawChannelBackdrop(ctx, W, H, t, themeId = 'bytebytego_tech', b
   const th = getTheme(themeId);
   // Render Flow 2K / Nano Banana topic backdrop for ALL channels (including CoreArc Systems!)
   if (backdropImg) {
-    const drew = drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, { scrim: 0.36, vignette: 0.34 });
+    const drew = drawNanoBananaBackdrop(ctx, W, H, t, u, backdropImg, { scrim: 0.22, vignette: 0.28 });
     if (drew) {
       if (typeof threeOverlayFn === 'function') {
         threeOverlayFn(ctx, W, H, t, u);
@@ -737,6 +737,12 @@ export function drawLabeledArrow(ctx, x1, y1, x2, y2, label = '', color = null, 
     ctx.moveTo(midPt.x - 9, midPt.y - 9); ctx.lineTo(midPt.x + 9, midPt.y + 9);
     ctx.moveTo(midPt.x + 9, midPt.y - 9); ctx.lineTo(midPt.x - 9, midPt.y + 9);
     ctx.stroke();
+    if (label) {
+      const txt = String(label).trim().slice(0, 30);
+      ctx.font = '800 18px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      drawNaturalText(ctx, txt, midPt.x, midPt.y - 36, '#fecdd3', 300);
+    }
   } else if (label && p > 0.35) {
     const isMostlyHoriz = Math.abs(y2 - y1) < 42 && Math.abs(curveY) < 14;
     const lblY = isMostlyHoriz ? midPt.y - 28 : midPt.y;

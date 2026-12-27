@@ -438,19 +438,39 @@ def publish_project_everywhere(
         if not is_short:
             entry["end_screen_tasks"] = {"end_screen": "pending", "i_card": "pending"}
         try:
-            loc = push_youtube_localizations_and_captions(
-                out.video_id,
-                _localization_payload(dub_man, role, plan, with_captions=api_captions),
-                default_language=yt_lang,
-                channel_id=ch_id,
-                config=cfg,
-                db=database,
-            )
-            entry["api"] = {k: loc.get(k) for k in ("localizations_pushed", "captions_uploaded", "captions_need_reauth", "message")}
-            for yc in loc.get("captions_uploaded") or []:
-                for t in entry["studio_tasks"].values():
-                    if t.get("youtube_code") == yc:
-                        t["subtitle"] = "done_api"
+            # Never expose translated foreign titles/descriptions before their `.m4a` dubbed audio
+            # tracks are live in YouTube Studio (prevents 3-second bounce from non-English clickers!).
+            done_audio_langs = [
+                lc
+                for lc, t in (entry["studio_tasks"] or {}).items()
+                if not t.get("is_primary") and t.get("audio") == "done"
+            ]
+            if done_audio_langs or api_captions:
+                loc = push_youtube_localizations_and_captions(
+                    out.video_id,
+                    _localization_payload(dub_man, role, plan, with_captions=api_captions),
+                    default_language=yt_lang,
+                    selected_lang_codes=done_audio_langs if (done_audio_langs and not api_captions) else None,
+                    push_titles_and_descriptions=bool(done_audio_langs),
+                    channel_id=ch_id,
+                    config=cfg,
+                    db=database,
+                )
+                entry["api"] = {
+                    **{k: loc.get(k) for k in ("localizations_pushed", "captions_uploaded", "captions_need_reauth", "message")},
+                    "localizations_deferred_until_audio_dub": not bool(done_audio_langs),
+                }
+                for yc in loc.get("captions_uploaded") or []:
+                    for t in entry["studio_tasks"].values():
+                        if t.get("youtube_code") == yc:
+                            t["subtitle"] = "done_api"
+            else:
+                entry["api"] = {
+                    "localizations_pushed": [],
+                    "captions_uploaded": [],
+                    "localizations_deferred_until_audio_dub": True,
+                    "message": "Deferred translated titles/descriptions until YouTube Studio dubbed .m4a audio tracks are attached.",
+                }
         except Exception as exc:
             entry["api"] = {"error": str(exc)[:300]}
         videos.append(entry)

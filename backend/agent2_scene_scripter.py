@@ -41,7 +41,9 @@ from backend.config import (
     get_niche_profile,
     is_character_cast_channel,
     is_comic_visual_preset,
+    is_narrator_speaker,
     is_stylized_animation_preset,
+    naturalize_character_dialogue,
     parse_characters_from_bible,
     resolve_current_model,
 )
@@ -68,7 +70,7 @@ def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
             + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — BYTEBYTEGO / FIRESHIP (TECHNICAL & AI EXPLAINER):\n"
             "  - Cadence: Crisp, authoritative tech explainer at ~145 WPM. Short, sharp 10–14 word sentences with zero fluff.\n"
             "  - Structure: Open with a concrete engineering failure or performance mystery, trace the exact mechanism step by step, then reveal the design fix.\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` right after numbered steps and right before key architectural reveals.\n"
+            "  - Conversational Flow: Write smooth, natural multi-sentence American English with everyday contractions ('here\\'s', 'doesn\\'t', 'you\\'d') and ZERO artificial `<break>` tags.\n"
             "  - Concrete Anchors: Use exact numbers, latencies, throughput, and sharp labels ('90% Idle Chip', '1 Word at a Time', '10× Cheaper', 'Double-Charge Guard').\n"
             "  - `on_screen_callout`: Strictly 2–4 sharp words (e.g., '90% Idle Chip', 'One Word at a Time', 'Cache Hit').\n\n"
         )
@@ -78,7 +80,7 @@ def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
             + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — THE PLAIN BAGEL / HUMPHREY YANG (FINANCE & MACRO):\n"
             "  - Cadence: Calm, trustworthy North American financial educator at ~142 WPM. Zero hype.\n"
             "  - Structure: Anchor every rule in ONE concrete scenario ('Compare Alex and Sam, both age 55...'). Translate tax/policy codes into clear everyday dollar impact.\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before surprising dollar comparisons or tradeoff reveals.\n"
+            "  - Conversational Flow: Write smooth, calm multi-sentence North American English with natural contractions ('here\\'s', 'doesn\\'t', 'you\\'d') and ZERO artificial `<break>` tags.\n"
             "  - Concrete Anchors: Side-by-side dollar outcomes and simple percentages ('$500/Month → $1.04M', 'Pay Tax Now vs. Later', '$4,000 Raise Cliff').\n"
             "  - `on_screen_callout`: Strictly 2–4 crisp words (e.g., 'Tax-Free Growth', '$4,000 Pay Cliff', 'Hidden Tax Trap').\n\n"
         )
@@ -88,7 +90,7 @@ def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
             + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — VERITASIUM / REAL ENGINEERING / JARED OWEN (3D ENGINEERING & SCIENCE):\n"
             "  - Cadence: Curious, authoritative storyteller at ~142 WPM. Build physical intuition part by part so viewers see exactly how the system works.\n"
             "  - Structure: Contrast expectation against real physics/engineering ('On Earth, gravity pools fuel at the bottom of a tank. In orbit, it floats in weightless bubbles.').\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.5s\"/>` in `ssml_voice_cues` right before aha-moment cutaway reveals.\n"
+            "  - Conversational Flow: Write smooth, curious multi-sentence STEM storytelling with natural contractions ('here\\'s', 'doesn\\'t', 'you\\'d') and ZERO artificial `<break>` tags.\n"
             "  - Concrete Anchors: Real physical forces, temperatures, speeds, and concise mechanism names ('Thermal Fade', 'Vented Rotor', 'Hydraulic Clamp').\n"
             "  - `on_screen_callout`: Strictly 2–4 sharp visual words (e.g., 'Floating Fuel Blobs', 'Vented Rotor Cooling', 'Hydraulic Clamp').\n\n"
         )
@@ -98,7 +100,7 @@ def _channel_narration_craft_guide(agent1: Agent1Output) -> str:
             + "REFERENCE CHANNEL VOICE & SCRIPT CRAFT — WENDOVER PRODUCTIONS / REALLIFELORE / VOX (GLOBAL DOCUMENTARY):\n"
             "  - Cadence: Crisp, engaging documentary narrator at ~145 WPM. Connect geography, economics, and engineering via sharp cause-and-effect sentences.\n"
             "  - Structure: Lead with one unforgettable contrast ('A melting ocean shortcut cuts 2 weeks off Asia-to-Europe shipping — yet almost no giant cargo ships dare use it.').\n"
-            "  - Visual-Settle Pauses: Place `<break time=\"0.45s\"/>` in `ssml_voice_cues` on map zooms, route reveals, and cost surprises.\n"
+            "  - Conversational Flow: Write smooth, investigative documentary English with natural contractions ('here\\'s', 'doesn\\'t', 'you\\'d') and ZERO artificial `<break>` tags.\n"
             "  - Concrete Anchors: Clear distances, transit days, capacities, and cost ratios ('14 Days Faster', '3-Meter Solid Ice', '90% of World Chips').\n"
             "  - `on_screen_callout`: Strictly 2–4 crisp cartographic words (e.g., '14 Days Faster', '3-Meter Ice Wall', 'Two-Speed Ocean').\n\n"
         )
@@ -480,7 +482,7 @@ def _repair_repeated_scenes_with_llm(
         + "\n\nREWRITE ONLY THESE FLAGGED SCENES so each scene bridges smoothly from `prev_scene_text` to `next_scene_text` "
         f"with 100% FRESH, NON-REPEATING narrative progression matching its `locked_beat_phase`:\n"
         + ("- Preserve multi-speaker `dialogue_lines` (`speaker`, `text`, `emotion`, `voice_archetype`) matching `voiceover_text`.\n" if enable_multi_speaker else "")
-        + "- REVERENT DEITY HONORIFICS (for devotional/mythology topics): ALWAYS address deities respectfully (`Shri Krishna` / `Bal Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma`, `Indra Dev`, `Bhagwan Vishnu`, `Maa Durga`, `Shri Ganesh`) — NEVER use bare deity first names.\n"
+        + "- REVERENT DEITY HONORIFICS (Narrator & Callouts ONLY — Keep Character Dialogue Natural!): In `Narrator` narration and `on_screen_callout`, ALWAYS address deities respectfully (`Shri Krishna` / `Bal Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma`, `Indra Dev`, `Bhagwan Vishnu`, `Maa Durga`, `Shri Ganesh`). Inside character `dialogue_lines`, keep family/age relationships natural — Maa Yashoda, Nand Baba, elder brother Balarama, and friends naturally call little Krishna `कान्हा` or `लल्ला` (NEVER `कान्हा जी`)!\n"
         + "- STRICTLY ZERO subscribe/outro/moral-wrapup CTAs unless `locked_beat_phase` is `'Outro_CTA'` or `'Micro_Retention_Loop'`!\n"
         + f"Flagged scenes JSON:\n{json.dumps(repair_targets, ensure_ascii=False)}\n"
         f"Return STRICT JSON matching the schema."
@@ -806,7 +808,11 @@ def run_agent2_scene_scripting(
                 f"Rewrite and elevate these {len(slice_scenes)} consecutive scenes (indices {slice_scenes[0].scene_index} to {slice_scenes[-1].scene_index}) "
                 f"into breathtaking, filmable, high-retention {'9:16 VERTICAL YOUTUBE SHORT cinema (fast 4-7 second cuts, centered vertical portrait framing, zero filler)' if is_short_only else 'cinema (8-12 seconds each)'}:\n"
                 f"1. `voiceover_text`: Natural, punchy, human-paced non-repetitive narration ({vo_lang_rule}; {'~12-17 spoken words per 5-6s vertical Short scene so it feels electric and complete inside the Short' if is_short_only else '~18-26 spoken words per 10s scene matching ~150 WPM with natural visual-settle breathing room'}).\n"
-                f"   - **SCENE 1 COLD-OPEN HOOK RULE (CRITICAL — DISTINCT FROM MAIN CONTENT!):** For `scene_index == 1` (`Visual_Hook_0_45s`), NEVER read like the start of Chapter 1! Open with a high-energy, provocative highlight + curiosity question + persuasive trailer hook that makes viewers stay until the climax! Right after Scene 1 finishes, the Channel Theme Intro plays — then Scene 2 begins the actual deep dive.\n"
+                + (
+                    "   - **SCENE 1 COLD-OPEN HOOK RULE (CRITICAL — DISTINCT FROM MAIN CONTENT!):** For `scene_index == 1` (`Visual_Hook_0_45s`), NEVER read like the start of Chapter 1! Open with a high-energy, provocative highlight + curiosity question + persuasive trailer hook that makes viewers stay until the climax! Right after Scene 1 finishes, the Channel Theme Intro plays — then Scene 2 begins the actual deep dive.\n"
+                    if ("hindi" in (agent1.language_tone or "").lower() or "hinglish" in (agent1.language_tone or "").lower())
+                    else "   - **SCENE 1 COLD-OPEN HOOK RULE (ZERO LOGO INTERRUPTION):** For `scene_index == 1` (`Visual_Hook_0_45s`), open immediately with a surprising everyday paradox contrast and hook question that transitions seamlessly straight into Scene 2's visual proof with zero commercial intro delay.\n"
+                )
                 + (
                     ""
                     if is_short_only
@@ -815,7 +821,7 @@ def run_agent2_scene_scripting(
                         "weave ONE natural Subscribe & Bell callout ('If you are liking the video and would like to support us, please subscribe and hit the bell button so you get notified for the next episode!' — or authentic Hindi equivalent for Hindi videos), "
                         "a constructive topic question for the comments, AND a natural top-right **`i` button** related-video cue.\n"
                         "   - **CLIMAX PERSUASIVE PEAK & MORAL:** On `Climax_Aha` scenes, elevate writing into gripping, high-conviction dramatic emphasis that rewards staying until the reveal — AND for Religious & Devotional / DharmaGatha / mythology stories, explicitly deliver a warm, memorable **Moral of the Story / जीवन की सीख** right inside the climax!\n"
-                        "   - **REVERENT DEITY HONORIFICS RULE (MANDATORY FOR DEVOTIONAL / MYTHOLOGY):** Across ALL spoken narration, character dialogue, subtitles, and `on_screen_callout` tags, ALWAYS address deities with respectful honorifics — `Shri Krishna` / `Bal Shri Krishna` / `Bhagwan Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma` / `ब्रह्मा जी`, `Indra Dev` / `देवराज इंद्र`, `Bhagwan Vishnu` / `भगवान विष्णु`, `Maa Durga` / `माँ दुर्गा`, `Shri Ganesh` / `गणेश जी`. NEVER refer to any deity casually by a bare first name alone.\n"
+                        "   - **REVERENT DEITY HONORIFICS RULE (NARRATOR & METADATA ONLY — NATURAL IN-STORY DIALOGUE!):** In ALL `Narrator` lines and `on_screen_callout` tags, ALWAYS address deities with respectful honorifics — `Shri Krishna` / `Bal Shri Krishna` / `Bhagwan Shri Krishna` / `श्रीकृष्ण` / `कान्हा जी`, `Shri Ram` / `प्रभु श्रीराम`, `Shri Hanuman` / `हनुमान जी`, `Bhagwan Shiv` / `महादेव`, `Shri Balarama` / `बलराम जी`, `Radha Rani` / `राधा रानी`, `Maa Yashoda` / `माँ यशोदा`, `Lord Brahma` / `ब्रह्मा जी`, `Indra Dev` / `देवराज इंद्र`, `Bhagwan Vishnu` / `भगवान विष्णु`, `Maa Durga` / `माँ दुर्गा`, `Shri Ganesh` / `गणेश जी`. Inside in-story character `dialogue_lines`, keep interpersonal family/age relationships natural: parents and elders (`Maa Yashoda`, `Nand Baba`), older brother `Shri Balarama`, and boyhood friends naturally call him `कान्हा` or `लल्ला` — NEVER `कान्हा जी`!\n"
                     )
                 )
                 + f"2. `ssml_voice_cues`: Exact same spoken narration words enhanced with {ssml_style_desc} and explicit `<break time=\"0.45s\"/>` (or `0.6s`) visual-settle pauses after chapter openers and right before key reveals, analogies, or diagram pivots.\n"
@@ -933,13 +939,38 @@ def run_agent2_scene_scripting(
         )
         if _is_devotional_ctx:
             for sc in enriched_scenes:
-                sc.voiceover_text = enforce_deity_honorifics(sc.voiceover_text, include_english_ram=True)
-                sc.ssml_voice_cues = enforce_deity_honorifics(sc.ssml_voice_cues, include_english_ram=True)
                 sc.on_screen_callout = enforce_deity_honorifics(sc.on_screen_callout, include_english_ram=True)
                 if sc.dialogue_lines:
+                    rebuilt_vo_parts: List[str] = []
                     for dl in sc.dialogue_lines:
-                        if isinstance(dl, dict) and dl.get("text"):
-                            dl["text"] = enforce_deity_honorifics(str(dl["text"]), include_english_ram=True)
+                        if isinstance(dl, dict):
+                            spk_d = str(dl.get("speaker") or "Narrator")
+                            txt_d = str(dl.get("text") or "")
+                            if txt_d:
+                                fixed_d = (
+                                    enforce_deity_honorifics(txt_d, include_english_ram=True)
+                                    if is_narrator_speaker(spk_d)
+                                    else naturalize_character_dialogue(txt_d, speaker=spk_d)
+                                )
+                                dl["text"] = fixed_d
+                                rebuilt_vo_parts.append(fixed_d)
+                        else:
+                            spk_d = str(getattr(dl, "speaker", "Narrator") or "Narrator")
+                            txt_d = str(getattr(dl, "text", "") or "")
+                            if txt_d:
+                                fixed_d = (
+                                    enforce_deity_honorifics(txt_d, include_english_ram=True)
+                                    if is_narrator_speaker(spk_d)
+                                    else naturalize_character_dialogue(txt_d, speaker=spk_d)
+                                )
+                                dl.text = fixed_d
+                                rebuilt_vo_parts.append(fixed_d)
+                    if rebuilt_vo_parts:
+                        sc.voiceover_text = " ".join(rebuilt_vo_parts)
+                        sc.ssml_voice_cues = sc.voiceover_text
+                else:
+                    sc.voiceover_text = enforce_deity_honorifics(sc.voiceover_text, include_english_ram=True)
+                    sc.ssml_voice_cues = enforce_deity_honorifics(sc.ssml_voice_cues, include_english_ram=True)
         return Agent2Output(
             topic=agent1.topic,
             niche=agent1.niche,

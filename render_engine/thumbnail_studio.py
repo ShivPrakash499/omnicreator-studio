@@ -450,53 +450,24 @@ def _apply_high_ctr_typography_overlay(
             _draw_bold_outlined_text(canvas, (max(54, (w - st_w) // 2), h - 380), strap_txt, f_strap, fill_rgba=(255, 224, 52, 255), stroke_width=6)
         return canvas
 
-    # --- 16:9 SPLIT-SCREEN MODE (e.g. "STATIC → AI ART", "DAY 1 → GENIUS", "ROTH vs 401K") ---
+    # --- 16:9 MOBILE-FIRST HIGH-CTR MODE (NO floating center arrow over maps, NO tiny bottom pill!) ---
+    # Note: Previously `_split_headline_sides` placed tiny words in opposite top corners and stamped a
+    # floating 150px yellow `→` dead-center at (960, 520), which landed on random countries on map thumbnails!
+    # Instead, stack `A →` (white) + `B` (gold) cleanly in giant 168px mobile-legible left-column type,
+    # leaving the right focal subject / map 100% clean and unobstructed.
     split_parts = _split_headline_sides(headline)
-    if split_parts and not include_creator_avatar:
-        left_lbl, right_lbl, mid_tok = split_parts
-        draw_sp = ImageDraw.Draw(canvas, "RGBA")
-
-        def _fit_split(txt: str, max_w: int = 760, start_sz: int = 136, min_sz: int = 64) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-            sz = start_sz
-            while sz > min_sz:
-                fnt = _load_bold_font(sz, text=txt)
-                if draw_sp.textbbox((0, 0), txt, font=fnt)[2] <= max_w:
-                    return fnt
-                sz -= 6
-            return _load_bold_font(min_sz, text=txt)
-
-        f_l = _fit_split(left_lbl)
-        f_r = _fit_split(right_lbl)
-        r_w = draw_sp.textbbox((0, 0), right_lbl, font=f_r)[2]
-        # Generous safe padding so letters stay cleanly away from subject faces/heads
-        _draw_bold_outlined_text(canvas, (64, 46), left_lbl, f_l, fill_rgba=(255, 255, 255, 255), stroke_width=12)
-        _draw_bold_outlined_text(canvas, (max(w // 2 + 44, w - r_w - 64), 46), right_lbl, f_r, fill_rgba=(56, 224, 255, 255), stroke_width=12)
-        f_mid = _load_bold_font(150 if mid_tok == "→" else 112, text=mid_tok)
-        mb = draw_sp.textbbox((0, 0), mid_tok, font=f_mid)
-        mw, mh = mb[2] - mb[0], mb[3] - mb[1]
-        _draw_bold_outlined_text(
-            canvas,
-            ((w - mw) // 2, (h - mh) // 2 - 20),
-            mid_tok,
-            f_mid,
-            fill_rgba=(255, 214, 28, 255),
-            stroke_width=10,
-        )
-        return canvas
-
-    # --- 16:9 STANDARD CLEAN MODE (NO pink badge, NO purple pill — just bold outlined 2–4 words!) ---
     scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     s_draw = ImageDraw.Draw(scrim, "RGBA")
     if not include_creator_avatar or creator_side == "right":
-        for x in range(int(w * 0.48)):
-            a = int(125 * (1.0 - (x / float(w * 0.48)) ** 1.5))
+        for x in range(int(w * 0.50)):
+            a = int(150 * (1.0 - (x / float(w * 0.50)) ** 1.45))
             s_draw.line([(x, 0), (x, h)], fill=(5, 8, 16, a))
         text_x = 76
-        max_text_w = int(w * 0.48) - 76
+        max_text_w = int(w * 0.49) - 76
     else:
         for x in range(int(w * 0.46), w):
             ratio = (x - int(w * 0.46)) / float(w - int(w * 0.46))
-            a = int(125 * (ratio ** 0.7))
+            a = int(145 * (ratio ** 0.7))
             s_draw.line([(x, 0), (x, int(h * 0.56))], fill=(5, 8, 16, a))
         text_x = int(w * 0.49)
         max_text_w = w - text_x - 60
@@ -517,16 +488,21 @@ def _apply_high_ctr_typography_overlay(
         draw.text((text_x + 26, 68), badge_text, fill=(255, 255, 255, 255), font=f_badge)
         y_l1 = 154
 
-    words = [w_tok for w_tok in headline.strip().split() if w_tok][:5]
-    if not _contains_devanagari(headline):
-        words = [w_tok.upper() for w_tok in words]
-    if len(words) <= 1:
-        line1, line2 = (words[0] if words else "HOW IT WORKS"), ""
-    elif len(words) == 2:
-        line1, line2 = words[0], words[1]
+    if split_parts and not include_creator_avatar:
+        left_lbl, right_lbl, mid_tok = split_parts
+        line1 = f"{left_lbl} {mid_tok}".strip()
+        line2 = right_lbl
     else:
-        mid = (len(words) + 1) // 2
-        line1, line2 = " ".join(words[:mid]), " ".join(words[mid:])
+        words = [w_tok for w_tok in headline.strip().split() if w_tok][:5]
+        if not _contains_devanagari(headline):
+            words = [w_tok.upper() for w_tok in words]
+        if len(words) <= 1:
+            line1, line2 = (words[0] if words else "HOW IT WORKS"), ""
+        elif len(words) == 2:
+            line1, line2 = words[0], words[1]
+        else:
+            mid = (len(words) + 1) // 2
+            line1, line2 = " ".join(words[:mid]), " ".join(words[mid:])
 
     def _fit_font(text_line: str, start_sz: int = 164, min_sz: int = 64) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         sz = start_sz

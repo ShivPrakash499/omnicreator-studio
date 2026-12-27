@@ -37,10 +37,10 @@ class ChannelBlueprintsTests(unittest.TestCase):
         self.assertEqual(len(self.db.list_channel_profiles()), 5)
 
         expected_map = {
-            "core_arc": ("CoreArc Systems", "en-US-ChristopherNeural", "tech_ui", "US", 4, 12),
+            "core_arc": ("CoreArc System", "en-US-AndrewMultilingualNeural", "tech_ui", "US", 4, 12),
             "trading_titans": ("MacroCurve Finance", "en-US-BrianMultilingualNeural", "finance_editorial", "US", 4, 12),
-            "topperlab": ("VectorLab 3D", "en-US-ChristopherNeural", "science_lab", "US", 4, 12),
-            "historic": ("Meridian Brief", "en-US-ChristopherNeural", "geo_documentary", "US", 4, 12),
+            "topperlab": ("VectorLab 3D", "en-US-BrianMultilingualNeural", "science_lab", "US", 4, 12),
+            "historic": ("Meridian Brief", "en-US-AndrewMultilingualNeural", "geo_documentary", "US", 4, 12),
             "dharmagatha": ("DharmaGatha (धर्मगाथा)", "hi-IN-MadhurNeural", "mythic_comic", "IN", 5, 8),
         }
 

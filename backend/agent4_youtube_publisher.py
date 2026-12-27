@@ -57,11 +57,13 @@ _LEGACY_CHANNEL_RENAMES: Dict[str, str] = {
     "topperlab 3d": "VectorLab 3D",
     "topperlab": "VectorLab 3D",
     "historic": "Meridian Brief",
+    "the core arc": "CoreArc System",
+    "corearc systems": "CoreArc System",
 }
 _CANONICAL_CHANNEL_BY_ID: Dict[str, Tuple[str, str]] = {
     "UCSgIxfNl4oZa_2lwLAN9FZw": ("DharmaGatha (धर्मगाथा)", "@dharmagathaepic"),
     "UCScMS_zhwD_MHYvmxJRcFMg": ("MacroCurve Finance", "@macrocurvefinance"),
-    "UCatnQJXRLzEub2ee_WeJuHw": ("THE CORE ARC", "@corearcsystems"),
+    "UCatnQJXRLzEub2ee_WeJuHw": ("CoreArc System", "@corearcsystems"),
     "UCuYzy1OoXmzIdjRP8cgUmRw": ("VectorLab 3D", "@vectorlab3d"),
     "UCnayJjtG-gXpnFKbXw7N03w": ("Meridian Brief", "@meridianbrief-shift"),
 }
@@ -1372,6 +1374,8 @@ def _resumable_upload_via_googleapiclient(
     video_path: Path,
     body: Dict[str, Any],
     progress_cb: Callable[[int, str], None],
+    *,
+    notify_subscribers: bool = True,
 ) -> Optional[str]:
     """
     Uses `googleapiclient.http.MediaFileUpload(..., chunksize=4*1024*1024, resumable=True)`
@@ -1389,7 +1393,12 @@ def _resumable_upload_via_googleapiclient(
             chunksize=CHUNK_SIZE_BYTES,
             resumable=True,
         )
-        request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+        request = youtube.videos().insert(
+            part="snippet,status",
+            body=body,
+            media_body=media,
+            notifySubscribers=bool(notify_subscribers),
+        )
 
         response = None
         retry = 0
@@ -1432,6 +1441,7 @@ def _resumable_upload_from_cloud_stream(
     body: Dict[str, Any],
     progress_cb: Callable[[int, str], None],
     source_label: str = "cloud",
+    notify_subscribers: bool = True,
 ) -> str:
     """
     Streams video chunks directly from GCS or Google Drive into YouTube Data API v3's
@@ -1441,7 +1451,11 @@ def _resumable_upload_from_cloud_stream(
         raise RuntimeError(f"Cloud video stream reported invalid size: {total_size}")
     init_resp = requests.post(
         "https://www.googleapis.com/upload/youtube/v3/videos",
-        params={"uploadType": "resumable", "part": "snippet,status"},
+        params={
+            "uploadType": "resumable",
+            "part": "snippet,status",
+            "notifySubscribers": "true" if notify_subscribers else "false",
+        },
         headers={
             "Authorization": f"Bearer {creds.token}",
             "Content-Type": "application/json; charset=UTF-8",
@@ -1501,6 +1515,8 @@ def _resumable_upload_via_rest_chunks(
     video_path: Path,
     body: Dict[str, Any],
     progress_cb: Callable[[int, str], None],
+    *,
+    notify_subscribers: bool = True,
 ) -> str:
     """
     Pure-REST YouTube Data API v3 4MB chunked resumable upload fallback with exponential backoff
@@ -1509,7 +1525,11 @@ def _resumable_upload_via_rest_chunks(
     file_size = video_path.stat().st_size
     init_resp = requests.post(
         "https://www.googleapis.com/upload/youtube/v3/videos",
-        params={"uploadType": "resumable", "part": "snippet,status"},
+        params={
+            "uploadType": "resumable",
+            "part": "snippet,status",
+            "notifySubscribers": "true" if notify_subscribers else "false",
+        },
         headers={
             "Authorization": f"Bearer {creds.token}",
             "Content-Type": "application/json; charset=UTF-8",
@@ -1819,6 +1839,58 @@ def resolve_guaranteed_short_title(
     return _sanitize_youtube_text(chosen, 100) or f"Must-See Breakdown {suffix_tag}".strip()
 
 
+_FINANCE_YMYL_DISCLAIMER = (
+    "⚠️ Disclaimer: For educational illustration only — not personalized financial, tax, or investment advice."
+)
+# Repurposed legacy channels (e.g. MacroCurve Finance's 2016 subscribers) where notifying old mismatched
+# subscribers would depress initial CTR while YouTube rebuilds the US topic audience graph.
+_SUPPRESS_LEGACY_SUB_NOTIFY_CHANNELS = {
+    c.strip()
+    for c in os.getenv("OMNI_SUPPRESS_SUB_NOTIFY_CHANNELS", "UCScMS_zhwD_MHYvmxJRcFMg").split(",")
+    if c.strip()
+}
+
+
+def _infer_contains_synthetic_media(
+    proj_rec: Optional[Dict[str, Any]],
+    *,
+    channel_id: Optional[str] = None,
+) -> bool:
+    """
+    Returns True when a project depicts realistic AI-generated real-world scenes/events
+    (e.g. Veo / Omni / Flow Hero footage on Geopolitics, History, or real-world documentary topics),
+    and False for pure 2D/3D educational diagrams, charts, maps, or stylized comic panels.
+    """
+    if not isinstance(proj_rec, dict):
+        return False
+    a1 = proj_rec.get("agent1_data") if isinstance(proj_rec.get("agent1_data"), dict) else {}
+    a2 = proj_rec.get("agent2_data") if isinstance(proj_rec.get("agent2_data"), dict) else {}
+    a3 = proj_rec.get("agent3_data") if isinstance(proj_rec.get("agent3_data"), dict) else {}
+    niche = str(a1.get("niche") or proj_rec.get("niche") or "").lower()
+    # Stylized comic/mythology and pure chart/diagram explainers are obviously animated/illustrated
+    if "religious" in niche or "devotional" in niche or "myth" in niche:
+        return False
+    realistic_niche = any(k in niche for k in ("geopolitics", "history", "news", "documentary")) or (
+        str(channel_id or "").strip() == "UCnayJjtG-gXpnFKbXw7N03w"
+    )
+    if not realistic_niche:
+        return False
+    scenes = a2.get("scenes") if isinstance(a2.get("scenes"), list) else []
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        am = str(sc.get("asset_mode") or "").lower()
+        if any(tok in am for tok in ("veo", "omni", "flow_hero", "ai_video", "hero_video")):
+            return True
+    for art in (a3.get("scene_artifacts") or []):
+        if isinstance(art, dict) and any(
+            tok in str(art.get("engine") or art.get("mode") or "").lower()
+            for tok in ("veo", "omni", "flow_hero")
+        ):
+            return True
+    return False
+
+
 def run_agent4_youtube_publish(
     project_id: str,
     *,
@@ -1839,6 +1911,8 @@ def run_agent4_youtube_publish(
     auto_post_related_comment: bool = False,
     related_comment_text: str = "",
     default_language: str = "",
+    contains_synthetic_media: Optional[bool] = None,
+    notify_subscribers: Optional[bool] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
 ) -> Agent4Output:
@@ -1937,14 +2011,33 @@ def run_agent4_youtube_publish(
         if not raw_clean or raw_clean.lower() == "untitled video":
             raw_clean = _sanitize_youtube_text(proj_fallback_title or proj_topic, 100)
         safe_title = raw_clean or "Untitled Video"
+
+    eff_cid = str(channel_id or (ch_rec or {}).get("channel_id") or "").strip()
+    niche_low = str(proj_a1.get("niche") or (proj_rec or {}).get("niche") or "").lower()
+    is_finance_ymyl = eff_cid == "UCScMS_zhwD_MHYvmxJRcFMg" or "finance" in niche_low or "investing" in niche_low
+    if is_finance_ymyl and "not personalized" not in final_desc.lower() and "financial advice" not in final_desc.lower():
+        final_desc = f"{final_desc}\n\n{_FINANCE_YMYL_DISCLAIMER}".strip()
+
     safe_desc = _sanitize_youtube_text(final_desc, 4950)
     safe_tags = sanitize_youtube_tags(tags, max_total_chars=440)
+
+    eff_synthetic = (
+        bool(contains_synthetic_media)
+        if contains_synthetic_media is not None
+        else _infer_contains_synthetic_media(proj_rec, channel_id=eff_cid)
+    )
+    eff_notify_subs = (
+        bool(notify_subscribers)
+        if notify_subscribers is not None
+        else (eff_cid not in _SUPPRESS_LEGACY_SUB_NOTIFY_CHANNELS)
+    )
 
     # YouTube requires privacyStatus='private' when `publishAt` scheduling is specified
     effective_privacy = "private" if scheduled_publish_at_iso else privacy_status.lower()
     status_block: Dict[str, Any] = {
         "privacyStatus": effective_privacy,
         "selfDeclaredMadeForKids": False,
+        "containsSyntheticMedia": eff_synthetic,
     }
     if scheduled_publish_at_iso:
         status_block["publishAt"] = scheduled_publish_at_iso
@@ -1991,6 +2084,7 @@ def run_agent4_youtube_publish(
         )
 
     def _do_upload(upload_body: Dict[str, Any]) -> str:
+        extra_up_kw = {"notify_subscribers": False} if not eff_notify_subs else {}
         if not local_video_exists and cloud_stream_ref:
             if cloud_stream_ref.get("provider") == "gcs":
                 from storage.cloud_sync import iter_gcs_object_chunks
@@ -2006,6 +2100,7 @@ def run_agent4_youtube_publish(
                     body=upload_body,
                     progress_cb=_on_progress,
                     source_label="GCS",
+                    **extra_up_kw,
                 )
             if cloud_stream_ref.get("provider") == "gdrive":
                 from storage.gdrive_sync import iter_gdrive_file_chunks
@@ -2022,10 +2117,23 @@ def run_agent4_youtube_publish(
                     body=upload_body,
                     progress_cb=_on_progress,
                     source_label="Google Drive",
+                    **extra_up_kw,
                 )
-        vid = _resumable_upload_via_googleapiclient(creds, video_path, upload_body, _on_progress)
+        vid = _resumable_upload_via_googleapiclient(
+            creds,
+            video_path,
+            upload_body,
+            _on_progress,
+            **extra_up_kw,
+        )
         if not vid:
-            vid = _resumable_upload_via_rest_chunks(creds, video_path, upload_body, _on_progress)
+            vid = _resumable_upload_via_rest_chunks(
+                creds,
+                video_path,
+                upload_body,
+                _on_progress,
+                **extra_up_kw,
+            )
         return vid
 
     _on_progress(2, f"Starting {upload_kind_lbl} upload to YouTube...")
@@ -2663,6 +2771,7 @@ def push_youtube_localizations_and_captions(
     *,
     default_language: str = "en",
     selected_lang_codes: Optional[List[str]] = None,
+    push_titles_and_descriptions: bool = True,
     channel_id: Optional[str] = None,
     config: Optional[OmniStudioConfig] = None,
     db: Optional[OmniDatabase] = None,
@@ -2739,71 +2848,72 @@ def push_youtube_localizations_and_captions(
     errors: List[str] = []
 
     # 1. Fetch existing video snippet & localizations, then push merged localized titles & descriptions
-    try:
-        r_get = requests.get(
-            "https://www.googleapis.com/youtube/v3/videos",
-            params={"part": "snippet,localizations", "id": vid},
-            headers=headers_auth,
-            timeout=15.0,
-        )
-        if r_get.status_code != 200:
-            return {
-                "ok": False,
-                "localizations_pushed": [],
-                "captions_uploaded": [],
-                "captions_need_reauth": False,
-                "studio_languages_url": studio_url,
-                "message": f"Could not fetch video {vid} on YouTube (HTTP {r_get.status_code}): {r_get.text[:220]}",
-            }
-        items = (r_get.json() or {}).get("items") or []
-        if not items:
-            return {
-                "ok": False,
-                "localizations_pushed": [],
-                "captions_uploaded": [],
-                "captions_need_reauth": False,
-                "studio_languages_url": studio_url,
-                "message": f"Video {vid} not found on the connected YouTube channel.",
-            }
-        cur_item = items[0]
-        snip = dict(cur_item.get("snippet") or {})
-        locs = dict(cur_item.get("localizations") or {})
-
-        eff_def_lang = (snip.get("defaultLanguage") or default_language or "en").strip()[:12]
-        snip_update: Dict[str, Any] = {
-            "title": str(snip.get("title") or "")[:100],
-            "description": str(snip.get("description") or "")[:5000],
-            "categoryId": str(snip.get("categoryId") or "27"),
-            "defaultLanguage": eff_def_lang,
-        }
-        if snip.get("tags"):
-            snip_update["tags"] = snip["tags"]
-        if snip.get("defaultAudioLanguage"):
-            snip_update["defaultAudioLanguage"] = snip["defaultAudioLanguage"]
-
-        for _lcode, entry in target_entries:
-            yt_code = str(entry.get("youtube_code") or "").strip()
-            tr_title = str(entry.get("title") or "").strip()[:100]
-            tr_desc = str(entry.get("description") or "").strip()[:5000]
-            if not yt_code or not tr_title:
-                continue
-            locs[yt_code] = {"title": tr_title, "description": tr_desc or snip_update["description"]}
-            localizations_pushed.append(yt_code)
-
-        if localizations_pushed:
-            r_put = requests.put(
+    if push_titles_and_descriptions:
+        try:
+            r_get = requests.get(
                 "https://www.googleapis.com/youtube/v3/videos",
-                params={"part": "snippet,localizations"},
-                headers={**headers_auth, "Content-Type": "application/json"},
-                json={"id": vid, "snippet": snip_update, "localizations": locs},
-                timeout=20.0,
+                params={"part": "snippet,localizations", "id": vid},
+                headers=headers_auth,
+                timeout=15.0,
             )
-            if r_put.status_code not in (200, 204):
-                errors.append(f"Localizations update HTTP {r_put.status_code}: {r_put.text[:200]}")
-                localizations_pushed = []
-    except Exception as exc:
-        errors.append(f"Localizations push error: {exc}")
-        localizations_pushed = []
+            if r_get.status_code != 200:
+                return {
+                    "ok": False,
+                    "localizations_pushed": [],
+                    "captions_uploaded": [],
+                    "captions_need_reauth": False,
+                    "studio_languages_url": studio_url,
+                    "message": f"Could not fetch video {vid} on YouTube (HTTP {r_get.status_code}): {r_get.text[:220]}",
+                }
+            items = (r_get.json() or {}).get("items") or []
+            if not items:
+                return {
+                    "ok": False,
+                    "localizations_pushed": [],
+                    "captions_uploaded": [],
+                    "captions_need_reauth": False,
+                    "studio_languages_url": studio_url,
+                    "message": f"Video {vid} not found on the connected YouTube channel.",
+                }
+            cur_item = items[0]
+            snip = dict(cur_item.get("snippet") or {})
+            locs = dict(cur_item.get("localizations") or {})
+
+            eff_def_lang = (snip.get("defaultLanguage") or default_language or "en").strip()[:12]
+            snip_update: Dict[str, Any] = {
+                "title": str(snip.get("title") or "")[:100],
+                "description": str(snip.get("description") or "")[:5000],
+                "categoryId": str(snip.get("categoryId") or "27"),
+                "defaultLanguage": eff_def_lang,
+            }
+            if snip.get("tags"):
+                snip_update["tags"] = snip["tags"]
+            if snip.get("defaultAudioLanguage"):
+                snip_update["defaultAudioLanguage"] = snip["defaultAudioLanguage"]
+
+            for _lcode, entry in target_entries:
+                yt_code = str(entry.get("youtube_code") or "").strip()
+                tr_title = str(entry.get("title") or "").strip()[:100]
+                tr_desc = str(entry.get("description") or "").strip()[:5000]
+                if not yt_code or not tr_title:
+                    continue
+                locs[yt_code] = {"title": tr_title, "description": tr_desc or snip_update["description"]}
+                localizations_pushed.append(yt_code)
+
+            if localizations_pushed:
+                r_put = requests.put(
+                    "https://www.googleapis.com/youtube/v3/videos",
+                    params={"part": "snippet,localizations"},
+                    headers={**headers_auth, "Content-Type": "application/json"},
+                    json={"id": vid, "snippet": snip_update, "localizations": locs},
+                    timeout=20.0,
+                )
+                if r_put.status_code not in (200, 204):
+                    errors.append(f"Localizations update HTTP {r_put.status_code}: {r_put.text[:200]}")
+                    localizations_pushed = []
+        except Exception as exc:
+            errors.append(f"Localizations push error: {exc}")
+            localizations_pushed = []
 
     # 2. Upload synced UTF-8 `.srt` closed caption tracks via `captions.insert` (requires youtube.force-ssl)
     existing_cap_langs: Dict[str, str] = {}

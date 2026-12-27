@@ -8022,13 +8022,18 @@ elif step == 3:
                     key="opt_burn_subtitles_s3",
                 )
                 is_short_only_intro_chk = getattr(a1, "video_format", "long_and_short") == "short_only"
+                _default_intro_s3 = bool(
+                    "hindi" in str(getattr(a1, "language_tone", "") or "").lower()
+                    or "religious" in str(getattr(a1, "niche", "") or "").lower()
+                    or "comic" in str(getattr(a1, "niche", "") or "").lower()
+                )
                 enable_channel_intro_s3 = (
                     False
                     if is_short_only_intro_chk
                     else st.checkbox(
                         "🎬 Insert Channel Theme Intro Bumper After Opening Hook (~3s)",
-                        value=True,
-                        help="Automatically stitches your channel's consistent theme intro right after Scene 1's high-energy cold-open hook and before Scene 2's main content (0 credits, cached per channel).",
+                        value=_default_intro_s3,
+                        help="Enabled by default on DharmaGatha storytelling; disabled by default on cold-traffic US explainer channels to prevent 00:08 viewer drop-off.",
                         key="opt_enable_channel_intro_s3",
                     )
                 )
