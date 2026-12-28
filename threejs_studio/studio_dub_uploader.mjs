@@ -12,7 +12,7 @@
  */
 
 import { chromium } from "playwright-core";
-import { spawn } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -80,14 +80,23 @@ async function isCdpAlive(port) {
   }
 }
 
+async function closeRemoteChromeViaCdp(port) {
+  try {
+    const b = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+    const cdp = await b.newBrowserCDPSession();
+    await cdp.send("Browser.close").catch(() => {});
+    await b.close().catch(() => {});
+  } catch {}
+  try {
+    execSync(`lsof -ti tcp:${Number(port)} | xargs kill -15 2>/dev/null || true`);
+  } catch {}
+  await sleep(900);
+}
+
 async function ensureExternalChrome({ port, profileDir, headless, forceFreshVisible = false }) {
   fs.mkdirSync(profileDir, { recursive: true });
-  if (forceFreshVisible && (await isCdpAlive(port))) {
-    try {
-      const prevBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
-      await prevBrowser.close().catch(() => {});
-      await sleep(900);
-    } catch {}
+  if ((forceFreshVisible || !headless) && (await isCdpAlive(port))) {
+    await closeRemoteChromeViaCdp(port);
   }
   if (!(await isCdpAlive(port))) {
     for (const lockName of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
@@ -120,6 +129,14 @@ async function ensureExternalChrome({ port, profileDir, headless, forceFreshVisi
     }
     if (!(await isCdpAlive(port))) {
       throw new Error(`Timed out waiting for Google Chrome CDP on port ${port}`);
+    }
+    if (!headless && process.platform === "darwin") {
+      try {
+        spawn("osascript", ["-e", 'tell application "Google Chrome" to activate'], {
+          detached: true,
+          stdio: "ignore",
+        }).unref();
+      } catch {}
     }
   }
 
@@ -1171,7 +1188,7 @@ async function main() {
         waitLoginSec: opts.timeoutSec,
         addAccountIfSignedIn: true,
       });
-      await browser.close().catch(() => {});
+      await closeRemoteChromeViaCdp(opts.port);
       process.stdout.write(
         JSON.stringify({
           ok: auth.signedIn,
@@ -1228,7 +1245,11 @@ async function main() {
       }
     }
 
-    await browser.close().catch(() => {});
+    if (opts.headless) {
+      await closeRemoteChromeViaCdp(opts.port);
+    } else {
+      await browser.close().catch(() => {});
+    }
     process.stdout.write(
       JSON.stringify({
         ok: true,
