@@ -417,7 +417,7 @@ def _build_dynamic_baseline_storyboard(
         short_hook = (
             f"Stop scrolling! Almost everyone misses the shocking hidden truth behind {topic} — "
             f"and what really happened will give you chills. Don't miss the full story: "
-            f"tap the full video link in the description right now!"
+            f"tap the full video linked right above the title!"
         )
 
     niche_short = niche.split("&")[0].strip()
@@ -758,7 +758,7 @@ def run_agent1_seo_and_storyboard(
                 "9. SHORT HOOK (`short_hook_script`): Write a razor-sharp 15–25 word opening punchline for this standalone Short (do NOT mention clicking a separate long video).\n"
                 if is_short_only
                 else (
-                    f"9. CRITICAL — VIRAL 10–20 SECOND SHORTS CLIFFHANGER HOOK (`short_hook_script`): Write a razor-sharp 26 to 38 word spoken script (strictly 11–18 seconds when spoken aloud) in {language_tone} that stops viewers from scrolling and directs them to the full video link in the description right now!\n"
+                    f"9. CRITICAL — VIRAL 15–30 SECOND SHORTS HOOK (`short_hook_script`): Write a razor-sharp 28 to 48 word spoken script in {language_tone} that stops viewers from scrolling and directs them to tap the full video linked right above the Short title (`नीचे टाइटल के ठीक ऊपर दिए गए पूरे वीडियो पर टैप करें` — NEVER say 'link in description', because YouTube disables clickable links inside Shorts descriptions)!\n"
                     if ("hindi" in (language_tone or "").lower() or "hinglish" in (language_tone or "").lower())
                     else f"9. CRITICAL — 45-SECOND '80%-PAYOFF' BRIDGE SHORT SCRIPT (`short_hook_script`): Write a natural conversational 95 to 122 word (~42–50s spoken aloud) script in {language_tone} using natural contractions ('here\\'s', 'doesn\\'t', 'you\\'d'): open with a 6s everyday paradox question, deliver ONE complete plain-English 'aha!' answer in 30s so viewers feel rewarded and subscribe, then tease 1 deeper twist and end with: 'Tap the full breakdown linked right above the title to see the rest.'\n"
                 )

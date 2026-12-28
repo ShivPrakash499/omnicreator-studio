@@ -785,6 +785,19 @@ def cmd_publish(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabas
             db=db,
         )
         results["short_video"] = pub_short.model_dump()
+        if long_url and pub_short.video_id:
+            try:
+                from backend.studio_dub_uploader import is_external_chrome_available, link_shorts_related_videos
+
+                if is_external_chrome_available():
+                    results["short_related_link"] = link_shorts_related_videos(
+                        short_video_id=pub_short.video_id,
+                        headless=True,
+                        config=cfg,
+                        db=db,
+                    )
+            except Exception as rel_exc:
+                logger.info("Auto Related Video link after Short publish skipped: %s", rel_exc)
     return results
 
 
@@ -1105,6 +1118,22 @@ def cmd_studio_upload(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniD
     )
 
 
+def cmd_studio_link_shorts(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    from backend.studio_dub_uploader import link_shorts_related_videos
+
+    return link_shorts_related_videos(
+        project_id=(args.project_id or "").strip() or None,
+        channel_filter=(args.channel or "").strip() or None,
+        short_video_id=(args.short_id or "").strip() or None,
+        dry_run=bool(args.dry_run),
+        headless=not bool(args.visible),
+        force=bool(args.force),
+        cdp_port=int(args.port or 9334),
+        config=cfg,
+        db=db,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omni_cli", description="OmniCreator Studio v2 Headless Engine CLI")
     p.add_argument("--db-path", default="", help="Optional SQLite DB path override")
@@ -1295,9 +1324,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_sm = sub.add_parser("studio-mark", help="Record a Studio browser upload outcome")
     p_sm.add_argument("--project-id", required=True)
     p_sm.add_argument("--role", required=True)
-    p_sm.add_argument("--lang", required=True, help="Language code (e.g. de-DE), 'all', or '_video' for end_screen/i_card")
-    p_sm.add_argument("--item", required=True, choices=["audio", "subtitle", "thumbnail", "end_screen", "i_card"])
-    p_sm.add_argument("--status", required=True, choices=["done", "failed", "unavailable", "pending"])
+    p_sm.add_argument("--lang", required=True, help="Language code (e.g. de-DE), 'all', or '_video' for end_screen/i_card/related_video")
+    p_sm.add_argument("--item", required=True, choices=["audio", "subtitle", "thumbnail", "end_screen", "i_card", "related_video"])
+    p_sm.add_argument("--status", required=True, choices=["done", "failed", "unavailable", "pending", "pending_long_public"])
     p_sm.add_argument("--note", default="")
 
     p_ep = sub.add_parser("studio-endscreen-plan", help="Plan YouTube Studio End Screens & i-button cards for uploaded long videos")
@@ -1313,12 +1342,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_su.add_argument("--video-id", default="", help="Optional explicit YouTube video ID override")
     p_su.add_argument("--channel", default="", help="Optional channel ID or title filter")
     p_su.add_argument("--roles", default="", help="Comma-separated roles, e.g. long,hook,detail_1,detail_2")
-    p_su.add_argument("--items", default="audio,subtitle,thumbnail", help="Comma-separated items: audio,subtitle,thumbnail")
+    p_su.add_argument("--items", default="audio,subtitle,thumbnail,related_video", help="Comma-separated items: audio,subtitle,thumbnail,related_video")
     p_su.add_argument("--api-captions-only", action="store_true", help="Upload .srt captions via YouTube Data API only (no browser)")
     p_su.add_argument("--api-captions-first", action="store_true", help="Upload .srt captions via API before launching Chrome for .m4a/thumbnails")
     p_su.add_argument("--headless", action="store_true", help="Run external Chrome headless (requires already-signed-in profile)")
     p_su.add_argument("--force", action="store_true", help="Re-upload even if marked done")
     p_su.add_argument("--port", type=int, default=9334)
+
+    p_sls = sub.add_parser("studio-link-shorts", help="Attach clickable YouTube Studio 'Related video' main-video pills across published Shorts ($0 API quota)")
+    p_sls.add_argument("--channel", default="", help="Optional channel ID or title filter (default: all channels)")
+    p_sls.add_argument("--project-id", default="", help="Optional project ID filter")
+    p_sls.add_argument("--short-id", default="", help="Optional single Short YouTube video ID")
+    p_sls.add_argument("--dry-run", action="store_true", help="Preview resolved Short -> Long video links without launching Chrome")
+    p_sls.add_argument("--visible", action="store_true", help="Run Chrome with visible window instead of headless")
+    p_sls.add_argument("--force", action="store_true", help="Re-link even if already marked done")
+    p_sls.add_argument("--port", type=int, default=9334)
 
     return p
 
@@ -1353,6 +1391,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "studio-endscreen-plan": cmd_studio_endscreen_plan,
         "studio-login": cmd_studio_login,
         "studio-upload": cmd_studio_upload,
+        "studio-link-shorts": cmd_studio_link_shorts,
     }
     try:
         res = handlers[args.cmd](args, cfg, db)

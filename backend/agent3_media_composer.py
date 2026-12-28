@@ -1366,7 +1366,7 @@ def generate_scene_keyframe_image(
                                     raw_bytes = bytes(part.inline_data.data)
                                     if len(raw_bytes) > 8192:
                                         output_png.write_bytes(raw_bytes)
-                                        _record_paid_api_spend(project_id, "scene_keyframe", 0.05, model=m_kf, database=database)
+                                        _record_paid_api_spend(project_id, "scene_keyframe", 0.18, model=m_kf, database=database)
                                         if try_char_ref:
                                             ref_suffix = f",ref_lock={len(active_refs)}"
                                         elif has_char_ref:
@@ -2588,7 +2588,7 @@ def _resolve_short_hook_script(
                     f"RULES:\n"
                     f"- Open immediately with a provocative question, hidden fear, shocking warning, or intense mystery.\n"
                     f"- Do NOT reveal the final answer — create a powerful cliffhanger.\n"
-                    f"- End with a crisp 1-line CTA telling viewers to tap the full video link in the description right now.\n"
+                    f"- End with a crisp 1-line CTA telling viewers to tap the full video linked right above the Short title (NEVER say 'link in description' — YouTube disables clickable links in Shorts descriptions).\n"
                     f"- Return ONLY the plain spoken narration text (no quotes, no labels, no stage directions, no markdown)."
                 )
                 min_wc, max_wc = 14, 52
@@ -2608,18 +2608,18 @@ def _resolve_short_hook_script(
         return (
             f"Ek second ruko! Kya aapko pata hai ki {agent1.topic} ke peeche ek aisa shocking sach chhupa hai "
             f"jo 99% log miss kar dete hain? Asli raaz jaankar aap chaunk jaoge — "
-            f"poora video dekhne ke liye abhi description wale link par click karo!"
+            f"poora video dekhne ke liye neeche title ke theek upar diye gaye video link par abhi tap karo!"
         )
     if is_hindi:
         return (
             f"एक सेकंड रुकिए! क्या आप जानते हैं कि {agent1.topic} के पीछे एक ऐसा चौंकाने वाला रहस्य छिपा है "
             f"जिसे 99% लोग आज तक नहीं जानते? सच्चाई जानकर आपके होश उड़ जाएंगे — "
-            f"पूरा वीडियो देखने के लिए अभी डिस्क्रिप्शन में दिए लिंक पर क्लिक करें!"
+            f"पूरा वीडियो देखने के लिए नीचे टाइटल के ठीक ऊपर दिए गए पूरे वीडियो पर अभी टैप करें!"
         )
     return (
         f"Stop scrolling! Almost everyone misses the shocking hidden truth behind {agent1.topic} — "
         f"and what really happened will give you chills. Don't stay in the dark: "
-        f"tap the full video link in the description right now!"
+        f"tap the full video linked right above the title!"
     )
 
 

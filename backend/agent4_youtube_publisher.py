@@ -1729,8 +1729,9 @@ def build_short_funnel_description(
     tags: Optional[List[str]] = None,
 ) -> str:
     """
-    Builds a high-conversion YouTube Shorts description that prominently embeds the Full-Length
-    YouTube Video URL at the very top to funnel Shorts viewers directly into the full video!
+    Builds a high-conversion YouTube Shorts description that guides viewers to tap YouTube's
+    clickable `▶ Related video` pill right above the Short title (since YouTube disables clickable
+    URLs inside Shorts descriptions) while preserving the canonical URL for search/desktop reference.
     """
     url_clean = (long_video_url or "").strip()
     lang_low = (language_tone or "").lower()
@@ -1740,24 +1741,18 @@ def build_short_funnel_description(
     lines: List[str] = []
     if url_clean:
         if is_hindi:
-            lines.append(f"🎬 पूरा वीडियो यहाँ देखें (Watch Full Video): {url_clean}")
+            lines.append("▶️ पूरा वीडियो देखें: नीचे Short के टाइटल के ठीक ऊपर दिए गए ▶ वीडियो लिंक पर टैप करें!")
+            lines.append(f"🔗 Full Video: {url_clean}")
         elif is_hinglish:
-            lines.append(f"🎬 Poora Video Yahan Dekho (Watch Full Video): {url_clean}")
+            lines.append("▶️ Poora Video Dekho: Neeche Short title ke theek upar diye gaye ▶ video link par tap karo!")
+            lines.append(f"🔗 Full Video: {url_clean}")
         else:
-            lines.append(f"🎬 Watch the Full Video Here: {url_clean}")
+            lines.append("▶️ Watch the Full Video: Tap the ▶ linked video right above this Short's title!")
+            lines.append(f"🔗 Full Video: {url_clean}")
         lines.append("")
 
     if (short_hook_script or "").strip():
         lines.append(short_hook_script.strip())
-        lines.append("")
-
-    if url_clean:
-        if is_hindi:
-            lines.append("👉 पूरी सच्चाई और पूरा रहस्य जानने के लिए ऊपर दिए गए लिंक पर अभी क्लिक करें!")
-        elif is_hinglish:
-            lines.append("👉 Asli sach aur poori kahani jaanne ke liye upar diye gaye link par abhi click karo!")
-        else:
-            lines.append("👉 Tap the link above to watch the full story right now!")
         lines.append("")
 
     # Add compact relevant hashtags (#Shorts always first!)
@@ -1956,10 +1951,18 @@ def run_agent4_youtube_publish(
     final_desc = description.strip()
     linked_related_ids: List[str] = []
     if is_short:
-        # Ensure the linked Full-Length YouTube URL is ALWAYS embedded in the Short's description!
+        # Guide Shorts viewers to the clickable `▶ Related video` pill above the Short title
+        # (since YouTube disables clickable URLs inside Shorts descriptions) while retaining the reference URL.
         linked_clean = (linked_long_video_url or "").strip()
         if linked_clean and linked_clean not in final_desc:
-            final_desc = f"🎬 Watch Full Video: {linked_clean}\n\n{final_desc}".strip()
+            lang_low_sh = str(proj_a1.get("language_tone") or default_language or "").lower()
+            if "hindi" in lang_low_sh and "hinglish" not in lang_low_sh:
+                lead_line = f"▶️ पूरा वीडियो देखें: नीचे टाइटल के ठीक ऊपर दिए गए ▶ वीडियो लिंक पर टैप करें!\n🔗 Full Video: {linked_clean}"
+            elif "hinglish" in lang_low_sh:
+                lead_line = f"▶️ Poora Video Dekho: Neeche title ke theek upar diye gaye ▶ video link par tap karo!\n🔗 Full Video: {linked_clean}"
+            else:
+                lead_line = f"▶️ Watch Full Video: Tap the ▶ linked video right above this Short's title!\n🔗 Full Video: {linked_clean}"
+            final_desc = f"{lead_line}\n\n{final_desc}".strip()
         if related_videos:
             rv_blk = build_related_videos_description_block(
                 related_videos,

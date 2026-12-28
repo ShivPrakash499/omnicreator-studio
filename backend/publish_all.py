@@ -437,6 +437,12 @@ def publish_project_everywhere(
         }
         if not is_short:
             entry["end_screen_tasks"] = {"end_screen": "pending", "i_card": "pending"}
+        else:
+            long_vid_curr = next((str(v.get("video_id") or "") for v in videos if v.get("role") == "long" and v.get("video_id")), "")
+            if not long_vid_curr and done_roles.get("long"):
+                long_vid_curr = str(done_roles["long"].get("video_id") or "")
+            entry["related_video_id"] = long_vid_curr
+            entry["end_screen_tasks"] = {"related_video": "pending" if long_vid_curr else "n/a"}
         try:
             # Never expose translated foreign titles/descriptions before their `.m4a` dubbed audio
             # tracks are live in YouTube Studio (prevents 3-second bounce from non-English clickers!).
@@ -1153,6 +1159,19 @@ def publish_all_rendered(
 
     result["studio_pending"] = list_pending_studio_tasks(database)
     result["endscreen_plans"] = list_endscreen_plans(database, channel_query=channel_query)
+    # Automatically attach clickable YouTube Studio `Related video` pills on Shorts whose target Long video is public/unlisted
+    try:
+        from backend.studio_dub_uploader import is_external_chrome_available, link_shorts_related_videos
+
+        if is_external_chrome_available() and (result["published"] or not channel_query):
+            result["shorts_related_links"] = link_shorts_related_videos(
+                channel_filter=channel_query or None,
+                headless=True,
+                config=cfg,
+                db=database,
+            )
+    except Exception as rel_exc:
+        logger.info("Post-publish Shorts Related Video Studio link skipped: %s", rel_exc)
     result["ok"] = (not result["failed"]) and (not result["meta_failed"])
     return result
 
@@ -1246,11 +1265,11 @@ def mark_studio_task(
     note: str = "",
     db: Optional[OmniDatabase] = None,
 ) -> Dict[str, Any]:
-    """Records the browser outcome: status in {done, failed, unavailable, pending}."""
-    if item in ("end_screen", "i_card"):
+    """Records the browser outcome: status in {done, failed, unavailable, pending, pending_long_public}."""
+    if item in ("end_screen", "i_card", "related_video"):
         return mark_endscreen_task(project_id, role, item, status, note=note, db=db)
     if item not in STUDIO_ITEMS:
-        raise ValueError(f"item must be one of {STUDIO_ITEMS} or ('end_screen', 'i_card')")
+        raise ValueError(f"item must be one of {STUDIO_ITEMS} or ('end_screen', 'i_card', 'related_video')")
     database = db or get_db()
     for pid, pdir, man in _iter_publish_manifests(database, project_id):
         for v in man.get("videos") or []:
@@ -1467,9 +1486,9 @@ def mark_endscreen_task(
     note: str = "",
     db: Optional[OmniDatabase] = None,
 ) -> Dict[str, Any]:
-    """Marks `end_screen` or `i_card` completion inside the project's `publish_manifest.json`."""
-    if item not in ("end_screen", "i_card"):
-        raise ValueError("item must be 'end_screen' or 'i_card'")
+    """Marks `end_screen`, `i_card`, or `related_video` completion inside the project's `publish_manifest.json`."""
+    if item not in ("end_screen", "i_card", "related_video"):
+        raise ValueError("item must be 'end_screen', 'i_card', or 'related_video'")
     database = db or get_db()
     rec = database.get_project(project_id) or {}
     pdir_str = str((rec.get("agent3_data") or {}).get("project_dir") or "")

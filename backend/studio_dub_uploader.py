@@ -254,7 +254,11 @@ def upload_pending_studio_dubs(
     cfg = config or OmniStudioConfig()
     database = db or get_db()
     allowed_roles = {r.strip() for r in (roles_filter or []) if r and r.strip()}
-    allowed_items = {it.strip() for it in (items_filter or ("audio", "subtitle", "thumbnail")) if it and it.strip()}
+    allowed_items = {
+        it.strip()
+        for it in (items_filter or ("audio", "subtitle", "thumbnail", "related_video"))
+        if it and it.strip()
+    }
     filt_low = (channel_filter or "").strip().lower()
 
     def _report(pct: int, msg: str) -> None:
@@ -405,17 +409,48 @@ def upload_pending_studio_dubs(
                     }
                 )
 
-            if lang_jobs:
+            is_short_v = bool(v_entry.get("is_short"))
+            long_vid_for_short = ""
+            long_title_for_short = str(a1_raw.get("selected_title") or rec.get("topic") or "").strip()
+            want_rel_link = False
+            if is_short_v and "related_video" in allowed_items:
+                long_vid_for_short = str(
+                    v_entry.get("related_video_id")
+                    or next(
+                        (
+                            ve.get("video_id")
+                            for ve in (pub_man.get("videos") or [])
+                            if ve.get("role") == "long" and ve.get("video_id")
+                        ),
+                        "",
+                    )
+                    or rec.get("youtube_video_id")
+                    or ""
+                ).strip()
+                if long_vid_for_short == vid:
+                    long_vid_for_short = ""
+                rel_st = str((v_entry.get("end_screen_tasks") or {}).get("related_video") or "pending")
+                cached_rel = str(database.get_setting(f"short_related_video_linked_{vid}") or "").strip()
+                if long_vid_for_short and (
+                    force
+                    or (rel_st in ("pending", "failed", "pending_long_public") and cached_rel != long_vid_for_short)
+                ):
+                    want_rel_link = True
+
+            if lang_jobs or want_rel_link:
                 video_jobs.append(
                     {
                         "project_id": pid,
                         "role": role,
-                        "is_short": bool(v_entry.get("is_short")),
+                        "is_short": is_short_v,
                         "video_id": vid,
                         "channel_id": ch_id,
                         "channel_title": ch_title,
                         "channel_handle": ch_handle,
                         "languages": lang_jobs,
+                        "link_related_video": want_rel_link,
+                        "related_video_id": long_vid_for_short if want_rel_link else "",
+                        "related_video_title": long_title_for_short if want_rel_link else "",
                     }
                 )
 
@@ -448,9 +483,12 @@ def upload_pending_studio_dubs(
     node_bin = _resolve_node_binary()
     prof = str(profile_dir or _DEFAULT_CHROME_PROFILE)
     total_items = sum(
-        int(lj["upload_audio"]) + int(lj["upload_subtitle"]) + int(lj["upload_thumbnail"])
+        int(bool(vj.get("link_related_video")))
+        + sum(
+            int(lj["upload_audio"]) + int(lj["upload_subtitle"]) + int(lj["upload_thumbnail"])
+            for lj in vj["languages"]
+        )
         for vj in video_jobs
-        for lj in vj["languages"]
     )
     _report(15, f"Launching external Google Chrome uploader for {len(video_jobs)} video(s) ({total_items} item(s))...")
 
@@ -561,7 +599,14 @@ def upload_pending_studio_dubs(
                 done_cnt += 1
                 if item_it == "audio":
                     newly_done_audio_by_pid_role.setdefault((pid_it, role_it, str(vr.get("video_id") or "")), []).append(lc_it)
-            elif st_val == "unavailable":
+                elif item_it == "related_video":
+                    matched_vj = next((x for x in video_jobs if x.get("video_id") == vr.get("video_id")), None) or {}
+                    if matched_vj.get("related_video_id"):
+                        database.set_setting(
+                            f"short_related_video_linked_{vr.get('video_id')}",
+                            str(matched_vj["related_video_id"]),
+                        )
+            elif st_val in ("unavailable", "pending_long_public"):
                 unavail_cnt += 1
             else:
                 fail_cnt += 1
@@ -628,9 +673,442 @@ def upload_pending_studio_dubs(
         "message": (
             f"Uploaded {done_cnt} Studio item(s) across {len(parsed_res.get('videos') or [])} video(s)"
             + (f" (+ {len(api_pushed_captions)} API caption(s))" if api_pushed_captions else "")
-            + (f", {unavail_cnt} unavailable on format/channel" if unavail_cnt else "")
+            + (f", {unavail_cnt} unavailable/deferred" if unavail_cnt else "")
             + (f", {fail_cnt} failed" if fail_cnt else "")
             + "."
             + err_suffix
+        ),
+    }
+
+
+_WATCH_URL_ID_RE = __import__("re").compile(
+    r"(?:youtube\.com/watch\?v=|youtu\.be/)([A-Za-z0-9_-]{11})"
+)
+_STOPWORDS_REL = {
+    "the", "and", "for", "with", "that", "this", "from", "your", "into", "why", "how",
+    "what", "when", "where", "shorts", "short", "video", "explained", "visually", "actually",
+    "never", "every", "just", "most", "more", "than", "over", "under", "part",
+}
+
+
+def _tokenize_title_for_match(text: str) -> set[str]:
+    import re as _re
+
+    cleaned = _re.sub(r"(?i)#shorts\b", " ", str(text or ""))
+    tokens = _re.findall(r"[\w\u0900-\u097F]{3,}", cleaned.lower())
+    return {t for t in tokens if t not in _STOPWORDS_REL and not t.isdigit()}
+
+
+def _parse_iso8601_duration_sec(dur: str) -> int:
+    import re as _re
+
+    m = _re.match(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$", str(dur or "").strip())
+    if not m:
+        return 0
+    return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+
+
+def link_shorts_related_videos(
+    *,
+    project_id: Optional[str] = None,
+    channel_filter: Optional[str] = None,
+    short_video_id: Optional[str] = None,
+    dry_run: bool = False,
+    headless: bool = True,
+    force: bool = False,
+    interactive_login_sec: int = 90,
+    profile_dir: Optional[Path] = None,
+    cdp_port: int = 9334,
+    config: Optional[OmniStudioConfig] = None,
+    db: Optional[OmniDatabase] = None,
+) -> Dict[str, Any]:
+    """
+    Discovers all active (`public`, `unlisted`, or `scheduled`) YouTube Shorts across connected
+    channels, resolves each Short's exact parent (or best topic-matched) `public`/`unlisted`
+    Long-Form video on the same channel, and attaches YouTube Studio's clickable `▶ Related video`
+    pill above the Short title via external Google Chrome CDP ($0 API upload quota).
+    """
+    from googleapiclient.discovery import build
+    from backend.agent4_youtube_publisher import get_valid_youtube_credentials
+
+    cfg = config or OmniStudioConfig()
+    database = db or get_db()
+    filt_low = (channel_filter or "").strip().lower()
+    only_short = (short_video_id or "").strip()
+
+    # Build lookup of Short video_id -> (project_id, role, parent_long_id) from publish_manifests & DB
+    short_meta_by_vid: Dict[str, Dict[str, str]] = {}
+    for row in database.list_projects(limit=2000):
+        pid = str(row.get("id") or "")
+        if not pid:
+            continue
+        rec = database.get_project(pid) or {}
+        pdir_str = str((rec.get("agent3_data") or {}).get("project_dir") or "").strip()
+        pdir = (Path(pdir_str) if Path(pdir_str).is_absolute() else (_REPO_ROOT / pdir_str)) if pdir_str else None
+        pub_man = load_publish_manifest(pdir) if (pdir and pdir.is_dir()) else {}
+        long_vid = str(
+            next(
+                (v.get("video_id") for v in (pub_man.get("videos") or []) if v.get("role") == "long" and v.get("video_id")),
+                "",
+            )
+            or rec.get("youtube_video_id")
+            or ""
+        ).strip()
+        for v in pub_man.get("videos") or []:
+            svid = str(v.get("video_id") or "").strip()
+            if v.get("is_short") and svid:
+                short_meta_by_vid[svid] = {
+                    "project_id": pid,
+                    "role": str(v.get("role") or "hook"),
+                    "long_id": str(v.get("related_video_id") or long_vid).strip(),
+                    "manifest_status": str((v.get("end_screen_tasks") or {}).get("related_video") or ""),
+                }
+
+    try:
+        with database._connect() as conn:
+            pr_rows = conn.execute(
+                """
+                SELECT pr.project_id, pr.video_id, pr.watch_url, pr.status, p.youtube_video_id AS proj_long
+                FROM publish_records pr
+                LEFT JOIN projects p ON p.id = pr.project_id
+                WHERE pr.video_id != ''
+                """
+            ).fetchall()
+            for pr in pr_rows:
+                svid = str(pr["video_id"] or "").strip()
+                wurl = str(pr["watch_url"] or "")
+                st_s = str(pr["status"] or "").lower()
+                if ("/shorts/" in wurl or "short" in st_s) and svid not in short_meta_by_vid:
+                    plong = str(pr["proj_long"] or "").strip()
+                    short_meta_by_vid[svid] = {
+                        "project_id": str(pr["project_id"] or ""),
+                        "role": "hook",
+                        "long_id": plong if plong != svid else "",
+                        "manifest_status": "",
+                    }
+    except Exception:
+        pass
+
+    planned_jobs: List[Dict[str, Any]] = []
+    already_linked: List[Dict[str, Any]] = []
+    deferred_private_long: List[Dict[str, Any]] = []
+
+    for ch in database.list_youtube_channels():
+        cid = str(ch.get("channel_id") or "").strip()
+        ctitle_db = str(ch.get("channel_title") or "").strip()
+        if not cid.startswith("UC"):
+            continue
+        if filt_low and filt_low not in cid.lower() and filt_low not in ctitle_db.lower():
+            continue
+
+        creds, _ = get_valid_youtube_credentials(cfg, database, channel_id=cid)
+        if not creds:
+            continue
+        yt = build("youtube", "v3", credentials=creds)
+        c_res = yt.channels().list(part="contentDetails,snippet", id=cid).execute()
+        c_items = c_res.get("items") or []
+        if not c_items:
+            continue
+        up_pl = c_items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        live_ch_title = str(c_items[0]["snippet"].get("title") or ctitle_db).strip()
+        ch_handle = _resolve_channel_handle(cid, database)
+
+        all_vids: List[str] = []
+        tok = None
+        while True:
+            pl_res = yt.playlistItems().list(part="contentDetails", playlistId=up_pl, maxResults=50, pageToken=tok).execute()
+            all_vids.extend(it["contentDetails"]["videoId"] for it in pl_res.get("items", []))
+            tok = pl_res.get("nextPageToken")
+            if not tok:
+                break
+
+        details: List[Dict[str, Any]] = []
+        for i in range(0, len(all_vids), 50):
+            v_res = yt.videos().list(part="snippet,status,contentDetails", id=",".join(all_vids[i : i + 50])).execute()
+            details.extend(v_res.get("items", []))
+
+        eligible_longs: Dict[str, Dict[str, Any]] = {}
+        scheduled_longs: Dict[str, str] = {}
+        active_shorts: List[Dict[str, Any]] = []
+
+        for v in details:
+            vid = str(v.get("id") or "").strip()
+            snip = v.get("snippet") or {}
+            stat = v.get("status") or {}
+            cdet = v.get("contentDetails") or {}
+            vtitle = str(snip.get("title") or "").strip()
+            vdesc = str(snip.get("description") or "").strip()
+            priv = str(stat.get("privacyStatus") or "private")
+            pub_at = str(stat.get("publishAt") or "").strip()
+            dur_sec = _parse_iso8601_duration_sec(str(cdet.get("duration") or ""))
+
+            # Skip retired pure-private videos (e.g. privated 'Untitled Video' or old CBSE archives)
+            if priv == "private" and not pub_at:
+                continue
+            if vtitle.strip().lower() in ("untitled", "untitled video"):
+                continue
+
+            blob_low = f"{vtitle} {vdesc}".lower()
+            is_sh = ("#shorts" in blob_low) or (vid in short_meta_by_vid) or (0 < dur_sec <= 62 and "#shorts" in vtitle.lower())
+            if is_sh:
+                active_shorts.append({
+                    "video_id": vid,
+                    "title": vtitle,
+                    "description": vdesc,
+                    "privacy": priv,
+                    "publish_at": pub_at,
+                })
+            else:
+                if priv in ("public", "unlisted") and dur_sec >= 65:
+                    eligible_longs[vid] = {
+                        "video_id": vid,
+                        "title": vtitle,
+                        "tokens": _tokenize_title_for_match(vtitle),
+                        "privacy": priv,
+                    }
+                elif priv == "private" and pub_at:
+                    scheduled_longs[vid] = vtitle
+
+        ordered_longs = list(eligible_longs.values())
+        for sh in active_shorts:
+            svid = sh["video_id"]
+            if only_short and svid != only_short:
+                continue
+            smeta = short_meta_by_vid.get(svid) or {}
+            spid = smeta.get("project_id", "")
+            if project_id and spid != project_id:
+                continue
+
+            target_long_id = ""
+            match_source = ""
+
+            # 1. Exact watch?v= URL inside the Short's description
+            m_desc = _WATCH_URL_ID_RE.search(sh["description"])
+            if m_desc:
+                cand_id = m_desc.group(1)
+                if cand_id in eligible_longs and cand_id != svid:
+                    target_long_id = cand_id
+                    match_source = "description_url"
+                elif cand_id in scheduled_longs:
+                    deferred_private_long.append({
+                        "channel_title": live_ch_title,
+                        "short_id": svid,
+                        "short_title": sh["title"],
+                        "scheduled_long_id": cand_id,
+                        "scheduled_long_title": scheduled_longs[cand_id],
+                    })
+                    continue
+
+            # 2. Exact project parent Long video from publish_manifest / DB
+            if not target_long_id and smeta.get("long_id"):
+                cand_id2 = smeta["long_id"]
+                if cand_id2 in eligible_longs and cand_id2 != svid:
+                    target_long_id = cand_id2
+                    match_source = "project_parent"
+                elif cand_id2 in scheduled_longs:
+                    deferred_private_long.append({
+                        "channel_title": live_ch_title,
+                        "short_id": svid,
+                        "short_title": sh["title"],
+                        "scheduled_long_id": cand_id2,
+                        "scheduled_long_title": scheduled_longs[cand_id2],
+                    })
+                    continue
+
+            # 3. Standalone Short -> Best topic-keyword overlap (or newest public flagship Long video on same channel)
+            if not target_long_id and ordered_longs:
+                sh_tokens = _tokenize_title_for_match(f"{sh['title']} {sh['description'][:180]}")
+                best_long = None
+                best_score = 0
+                for cand_l in ordered_longs:
+                    ov = len(sh_tokens & cand_l["tokens"])
+                    if ov > best_score:
+                        best_score = ov
+                        best_long = cand_l
+                if best_long is not None and best_score >= 1:
+                    target_long_id = best_long["video_id"]
+                    match_source = f"topic_match({best_score})"
+                else:
+                    target_long_id = ordered_longs[0]["video_id"]
+                    match_source = "channel_latest_long"
+
+            if not target_long_id:
+                continue
+
+            target_long_title = eligible_longs[target_long_id]["title"]
+            cached_done = str(database.get_setting(f"short_related_video_linked_{svid}") or "").strip()
+            if not force and (cached_done == target_long_id or smeta.get("manifest_status") == "done"):
+                already_linked.append({
+                    "channel_title": live_ch_title,
+                    "short_id": svid,
+                    "short_title": sh["title"],
+                    "related_video_id": target_long_id,
+                    "related_video_title": target_long_title,
+                })
+                continue
+
+            planned_jobs.append({
+                "project_id": spid,
+                "role": smeta.get("role") or "hook",
+                "is_short": True,
+                "video_id": svid,
+                "short_title": sh["title"],
+                "channel_id": cid,
+                "channel_title": live_ch_title,
+                "channel_handle": ch_handle,
+                "languages": [],
+                "link_related_video": True,
+                "related_video_id": target_long_id,
+                "related_video_title": target_long_title,
+                "match_source": match_source,
+            })
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "planned_count": len(planned_jobs),
+            "already_linked_count": len(already_linked),
+            "deferred_private_long_count": len(deferred_private_long),
+            "planned": planned_jobs,
+            "deferred_private_long": deferred_private_long,
+        }
+
+    if not planned_jobs:
+        return {
+            "ok": True,
+            "linked_count": 0,
+            "already_linked_count": len(already_linked),
+            "deferred_private_long_count": len(deferred_private_long),
+            "deferred_private_long": deferred_private_long,
+            "message": "All eligible Shorts already have their YouTube Studio Related Video link attached!",
+        }
+
+    if not is_external_chrome_available() or not _UPLOADER_MJS.is_file():
+        return {
+            "ok": False,
+            "error": "External Google Chrome or studio_dub_uploader.mjs is unavailable on this host.",
+            "planned_count": len(planned_jobs),
+        }
+
+    node_bin = _resolve_node_binary()
+    prof = str(profile_dir or _DEFAULT_CHROME_PROFILE)
+    with tempfile.NamedTemporaryFile("w", suffix="_studio_link_shorts.json", delete=False, encoding="utf-8") as tf:
+        json.dump({"force": bool(force), "videos": planned_jobs}, tf, ensure_ascii=False, indent=2)
+        job_path = Path(tf.name)
+
+    try:
+        cmd = [
+            node_bin,
+            str(_UPLOADER_MJS),
+            "--manifest",
+            str(job_path),
+            "--profile-dir",
+            prof,
+            "--port",
+            str(int(cdp_port)),
+            "--interactive-login-sec",
+            str(max(0, int(interactive_login_sec))),
+        ]
+        if headless:
+            cmd.append("--headless")
+        if force:
+            cmd.append("--force")
+
+        proc = subprocess.run(
+            cmd,
+            cwd=str(_REPO_ROOT / "threejs_studio"),
+            capture_output=True,
+            text=True,
+            timeout=max(120, len(planned_jobs) * 35),
+        )
+        stdout_txt = (proc.stdout or "").strip()
+        stderr_txt = (proc.stderr or "").strip()
+    finally:
+        job_path.unlink(missing_ok=True)
+
+    last_line = stdout_txt.splitlines()[-1].strip() if stdout_txt else ""
+    try:
+        parsed = json.loads(last_line) if last_line else {}
+    except Exception:
+        parsed = {"ok": False, "error": (stdout_txt or stderr_txt)[-500:]}
+
+    if not parsed.get("ok"):
+        return {
+            "ok": False,
+            "needs_login": bool(parsed.get("needs_login")),
+            "error": str(parsed.get("error") or "studio_dub_uploader.mjs failed"),
+        }
+
+    job_by_vid = {j["video_id"]: j for j in planned_jobs}
+    linked_done: List[Dict[str, Any]] = []
+    deferred_now: List[Dict[str, Any]] = list(deferred_private_long)
+    failed_items: List[Dict[str, Any]] = []
+
+    for vr in parsed.get("videos") or []:
+        svid = str(vr.get("video_id") or "")
+        jmeta = job_by_vid.get(svid) or {}
+        if vr.get("error"):
+            failed_items.append({"short_id": svid, "error": vr["error"]})
+            continue
+        for it in vr.get("items") or []:
+            if it.get("item") != "related_video":
+                continue
+            st_v = str(it.get("status") or "failed")
+            note_v = str(it.get("note") or "")
+            if jmeta.get("project_id"):
+                try:
+                    mark_studio_task(
+                        jmeta["project_id"],
+                        jmeta.get("role") or "hook",
+                        "_video",
+                        "related_video",
+                        st_v,
+                        note=note_v,
+                        db=database,
+                    )
+                except Exception:
+                    pass
+            if st_v == "done":
+                database.set_setting(f"short_related_video_linked_{svid}", str(jmeta.get("related_video_id") or ""))
+                linked_done.append({
+                    "channel_title": jmeta.get("channel_title", ""),
+                    "short_id": svid,
+                    "short_title": jmeta.get("short_title", ""),
+                    "related_video_id": jmeta.get("related_video_id", ""),
+                    "related_video_title": jmeta.get("related_video_title", ""),
+                    "match_source": jmeta.get("match_source", ""),
+                    "note": note_v,
+                })
+            elif st_v in ("pending_long_public", "unavailable"):
+                deferred_now.append({
+                    "channel_title": jmeta.get("channel_title", ""),
+                    "short_id": svid,
+                    "short_title": jmeta.get("short_title", ""),
+                    "related_video_id": jmeta.get("related_video_id", ""),
+                    "note": note_v,
+                })
+            else:
+                failed_items.append({
+                    "channel_title": jmeta.get("channel_title", ""),
+                    "short_id": svid,
+                    "short_title": jmeta.get("short_title", ""),
+                    "related_video_id": jmeta.get("related_video_id", ""),
+                    "note": note_v,
+                })
+
+    return {
+        "ok": len(failed_items) == 0,
+        "linked_count": len(linked_done),
+        "already_linked_count": len(already_linked),
+        "deferred_count": len(deferred_now),
+        "failed_count": len(failed_items),
+        "linked": linked_done,
+        "deferred": deferred_now,
+        "failed": failed_items,
+        "message": (
+            f"Linked clickable YouTube Studio Related Video pill on {len(linked_done)} Short(s)"
+            + (f" ({len(already_linked)} already linked" + (f", {len(deferred_now)} deferred until scheduled Long goes public)" if deferred_now else ")") if (already_linked or deferred_now) else "")
+            + (f"; {len(failed_items)} failed." if failed_items else ".")
         ),
     }

@@ -99,6 +99,7 @@ async function ensureExternalChrome({ port, profileDir, headless }) {
       "--disable-backgrounding-occluded-windows",
       "--lang=en-US",
       "--window-size=1440,920",
+      "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     ];
     if (headless) args.push("--headless=new");
     args.push("about:blank");
@@ -185,37 +186,78 @@ async function closeOpenLanguageDialogs(page) {
   } catch {}
 }
 
-async function gotoTranslationsEnsureChannel(page, { videoId, channelId, channelTitle, channelHandle }) {
-  const translationsUrl = `https://studio.youtube.com/video/${videoId}/translations?hl=en`;
-  await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
-  await sleep(2800);
+async function dismissUnsupportedBrowserSplash(page) {
+  try {
+    const skipBtn = page
+      .locator('a:has-text("SKIP TO YOUTUBE STUDIO"), button:has-text("SKIP TO YOUTUBE STUDIO"), :text("SKIP TO YOUTUBE STUDIO")')
+      .last();
+    if ((await skipBtn.count()) > 0 && (await skipBtn.isVisible().catch(() => false))) {
+      await skipBtn.click({ timeout: 5000 });
+      await sleep(3200);
+    }
+  } catch {}
+}
 
-  // Guard against any late SPA redirect from a prior Studio page
-  if (!page.url().includes(`/video/${videoId}`) && !isGoogleLoginUrl(page.url())) {
-    await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
-    await sleep(2800);
+async function ensureChannelContextOnUrl(page, targetUrl, { videoId, channelId, channelTitle, channelHandle }) {
+  // Pre-switch on current Studio page if active ytcfg CHANNEL_ID belongs to a different Brand Account!
+  if (channelId && page.url().startsWith("https://studio.youtube.com/") && !isGoogleLoginUrl(page.url())) {
+    const preCid = await page
+      .evaluate(() => String(window.ytcfg?.data_?.CHANNEL_ID || window.ytcfg?.get?.("CHANNEL_ID") || "").trim())
+      .catch(() => "");
+    if (preCid && preCid !== String(channelId).trim()) {
+      await switchBrandAccount(page, { channelId, channelTitle, channelHandle });
+    }
+  }
+
+  await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
+  await sleep(2600);
+  await dismissUnsupportedBrowserSplash(page);
+
+  if (videoId && !page.url().includes(`/video/${videoId}`) && !isGoogleLoginUrl(page.url())) {
+    await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
+    await sleep(2600);
+    await dismissUnsupportedBrowserSplash(page);
   }
 
   let needsSwitch = false;
   try {
-    needsSwitch = await page.evaluate((vid) => {
-      const txt = (document.body?.innerText || "").toLowerCase();
-      return (
-        txt.includes("don't have permission") ||
-        txt.includes("do not have permission") ||
-        txt.includes("oops, you don't have permission") ||
-        (!location.href.includes(`/video/${vid}`) && txt.includes("switch account"))
-      );
-    }, videoId);
+    needsSwitch = await page.evaluate(
+      ({ vid, wantedCid }) => {
+        const txt = (document.body?.innerText || "").toLowerCase();
+        const activeCid = String(
+          window.ytcfg?.data_?.CHANNEL_ID || window.ytcfg?.get?.("CHANNEL_ID") || ""
+        ).trim();
+        const cidMismatch = Boolean(wantedCid && activeCid && activeCid !== wantedCid);
+        return (
+          cidMismatch ||
+          txt.includes("don't have permission") ||
+          txt.includes("do not have permission") ||
+          txt.includes("oops, you don't have permission") ||
+          (vid && !location.href.includes(`/video/${vid}`) && txt.includes("switch account"))
+        );
+      },
+      { vid: videoId || "", wantedCid: String(channelId || "").trim() }
+    );
   } catch {
     await sleep(1500);
   }
 
   if (needsSwitch && (channelId || channelTitle || channelHandle)) {
     await switchBrandAccount(page, { channelId, channelTitle, channelHandle });
-    await page.goto(translationsUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
+    await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 35000 });
     await sleep(2800);
+    await dismissUnsupportedBrowserSplash(page);
   }
+}
+
+async function gotoTranslationsEnsureChannel(page, { videoId, channelId, channelTitle, channelHandle }) {
+  const translationsUrl = `https://studio.youtube.com/video/${videoId}/translations?hl=en`;
+  await ensureChannelContextOnUrl(page, translationsUrl, {
+    videoId,
+    channelId,
+    channelTitle,
+    channelHandle,
+  });
 
   await page
     .locator("ytcp-table-header .cell-header, ytgn-video-translation-row")
@@ -225,16 +267,185 @@ async function gotoTranslationsEnsureChannel(page, { videoId, channelId, channel
   await sleep(1400);
 }
 
+async function attachRelatedVideoOnShort(page, videoJob, { force = false } = {}) {
+  const {
+    video_id,
+    channel_id,
+    channel_title,
+    channel_handle,
+    related_video_id,
+    related_video_title = "",
+  } = videoJob;
+
+  const targetVid = String(related_video_id || "").trim();
+  if (!targetVid) {
+    return { status: "unavailable", note: "No target Long video ID supplied" };
+  }
+
+  const editUrl = `https://studio.youtube.com/video/${video_id}/edit?hl=en`;
+  await ensureChannelContextOnUrl(page, editUrl, {
+    videoId: video_id,
+    channelId: channel_id,
+    channelTitle: channel_title,
+    channelHandle: channel_handle,
+  });
+
+  const trigger = page.locator("ytcp-shorts-content-links-picker #linked-video-editor-link").first();
+  const visible = await trigger
+    .waitFor({ state: "visible", timeout: 20000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!visible) {
+    return {
+      status: "unavailable",
+      note: "ytcp-shorts-content-links-picker not present (video is not a Short or Studio UI unavailable)",
+    };
+  }
+
+  const currentTxt = (
+    await page
+      .locator("ytcp-shorts-content-links-picker")
+      .first()
+      .innerText()
+      .catch(() => "")
+  ).trim();
+  const currentValue = currentTxt.replace(/^related video\s*/i, "").trim();
+  if (!force && currentValue && !/^none$/i.test(currentValue)) {
+    return {
+      status: "done",
+      note: `Already linked in Studio (${currentValue.slice(0, 90)})`,
+    };
+  }
+
+  await trigger.scrollIntoViewIfNeeded().catch(() => {});
+  await trigger.click({ timeout: 8000 });
+  await page
+    .locator("ytcp-video-pick-dialog")
+    .first()
+    .waitFor({ state: "visible", timeout: 12000 })
+    .catch(() => {});
+
+  // Wait up to 5s for initial video cards to render
+  await page
+    .locator("ytcp-video-pick-dialog ytcp-entity-card")
+    .first()
+    .waitFor({ state: "visible", timeout: 5000 })
+    .catch(() => {});
+
+  const findTargetCardIdx = async (vid, fallbackTitle) => {
+    return await page.evaluate(
+      ({ wantedVid, wantedTitle }) => {
+        const cards = Array.from(document.querySelectorAll("ytcp-video-pick-dialog ytcp-entity-card"));
+        // 1. Exact YouTube video ID match via thumbnail background URL (/vi/<VIDEO_ID>/)
+        const byId = cards.findIndex((c) => (c.innerHTML || "").includes(`/vi/${wantedVid}/`));
+        if (byId >= 0) return byId;
+        // 2. Exact title match (excluding #Shorts siblings) if thumbnail URL is lazy-loaded
+        const norm = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
+        const tNorm = norm(wantedTitle);
+        if (tNorm && tNorm.length >= 6) {
+          const byTitle = cards.findIndex((c) => {
+            const ct = norm(c.querySelector(".title")?.innerText || c.innerText || "");
+            return ct === tNorm && !ct.includes("#shorts");
+          });
+          if (byTitle >= 0) return byTitle;
+        }
+        return -1;
+      },
+      { wantedVid: vid, wantedTitle: fallbackTitle }
+    );
+  };
+
+  let cardIdx = await findTargetCardIdx(targetVid, related_video_title);
+
+  // If not in the top 30 grid, search via input#search-yours
+  if (cardIdx < 0 && related_video_title) {
+    const searchYours = page.locator("ytcp-video-pick-dialog input#search-yours").first();
+    if ((await searchYours.count()) > 0 && (await searchYours.isVisible().catch(() => false))) {
+      const cleanQuery = String(related_video_title)
+        .replace(/#shorts/gi, "")
+        .replace(/[^\p{L}\p{N}\s$-]/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 36);
+      if (cleanQuery.length >= 3) {
+        await searchYours.click({ timeout: 5000 }).catch(() => {});
+        await searchYours.fill(cleanQuery).catch(() => {});
+        await sleep(2400);
+        cardIdx = await findTargetCardIdx(targetVid, related_video_title);
+      }
+    }
+  }
+
+  if (cardIdx < 0) {
+    await page.keyboard.press("Escape").catch(() => {});
+    await sleep(500);
+    return {
+      status: "pending_long_public",
+      note: `Target Long video ${targetVid} not visible in picker yet (still private/scheduled); will link once public/unlisted`,
+    };
+  }
+
+  const cardContent = page
+    .locator("ytcp-video-pick-dialog ytcp-entity-card")
+    .nth(cardIdx)
+    .locator("#content")
+    .first();
+  await cardContent.scrollIntoViewIfNeeded().catch(() => {});
+  await cardContent.click({ timeout: 8000 });
+  await sleep(1400);
+
+  const enabledSave = page.locator(
+    'ytcp-video-details-section ytcp-button#save button:not([disabled]):not([aria-disabled="true"]), ytcp-button#save button:not([disabled]):not([aria-disabled="true"])'
+  );
+  if ((await enabledSave.count()) > 0) {
+    await enabledSave.first().click({ timeout: 8000 });
+    for (let i = 0; i < 24; i++) {
+      await sleep(500);
+      if ((await enabledSave.count()) === 0) break;
+    }
+  }
+
+  const afterTxt = (
+    await page
+      .locator("ytcp-shorts-content-links-picker")
+      .first()
+      .innerText()
+      .catch(() => "")
+  )
+    .replace(/^related video\s*/i, "")
+    .trim();
+
+  if (afterTxt && !/^none$/i.test(afterTxt)) {
+    return {
+      status: "done",
+      note: `Linked Related video -> ${targetVid} (${afterTxt.slice(0, 80)})`,
+    };
+  }
+  return {
+    status: "failed",
+    note: `Clicked card for ${targetVid} (${related_video_title.slice(0, 48)}), but Studio picker remained None`,
+  };
+}
+
 async function switchBrandAccount(page, { channelId, channelTitle, channelHandle }) {
   emitProgress({ event: "switching_channel", channelId, channelTitle, channelHandle });
 
   const directSwitchBtn = page
     .locator('ytcp-button:has-text("Switch account") button, button:has-text("Switch account")')
     .first();
+  const avatarBtn = page.locator("button#avatar-btn, #avatar-btn").first();
   if ((await directSwitchBtn.count()) > 0 && (await directSwitchBtn.isVisible().catch(() => false))) {
     await directSwitchBtn.click({ timeout: 5000 });
   } else {
-    await page.locator("button#avatar-btn, #avatar-btn").first().click({ timeout: 8000 });
+    if ((await avatarBtn.count()) === 0 || !(await avatarBtn.isVisible().catch(() => false))) {
+      await page.goto("https://studio.youtube.com/?hl=en", {
+        waitUntil: "domcontentloaded",
+        timeout: 30000,
+      });
+      await sleep(2800);
+      await dismissUnsupportedBrowserSplash(page);
+    }
+    await avatarBtn.click({ timeout: 12000 });
     await sleep(1200);
     await page
       .locator(
@@ -652,9 +863,9 @@ async function saveAndCloseLanguageModal(page) {
   });
 
   if (clickedUpdate) {
-    // Wait up to 120s for YouTube Studio to finish uploading the 8MB+ .m4a/.jpg and close `ytgn-language-dialog` naturally!
+    // Wait up to 75s for YouTube Studio to finish uploading the .m4a/.jpg and close `ytgn-language-dialog` naturally!
     // NEVER click Cancel while Update is actively uploading, or YouTube aborts the upload!
-    const closeDeadline = Date.now() + 120000;
+    const closeDeadline = Date.now() + 75000;
     while (Date.now() < closeDeadline) {
       await sleep(600);
       const stillOpen = await page.evaluate(() => {
@@ -668,7 +879,7 @@ async function saveAndCloseLanguageModal(page) {
     }
   }
   await closeOpenLanguageDialogs(page);
-  return clickedUpdate;
+  return false;
 }
 
 async function processVideoJob(page, videoJob, { force = false } = {}) {
@@ -680,6 +891,8 @@ async function processVideoJob(page, videoJob, { force = false } = {}) {
     channel_title,
     channel_handle,
     languages = [],
+    link_related_video = false,
+    related_video_id = "",
   } = videoJob;
 
   emitProgress({
@@ -689,7 +902,39 @@ async function processVideoJob(page, videoJob, { force = false } = {}) {
     video_id,
     channel_title,
     language_count: languages.length,
+    link_related_video: Boolean(link_related_video && related_video_id),
   });
+
+  const results = [];
+
+  if (link_related_video && related_video_id) {
+    emitProgress({
+      event: "item_upload",
+      video_id,
+      role,
+      lang_code: "_video",
+      item: "related_video",
+    });
+    const relRes = await attachRelatedVideoOnShort(page, videoJob, { force });
+    results.push({
+      project_id,
+      role,
+      video_id,
+      lang_code: "_video",
+      item: "related_video",
+      ...relRes,
+    });
+  }
+
+  if (!languages || languages.length === 0) {
+    return {
+      project_id,
+      role,
+      video_id,
+      table_columns: null,
+      items: results,
+    };
+  }
 
   await gotoTranslationsEnsureChannel(page, {
     videoId: video_id,
@@ -700,7 +945,6 @@ async function processVideoJob(page, videoJob, { force = false } = {}) {
   await closeOpenLanguageDialogs(page);
 
   const tableInfo = await inspectTranslationsTable(page);
-  const results = [];
 
   for (const langTask of languages) {
     if (langTask.is_primary) continue;
@@ -835,7 +1079,16 @@ async function processVideoJob(page, videoJob, { force = false } = {}) {
         stagedAudio = await attachAudioInModal(page, langTask.audio_path, { force });
       }
 
-      await saveAndCloseLanguageModal(page);
+      const closedCleanly = await saveAndCloseLanguageModal(page);
+      if (!closedCleanly) {
+        await page
+          .goto(`https://studio.youtube.com/video/${video_id}/translations`, {
+            waitUntil: "domcontentloaded",
+            timeout: 45000,
+          })
+          .catch(() => {});
+        await sleep(3500);
+      }
 
       if (stagedThumb) {
         results.push({ project_id, role, video_id, lang_code: langCode, item: "thumbnail", ...stagedThumb });

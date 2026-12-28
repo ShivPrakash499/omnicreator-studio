@@ -352,6 +352,54 @@ class PublishAllTests(unittest.TestCase):
         again = discover_meta_publishable_projects(self.db, include_cloud=False)
         self.assertEqual(again["ready"], [])
 
+    def test_short_funnel_description_and_related_video_manifest_tracking(self) -> None:
+        from backend.agent4_youtube_publisher import build_short_funnel_description
+
+        desc_en = build_short_funnel_description(
+            topic="Why Airplane Windows Have That Tiny Hole",
+            language_tone="English (US)",
+            short_hook_script="That tiny hole keeps 100% of cabin pressure on the outer pane.",
+            long_video_url="https://www.youtube.com/watch?v=J6K4PzXZS1E",
+            tags=["aviation", "science"],
+        )
+        self.assertIn("above this Short's title", desc_en)
+        self.assertNotIn("Tap the link above to watch", desc_en)
+        self.assertIn("#Shorts", desc_en)
+
+        a3 = self._add_project("rel1", "CoreArc System", "English (US)", "relp")
+        uploads = []
+
+        def _fake_upload(project_id, **kw):
+            uploads.append(kw)
+            n = len(uploads)
+            return Agent4Output(
+                record_id=f"rr{n}",
+                video_id=f"RVID{n}",
+                watch_url=f"https://www.youtube.com/watch?v=RVID{n}" if not kw.get("is_short") else f"https://www.youtube.com/shorts/RVID{n}",
+                studio_url="s",
+                title=kw["title"],
+                privacy_status="private",
+                scheduled_publish_at=kw.get("scheduled_publish_at_iso"),
+            )
+
+        with (
+            patch("backend.agent4_youtube_publisher.run_agent4_youtube_publish", side_effect=_fake_upload),
+            patch("backend.agent4_youtube_publisher.list_user_youtube_playlists", return_value=[]),
+            patch("backend.studio_dub_uploader.is_external_chrome_available", return_value=False),
+        ):
+            res = publish_all_rendered(config=self.cfg, db=self.db, include_cloud=False, ensure_localized=False, include_meta=False)
+
+        self.assertTrue(res["ok"], res)
+        man = load_publish_manifest(Path(a3.project_dir))
+        hook_v = next(v for v in man["videos"] if v["role"] == "hook")
+        self.assertEqual(hook_v["related_video_id"], "RVID1")
+        self.assertEqual(hook_v["end_screen_tasks"]["related_video"], "pending")
+
+        mark_studio_task("rel1", "hook", "_video", "related_video", "done", note="Linked in Studio", db=self.db)
+        man_after = load_publish_manifest(Path(a3.project_dir))
+        hook_after = next(v for v in man_after["videos"] if v["role"] == "hook")
+        self.assertEqual(hook_after["end_screen_tasks"]["related_video"], "done")
+
 
 if __name__ == "__main__":
     unittest.main()
