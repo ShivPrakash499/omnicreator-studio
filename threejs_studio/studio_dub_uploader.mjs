@@ -80,17 +80,28 @@ async function isCdpAlive(port) {
   }
 }
 
-async function closeRemoteChromeViaCdp(port) {
+async function closeRemoteChromeViaCdp(port, profileDir = "") {
   try {
     const b = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
     const cdp = await b.newBrowserCDPSession();
     await cdp.send("Browser.close").catch(() => {});
     await b.close().catch(() => {});
   } catch {}
+  await sleep(600);
   try {
     execSync(`lsof -ti tcp:${Number(port)} | xargs kill -15 2>/dev/null || true`);
   } catch {}
-  await sleep(900);
+  await sleep(400);
+  try {
+    execSync(`lsof -ti tcp:${Number(port)} | xargs kill -9 2>/dev/null || true`);
+  } catch {}
+  if (profileDir) {
+    for (const lockName of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+      try {
+        fs.unlinkSync(path.join(profileDir, lockName));
+      } catch {}
+    }
+  }
 }
 
 async function ensureExternalChrome({ port, profileDir, headless, forceFreshVisible = false }) {
@@ -1215,7 +1226,7 @@ async function main() {
       waitLoginSec: opts.headless ? 0 : opts.interactiveLoginSec,
     });
     if (!auth.signedIn) {
-      await browser.close().catch(() => {});
+      await closeRemoteChromeViaCdp(opts.port, opts.profileDir);
       process.stdout.write(
         JSON.stringify({
           ok: false,
@@ -1245,11 +1256,7 @@ async function main() {
       }
     }
 
-    if (opts.headless) {
-      await closeRemoteChromeViaCdp(opts.port);
-    } else {
-      await browser.close().catch(() => {});
-    }
+    await closeRemoteChromeViaCdp(opts.port, opts.profileDir);
     process.stdout.write(
       JSON.stringify({
         ok: true,
@@ -1258,7 +1265,7 @@ async function main() {
       }) + "\n"
     );
   } catch (err) {
-    if (browserRef) await browserRef.close().catch(() => {});
+    await closeRemoteChromeViaCdp(opts.port, opts.profileDir);
     process.stdout.write(
       JSON.stringify({
         ok: false,
