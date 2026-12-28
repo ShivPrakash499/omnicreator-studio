@@ -80,8 +80,15 @@ async function isCdpAlive(port) {
   }
 }
 
-async function ensureExternalChrome({ port, profileDir, headless }) {
+async function ensureExternalChrome({ port, profileDir, headless, forceFreshVisible = false }) {
   fs.mkdirSync(profileDir, { recursive: true });
+  if (forceFreshVisible && (await isCdpAlive(port))) {
+    try {
+      const prevBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      await prevBrowser.close().catch(() => {});
+      await sleep(900);
+    } catch {}
+  }
   if (!(await isCdpAlive(port))) {
     for (const lockName of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
       const lp = path.join(profileDir, lockName);
@@ -141,7 +148,7 @@ function isGoogleLoginUrl(url) {
   return u.includes("accounts.google.com") || u.includes("/signin") || u.includes("servicelogin");
 }
 
-async function ensureSignedIntoStudio(page, { waitLoginSec = 0 } = {}) {
+async function ensureSignedIntoStudio(page, { waitLoginSec = 0, addAccountIfSignedIn = false } = {}) {
   const curUrl = page.url();
   if (!curUrl.startsWith("https://studio.youtube.com/")) {
     await page.goto("https://studio.youtube.com/?hl=en", {
@@ -151,25 +158,39 @@ async function ensureSignedIntoStudio(page, { waitLoginSec = 0 } = {}) {
     await sleep(3000);
   }
   if (!isGoogleLoginUrl(page.url())) {
-    return { signedIn: true, currentUrl: page.url() };
+    if (!addAccountIfSignedIn) {
+      return { signedIn: true, currentUrl: page.url(), addedAccount: false };
+    }
+    // Already signed into primary account -> open Google's official Add Account flow so user can add a 2nd Gmail channel!
+    await page.goto(
+      "https://accounts.google.com/AddSession?service=youtube&continue=https%3A%2F%2Fstudio.youtube.com%2F%3Fhl%3Den",
+      { waitUntil: "domcontentloaded", timeout: 45000 }
+    );
+    await sleep(2000);
+    emitProgress({
+      event: "awaiting_user_login",
+      message:
+        "Visible Chrome opened on Google 'Add another account' — sign into your second channel's Gmail (e.g. MacroCurve Finance). Waiting up to 5 min...",
+    });
+  } else {
+    if (waitLoginSec <= 0) {
+      return { signedIn: false, currentUrl: page.url(), addedAccount: false };
+    }
+    emitProgress({
+      event: "awaiting_user_login",
+      message: "Please complete Google Sign-In in the opened Chrome window. Waiting...",
+    });
   }
-  if (waitLoginSec <= 0) {
-    return { signedIn: false, currentUrl: page.url() };
-  }
-  emitProgress({
-    event: "awaiting_user_login",
-    message: "Please complete Google Sign-In in the opened Chrome window. Waiting...",
-  });
   const deadline = Date.now() + waitLoginSec * 1000;
   while (Date.now() < deadline) {
     await sleep(2000);
     const cur = page.url();
     if (cur.includes("studio.youtube.com") && !isGoogleLoginUrl(cur)) {
-      await sleep(2500);
-      return { signedIn: true, currentUrl: page.url() };
+      await sleep(3000);
+      return { signedIn: true, currentUrl: page.url(), addedAccount: addAccountIfSignedIn };
     }
   }
-  return { signedIn: false, currentUrl: page.url() };
+  return { signedIn: false, currentUrl: page.url(), addedAccount: false };
 }
 
 async function closeOpenLanguageDialogs(page) {
@@ -1141,21 +1162,28 @@ async function main() {
       port: opts.port,
       profileDir: opts.profileDir,
       headless: opts.login ? false : opts.headless,
+      forceFreshVisible: Boolean(opts.login),
     });
     browserRef = browser;
 
     if (opts.login) {
-      const auth = await ensureSignedIntoStudio(page, { waitLoginSec: opts.timeoutSec });
+      const auth = await ensureSignedIntoStudio(page, {
+        waitLoginSec: opts.timeoutSec,
+        addAccountIfSignedIn: true,
+      });
       await browser.close().catch(() => {});
       process.stdout.write(
         JSON.stringify({
           ok: auth.signedIn,
           needs_login: !auth.signedIn,
+          added_account: Boolean(auth.addedAccount),
           profile_dir: opts.profileDir,
           cdp_port: opts.port,
           url: auth.currentUrl,
           message: auth.signedIn
-            ? "External Chrome is signed into YouTube Studio and ready for automated dub uploads."
+            ? auth.addedAccount
+              ? "Additional Google account signed into YouTube Studio and saved to Chrome profile!"
+              : "External Chrome is signed into YouTube Studio and ready for automated dub uploads."
             : "Sign-in did not complete before timeout. Run studio-login again when ready.",
         }) + "\n"
       );

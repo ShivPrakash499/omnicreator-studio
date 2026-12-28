@@ -187,21 +187,39 @@ def launch_studio_chrome_login(
         "--timeout-sec",
         str(max(30, int(timeout_sec))),
     ]
-    proc = subprocess.run(
+    import sys as _sys
+
+    proc = subprocess.Popen(
         cmd,
         cwd=str(_REPO_ROOT / "threejs_studio"),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=max(45, int(timeout_sec) + 30),
     )
-    out_txt = (proc.stdout or "").strip().splitlines()
+    stderr_lines: List[str] = []
+    assert proc.stderr is not None
+    for raw_ln in proc.stderr:
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        stderr_lines.append(ln)
+        if ln.startswith("OMNI_PROGRESS:"):
+            try:
+                ev = json.loads(ln.split("OMNI_PROGRESS:", 1)[1])
+                if ev.get("message"):
+                    print(f"[studio-login] {ev['message']}", file=_sys.stderr, flush=True)
+            except Exception:
+                pass
+    stdout_txt = (proc.stdout.read() if proc.stdout else "").strip()
+    rc = proc.wait(timeout=max(45, int(timeout_sec) + 30))
+    out_txt = stdout_txt.splitlines()
     last_line = out_txt[-1].strip() if out_txt else ""
     try:
         return json.loads(last_line)
     except Exception:
         return {
-            "ok": proc.returncode == 0,
-            "error": (proc.stderr or last_line or "Chrome login exited unexpectedly")[-400:],
+            "ok": rc == 0,
+            "error": ("\n".join(stderr_lines[-5:]) or last_line or "Chrome login exited unexpectedly")[-400:],
         }
 
 
