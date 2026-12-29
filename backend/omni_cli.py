@@ -573,7 +573,7 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         True if args.lyria == "on"
         else (False if args.lyria == "off" else bool(cfg.has_valid_gemini_key))
     )
-    eff_tts = args.tts or "gemini_tts"
+    eff_tts = "gemini_tts"  # Strictly Gemini 3.8 Flash TTS (Edge-TTS/Kokoro permanently removed)
     eff_duck = float(args.bgm_duck_db) if args.bgm_duck_db is not None else float(defaults["bgm_duck_db"])
 
     from backend.config import resolve_topic_aware_bgm_preset
@@ -609,9 +609,9 @@ def cmd_assemble(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDataba
         enable_foley_sfx=True,
         burn_subtitles=not bool(args.no_subtitles),
         reuse_existing_clips=not bool(args.no_reuse),
-        prefer_fast_local_tts=(eff_tts != "gemini_tts"),
+        prefer_fast_local_tts=False,
         use_ai_thumbnail=True,
-        tts_engine_preference=eff_tts,
+        tts_engine_preference="gemini_tts",
         use_lyria_bgm=eff_lyria,
         flow_mcp_url=(args.flow_url or "").strip() or DEFAULT_FLOW_MCP_URL,
         image_animation_style=(args.animation_style or "").strip() or defaults["animation_style"],
@@ -1134,6 +1134,139 @@ def cmd_studio_link_shorts(args: argparse.Namespace, cfg: OmniStudioConfig, db: 
     )
 
 
+def cmd_save_branding(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    ch_id, ch_title, _bp = _resolve_channel(db, args.channel)
+    raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    desc = str(raw.get("description") or "").strip()[:1000]
+    kw = str(raw.get("keywords") or "").strip()[:480]
+    niche = str(raw.get("recommended_niche") or "").strip()
+    db.upsert_channel_profile(
+        ch_id,
+        channel_title=ch_title,
+        default_niche=niche or None,
+        description=desc or None,
+        keywords=kw or None,
+    )
+    yt_msg = ""
+    if bool(args.push_youtube):
+        from backend.agent4_youtube_publisher import update_youtube_channel_branding
+
+        ok_u, yt_msg = update_youtube_channel_branding(
+            cfg, db, channel_id=ch_id, description=desc or None, keywords=kw or None
+        )
+        if not ok_u:
+            return {"ok": False, "channel_id": ch_id, "error": yt_msg}
+    return {
+        "ok": True,
+        "channel_id": ch_id,
+        "channel_title": ch_title,
+        "pushed_to_youtube": bool(args.push_youtube),
+        "message": f"Saved branding kit for {ch_title}" + (f" ({yt_msg})" if yt_msg else ""),
+    }
+
+
+def cmd_series_list(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    rows = db.list_series(limit=100)
+    out = []
+    for row in rows:
+        b = row.get("bible_data") or {}
+        out.append(
+            {
+                "series_id": row.get("id") or b.get("series_id", ""),
+                "title": row.get("title") or b.get("title", ""),
+                "sub_niche": row.get("sub_niche") or b.get("sub_niche", ""),
+                "language_tone": row.get("language_tone") or b.get("language_tone", ""),
+                "characters": len(b.get("characters") or []),
+                "episodes_done": len(b.get("episode_summaries") or []),
+                "target_episodes": int(b.get("target_episodes") or 0),
+            }
+        )
+    return {"ok": True, "count": len(out), "series": out}
+
+
+def cmd_series_save(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    from backend.schemas import SeriesBible
+
+    raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    bible = SeriesBible.model_validate(raw)
+    b_dict = bible.model_dump()
+    existing = db.get_series(bible.series_id) if bible.series_id else None
+    if existing:
+        db.update_series_bible(
+            bible.series_id,
+            b_dict,
+            title=bible.title,
+            premise=bible.premise,
+        )
+        sid = bible.series_id
+    else:
+        sid = db.create_series(
+            title=bible.title,
+            premise=bible.premise,
+            sub_niche=bible.sub_niche,
+            language_tone=bible.language_tone,
+            bible_data=b_dict,
+            series_id=bible.series_id or None,
+        )
+    return {"ok": True, "series_id": sid, "title": bible.title, "characters": len(bible.characters)}
+
+
+def cmd_mine_reels(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    from backend.reel_miner import mine_viral_reels_from_local_video, mine_viral_reels_from_youtube
+
+    src = str(args.source or "").strip()
+    if args.project_id:
+        rec = db.get_project(args.project_id)
+        if not rec:
+            raise ValueError(f"Project not found: {args.project_id}")
+        a3 = rec.get("agent3_data") or {}
+        src = src or str(a3.get("video_16x9_path") or "").strip()
+    if not src:
+        raise ValueError("Provide --project-id or --source <video_path_or_youtube_url>")
+    out_dir = Path(args.out_dir) if args.out_dir else (cfg.projects_dir / f"reels_{args.project_id or 'mined'}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    is_yt = src.startswith("http://") or src.startswith("https://")
+    if is_yt:
+        res = mine_viral_reels_from_youtube(
+            youtube_url=src,
+            output_dir=out_dir,
+            num_reels=int(args.count or 3),
+            clip_duration_sec=float(args.duration or 45.0),
+            burn_captions=not bool(args.no_captions),
+            use_ai_scoring=True,
+            config=cfg,
+        )
+    else:
+        res = mine_viral_reels_from_local_video(
+            video_path=Path(src),
+            output_dir=out_dir,
+            num_reels=int(args.count or 3),
+            clip_duration_sec=float(args.duration or 45.0),
+            burn_captions=not bool(args.no_captions),
+            use_ai_scoring=True,
+            config=cfg,
+        )
+    return {"ok": True, "output_dir": str(out_dir), "result": res}
+
+
+def cmd_queue_list(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    ch_id = ""
+    if args.channel:
+        ch_id, _t, _bp = _resolve_channel(db, args.channel)
+    items = db.list_channel_todos(channel_id=ch_id or None, status=(args.status or "pending"))
+    return {"ok": True, "count": len(items), "items": items}
+
+
+def cmd_gdrive_sync(args: argparse.Namespace, cfg: OmniStudioConfig, db: OmniDatabase) -> Dict[str, Any]:
+    from storage.gdrive_sync import delete_all_backed_up_local_videos, sync_all_finished_projects_to_gdrive
+
+    if bool(args.cleanup_only):
+        res = delete_all_backed_up_local_videos(db, include_unbacked=False)
+        return {"ok": True, "cleanup": res}
+    res = sync_all_finished_projects_to_gdrive(db=db, also_sync_gcs=True)
+    return {"ok": True, "sync": res}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omni_cli", description="OmniCreator Studio v2 Headless Engine CLI")
     p.add_argument("--db-path", default="", help="Optional SQLite DB path override")
@@ -1208,7 +1341,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_as = sub.add_parser("assemble")
     p_as.add_argument("--project-id", required=True)
-    p_as.add_argument("--tts", default="gemini_tts", choices=["gemini_tts", "edge_tts", "kokoro", "auto"])
+    p_as.add_argument("--tts", default="gemini_tts", choices=["gemini_tts"])
     p_as.add_argument("--lyria", default="auto", choices=["auto", "on", "off"])
     p_as.add_argument("--quality", default="auto", choices=["auto", "ai_keyframes_kenburns", "zero_cost_studio", "hybrid_cinema", "full_omni_video"])
     p_as.add_argument("--cinema-preset", default="")
@@ -1269,8 +1402,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("meta-list")
 
-    p_md = sub.add_parser("meta-discover")
-    p_md.add_argument("--user-token", required=True)
+    p_md = sub.add_parser("meta-discover", help="Discover/re-sync managed Facebook Pages & paired Instagram accounts")
+    p_md.add_argument("--user-token", default="", help="Meta User Access Token (omit to re-sync using saved token)")
     p_md.add_argument("--app-id", default="")
     p_md.add_argument("--app-secret", default="")
     p_md.add_argument("--fb-page-id", default="")
@@ -1358,6 +1491,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_sls.add_argument("--force", action="store_true", help="Re-link even if already marked done")
     p_sls.add_argument("--port", type=int, default=9334)
 
+    p_sb = sub.add_parser("save-branding", help="Save channel branding JSON (bio, keywords, niche) to SQLite & optional YouTube push")
+    p_sb.add_argument("--channel", required=True)
+    p_sb.add_argument("--file", required=True)
+    p_sb.add_argument("--push-youtube", action="store_true")
+
+    sub.add_parser("series-list", help="List saved multi-episode Series Bibles")
+
+    p_ssv = sub.add_parser("series-save", help="Save a Frontier-authored SeriesBible JSON to storage/series/")
+    p_ssv.add_argument("--file", required=True)
+
+    p_mr = sub.add_parser("mine-reels", help="Mine top viral vertical Reels/Shorts from a long video or YouTube URL")
+    p_mr.add_argument("--project-id", default="")
+    p_mr.add_argument("--source", default="")
+    p_mr.add_argument("--out-dir", default="")
+    p_mr.add_argument("--count", type=int, default=3)
+    p_mr.add_argument("--duration", type=float, default=45.0)
+    p_mr.add_argument("--no-captions", action="store_true")
+
+    p_ql = sub.add_parser("queue-list", help="List Channel To-Do Queue items for Antigravity batch runs")
+    p_ql.add_argument("--channel", default="")
+    p_ql.add_argument("--status", default="pending")
+
+    p_gd = sub.add_parser("gdrive-sync", help="Backup finished renders to Google Drive + optional backed-up local cleanup")
+    p_gd.add_argument("--cleanup-only", action="store_true")
+
     return p
 
 
@@ -1392,6 +1550,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         "studio-login": cmd_studio_login,
         "studio-upload": cmd_studio_upload,
         "studio-link-shorts": cmd_studio_link_shorts,
+        "save-branding": cmd_save_branding,
+        "series-list": cmd_series_list,
+        "series-save": cmd_series_save,
+        "mine-reels": cmd_mine_reels,
+        "queue-list": cmd_queue_list,
+        "gdrive-sync": cmd_gdrive_sync,
     }
     try:
         res = handlers[args.cmd](args, cfg, db)
@@ -1399,7 +1563,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if res.get("ok", True) else 1
     except Exception as exc:
         logger.exception("omni_cli '%s' failed", args.cmd)
-        _emit_json({"ok": False, "cmd": args.cmd, "error": str(exc)})
+        _emit_json({
+            "ok": False,
+            "cmd": args.cmd,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        })
         return 1
 
 

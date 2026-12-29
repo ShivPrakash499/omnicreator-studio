@@ -22,6 +22,8 @@ from backend.config import (
     REASONING_FALLBACK_MODEL,
     SCRIPT_FRONTIER_MODEL,
     SUPPORTED_NICHES,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_genai_client,
@@ -495,12 +497,7 @@ def generate_channel_branding_copy(
     if not getattr(cfg, "has_valid_gemini_key", False):
         return out
 
-    model_chain = [
-        resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
-        resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-        resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-        "gemini-3.5-flash-lite",
-    ]
+    model_chain = [FRONTIER_LLM_MODEL]
     niche_list_str = ", ".join(SUPPORTED_NICHES)
     avatar_directive = (
         f"- Creator Avatar Requirement: YES — BOTH `profile_pic_prompt` and `banner_prompt` MUST feature a {av_style_desc}.\n"
@@ -553,8 +550,10 @@ def generate_channel_branding_copy(
                 ban_p = str(parsed.get("banner_prompt") or "").strip()
                 if len(ban_p) >= 20:
                     out["banner_prompt"] = f"{ban_p}{tweak_suffix}" if (tweak_clean and tweak_clean.lower() not in ban_p.lower()) else ban_p
-                used_m = getattr(inter, "model", None) or getattr(inter, "model_name", None) or model_chain[0]
-                out["model_used"] = str(used_m)
+                used_m = getattr(inter, "model", None) or getattr(inter, "model_name", None) or FRONTIER_LLM_MODEL
+                out["model_used"] = f"{used_m} (xhigh)"
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.info("Channel branding copy generation fell back to heuristic: %s", exc)
 

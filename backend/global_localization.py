@@ -237,6 +237,7 @@ def generate_shorts_dub_pack(
     skip_existing: bool = True,
     bgm_duck_db: float = -13.5,
     offline_tts_only: bool = False,
+    config: Optional[OmniStudioConfig] = None,
 ) -> Dict[str, Any]:
     """Builds dubbed audio + subtitles for every Short. Mutates and returns `manifest['shorts']`."""
     proj_dir = Path(agent3.project_dir)
@@ -280,6 +281,7 @@ def generate_shorts_dub_pack(
                 target_duration_sec=max(2.5, sh_dur - 0.45),
                 exact_samples=n_samples,
                 offline_only=offline_tts_only,
+                config=config,
             )
             voice = _read_wav_pcm_int16(wav_tmp).astype(np.float64) / 32768.0
             wav_tmp.unlink(missing_ok=True)
@@ -502,7 +504,7 @@ def run_channel_global_localization(
     manifest["localization_plan"] = plan
     manifest["primary_captions"] = write_primary_language_captions(a1, a2, a3, plan["primary_code"], fps=fps)
     if include_shorts:
-        generate_shorts_dub_pack(a1, a3, manifest, targets, fps=fps, skip_existing=not force, offline_tts_only=offline_tts_only)
+        generate_shorts_dub_pack(a1, a3, manifest, targets, fps=fps, skip_existing=not force, offline_tts_only=offline_tts_only, config=cfg)
         if generate_thumbnails:
             generate_localized_short_thumbnails(a1, a3, manifest, targets, force=force)
 

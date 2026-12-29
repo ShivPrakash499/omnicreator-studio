@@ -21,6 +21,8 @@ storage/channel_branding/
 storage/channel_cast/
 storage/channel_intros/
 storage/channel_bgm/
+storage/samples/
+storage/antigravity_dispatch_queue.json
 renders_demo/
 threejs_studio/node_modules/
 threejs_studio/.cache/

@@ -27,6 +27,8 @@ from backend.config import (
     FAST_AGENT_MODEL,
     REASONING_FALLBACK_MODEL,
     SCRIPT_FRONTIER_MODEL,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     call_interaction_with_fallback,
     format_timestamp,
@@ -741,7 +743,7 @@ def run_agent1_seo_and_storyboard(
             f"5. Write `hook_script_0_45s`, `climax_misconception_aha`, and `outro_cta_script` strictly and authentically in {language_tone}.\n"
             f"6. Craft `bgm_style_reference` specifically matched to the exact culture, era, and emotional soul of '{topic}' for Google Lyria-002 instrumental scoring (e.g. expressive bansuri flute, warm tanpura drone, sitar/sarangi, subtle temple pakhawaj & sweeping Indian orchestral strings for Indian devotional/mythological stories; deep cello & brass for history; analog synth for AI; strictly instrumental, zero vocals/singing).\n"
             f"7. HIGH-CTR LITERAL THUMBNAIL DESIGN (0.3-SECOND PHONE SCROLL TEST):\n"
-            f"   - `thumbnail_hook_headline`: 2-4 dead-simple everyday words in {thumb_lang_rule} (use split format like 'STATIC → AI ART', 'DAY 1 → GENIUS', or 'ROTH VS 401K' when comparing before/after or A vs B; otherwise punchy literal words like 'WHY AI LIES' — NEVER poetic riddles like 'CARVED FROM STATIC' or jargon like '30 PASSES'!).\n"
+            f"   - `thumbnail_hook_headline`: Write ONE bold, curiosity-invoking complete 3–5 word line (<= 24 chars) in {thumb_lang_rule} that sparks an irresistible curiosity gap WITHOUT repeating the video title and WITHOUT defaulting to an '→' arrow (e.g., 'WHERE DID $5 GO?', 'THIS HOLE SAVES PLANES', 'NOBODY DARES BUILD HERE', 'FIRST $100K IS HARDEST', 'जब काल खुद भस्म हुआ!'). Reserve 'A → B' strictly for rare (<15%) literal before/after transformations — NEVER stamp '→' on ordinary explainer or story thumbnails!\n"
             f"   - `thumbnail_badge_label`: optional 1-2 plain words in {thumb_lang_rule} (leave empty \"\" for clean US explainer thumbnails).\n"
             f"   - `thumbnail_bottom_hook`: optional 2-4 word plain hook in {thumb_lang_rule} (or empty \"\" — clean uncluttered thumbnails convert better!).\n"
             f"   - `thumbnail_graphic_concept`: Describe ONE crystal-clear, bright, LITERAL visual idea directly depicting the title so a viewer understands the video in 0.3 seconds with ZERO reading (e.g., 50/50 split from TV static snow to sharp photorealistic tiger; smug chatbot head next to a wrong answer bubble; confused toy robot vs sleek AI robot; or a single heroic DharmaGatha mythic scene). STRICTLY ZERO abstract metaphors (NO courtroom gavels, NO brass scales, NO burning books, NO floating stone cubes, NO crowns, NO glass frames in space, NO weird multi-animal hallucinations).\n"
@@ -766,7 +768,7 @@ def run_agent1_seo_and_storyboard(
             + f"Return STRICT JSON matching the Agent1Output schema."
         )
 
-        models_chain = get_frontier_models_chain(prefer="carbon")
+        models_chain = get_frontier_models_chain(prefer="neon")
         interaction = call_interaction_with_fallback(
             client,
             models=models_chain,
@@ -823,6 +825,8 @@ def run_agent1_seo_and_storyboard(
                 b.start_sec = round(cursor, 1)
                 cursor += b.duration_sec
             return validated
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.info("Agent 1 LLM synthesis fell back to dynamic multi-niche baseline: %s", exc)
 

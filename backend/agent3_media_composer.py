@@ -43,13 +43,16 @@ from backend.config import (
     DEFAULT_BGM_PRESET,
     DEFAULT_CINEMA_PRESET,
     FAST_AGENT_MODEL,
+    FRONTIER_LLM_MODEL,
     IMAGE_CONTINUITY_MODEL,
     IMAGE_PRO_MODEL,
     STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE,
     VEO_STRICT_NEGATIVE_PROMPT,
     VERTEX_VEO_MODEL,
     VIDEO_OMNI_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
+    VoiceModelUnavailableError,
     build_cinematic_video_prompt,
     call_interaction_with_fallback,
     canonical_character_slug,
@@ -508,7 +511,7 @@ def _generate_character_anchor_portrait(
             )
             inter = call_interaction_with_fallback(
                 client,
-                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                models=[FRONTIER_LLM_MODEL],
                 max_retries=1,
                 input=detect_prompt,
                 response_format={
@@ -523,6 +526,8 @@ def _generate_character_anchor_portrait(
                 if det.has_recurring_character and (det.character_bible.strip() or det.character_anchor_prompt.strip()):
                     bible = det.character_bible.strip()
                     anchor_prompt = det.character_anchor_prompt.strip() or bible
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.info("Auto character detection skipped: %s", exc)
 
@@ -2594,13 +2599,15 @@ def _resolve_short_hook_script(
                 min_wc, max_wc = 14, 52
             inter = call_interaction_with_fallback(
                 client,
-                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+                models=[FRONTIER_LLM_MODEL],
                 max_retries=1,
                 input=prompt,
             )
             raw = (getattr(inter, "output_text", None) or "").strip().strip('"').strip("'")
             if min_wc <= len(raw.split()) <= max_wc:
                 return raw
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.info("Auto Short hook generation fell back to template: %s", exc)
 

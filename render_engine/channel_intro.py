@@ -763,6 +763,11 @@ def _generate_vertex_veo_brand_bg(
     if not force_regenerate and raw_bg_mp4.exists() and raw_bg_mp4.stat().st_size > 24000:
         return raw_bg_mp4, f"vertex_veo_cached({VERTEX_VEO_MODEL})"
 
+    # Subscription Protection: All 5 channels' intros are pre-rendered in `storage/channel_intros/`.
+    # Never regenerate paid Veo intro clips unless `ALLOW_PAID_INTRO_REGEN=true` is explicitly set.
+    if os.getenv("ALLOW_PAID_INTRO_REGEN", "").strip().lower() not in ("1", "true", "yes"):
+        return None, "paid_intro_regen_disabled"
+
     v_creds, v_proj = get_vertex_adc_credentials()
     if v_creds is None or not v_proj:
         return None, "no_vertex_adc"

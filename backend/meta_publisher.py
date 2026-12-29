@@ -1,18 +1,18 @@
 """
-OMNI STUDIO v2 — Direct Meta (Facebook + Instagram) Publisher (`backend/meta_publisher.py`)
-===========================================================================================
-Publishes rendered OmniCreator Studio videos directly from your local iMac to mapped
-Facebook Pages and Instagram Business accounts using the official Meta Graph API (v22.0)
-and Meta's resumable binary ingestion host (`rupload.facebook.com`) — ZERO external file
-server or public hosting required!
+OMNI STUDIO v2 — Cloud-Pull Meta (Facebook + Instagram) Publisher (`backend/meta_publisher.py`)
+===============================================================================================
+Publishes rendered OmniCreator Studio videos to mapped Facebook Pages and Instagram Business
+accounts via Google Drive first -> Meta server-to-server cloud pull (`file_url` / `video_url`)
+using the official Meta Graph API (v22.0). Local direct binary uploads to Meta are disabled.
 
 Supported formats:
-  1. Facebook Page Long Video (16:9) — chunked resumable upload (`graph-video.facebook.com`)
-     with title, chapter description, custom thumbnail upload, and Publish / Schedule / Draft.
-  2. Facebook Page Reels (9:16) — `video_reels` + `rupload.facebook.com` binary upload
+  1. Facebook Page Long Video (16:9) — `graph-video.facebook.com/{page_id}/videos` `file_url`
+     cloud pull with `uploading_phase` polling (keeps Drive link live until ingestion finishes),
+     title, chapter description, custom thumbnail upload, and Publish / Schedule / Draft.
+  2. Facebook Page Reels (9:16) — `video_reels` + `rupload.facebook.com` `file_url` pull
      with caption, hashtags, and `PUBLISHED` / `SCHEDULED` / `DRAFT` states.
-  3. Instagram Business Reels (9:16) — `media (upload_type=resumable)` + `rupload.facebook.com`
-     binary upload + async status polling + `media_publish` + live permalink lookup.
+  3. Instagram Business Reels (9:16) — `media (video_url=...)` server-to-server pull
+     + async status polling + `media_publish` + live permalink lookup.
 
 Multi-channel 1-to-1 mapping:
   - Auto-discovers ALL Facebook Pages + paired Instagram Business accounts from ONE
@@ -275,8 +275,30 @@ def _guess_youtube_channel_match(
     return ""
 
 
+def _is_never_expiring_meta_token(
+    token: str,
+    *,
+    app_id: str,
+    app_secret: str,
+    timeout: float = 15.0,
+) -> bool:
+    """Returns True if Meta `debug_token` confirms `token` is valid and already never-expiring (`expires_at == 0`)."""
+    if not (token.strip() and app_id.strip() and app_secret.strip()):
+        return False
+    try:
+        resp = requests.get(
+            f"{META_GRAPH_BASE}/debug_token",
+            params={"input_token": token.strip(), "access_token": f"{app_id.strip()}|{app_secret.strip()}"},
+            timeout=timeout,
+        )
+        dbg = (resp.json() or {}).get("data") or {}
+        return bool(dbg.get("is_valid")) and int(dbg.get("expires_at") or -1) == 0
+    except Exception:
+        return False
+
+
 def discover_and_save_meta_pages(
-    user_access_token: str,
+    user_access_token: str = "",
     *,
     app_id: str = "",
     app_secret: str = "",
@@ -285,15 +307,16 @@ def discover_and_save_meta_pages(
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
     """
-    Connects a Meta User Access Token, upgrades it to a Long-Lived token when `app_id` + `app_secret`
-    are supplied (yielding never-expiring Page Access Tokens!), discovers ALL managed Facebook Pages
-    and their paired Instagram Business accounts, auto-maps them to connected YouTube channels, and
-    persists everything in SQLite `meta_destinations`.
+    Connects a Meta User Access Token (or reuses the saved `meta_user_access_token` in SQLite when omitted),
+    upgrades it to a Long-Lived token when `app_id` + `app_secret` are supplied (skipping exchange when the
+    token is already permanent `expires_at == 0`), discovers ALL managed Facebook Pages and their paired
+    Instagram Business accounts, auto-maps them to connected YouTube channels, and persists everything in
+    SQLite `meta_destinations`.
     """
     database = db or get_db()
-    tok = (user_access_token or "").strip()
+    tok = (user_access_token or "").strip() or (database.get_setting("meta_user_access_token", "") or "").strip()
     if not tok:
-        raise MetaPublishError("A Meta User Access Token is required.")
+        raise MetaPublishError("A Meta User Access Token is required (none provided or saved in settings).")
 
     eff_app_id = (app_id or "").strip()
     eff_app_secret = (app_secret or "").strip()
@@ -306,11 +329,14 @@ def discover_and_save_meta_pages(
 
     upgraded_long_lived = False
     if eff_app_id and eff_app_secret:
-        try:
-            tok, _exp = exchange_for_long_lived_user_token(tok, app_id=eff_app_id, app_secret=eff_app_secret, timeout=timeout)
+        if _is_never_expiring_meta_token(tok, app_id=eff_app_id, app_secret=eff_app_secret, timeout=min(timeout, 15.0)):
             upgraded_long_lived = True
-        except Exception as exc:
-            logger.warning("Long-lived Meta token exchange skipped (%s); using provided token directly.", exc)
+        else:
+            try:
+                tok, _exp = exchange_for_long_lived_user_token(tok, app_id=eff_app_id, app_secret=eff_app_secret, timeout=timeout)
+                upgraded_long_lived = True
+            except Exception as exc:
+                logger.warning("Long-lived Meta token exchange skipped (%s); using provided token directly.", exc)
 
     # Fetch managed Facebook Pages + paired Instagram Business accounts
     pages: List[Dict[str, Any]] = []
@@ -341,8 +367,10 @@ def discover_and_save_meta_pages(
         ig_id = str(ig.get("id") or "").strip()
         ig_user = str(ig.get("username") or "").strip().lstrip("@")
         followers = int(ig.get("followers_count") or pg.get("fan_count") or 0)
-        matched_yt = _guess_youtube_channel_match(pname, ig_user, yt_channels or [])
         dest_id = f"meta_page_{pid}"
+        existing_dest = database.get_meta_destination(dest_id) or {}
+        existing_yt = str(existing_dest.get("youtube_channel_id") or "").strip()
+        matched_yt = existing_yt or _guess_youtube_channel_match(pname, ig_user, yt_channels or [])
         database.upsert_meta_destination(
             dest_id=dest_id,
             label=pname + (f" (@{ig_user})" if ig_user else ""),
@@ -503,8 +531,64 @@ def build_meta_caption(
 
 
 # ==============================================================================
-# 1. FACEBOOK PAGE LONG VIDEO (16:9) — CHUNKED RESUMABLE UPLOAD
+# 1. FACEBOOK PAGE LONG VIDEO (16:9) — CLOUD PULL (`file_url`) ONLY
 # ==============================================================================
+def _wait_for_fb_video_ingestion(
+    video_id: str,
+    page_access_token: str,
+    *,
+    max_poll_seconds: int = 300,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+) -> None:
+    """
+    Polls `GET /{video_id}?fields=status` until Meta finishes downloading the remote
+    `file_url` (`uploading_phase.status == 'complete'` or `video_status in ('ready', 'processing')`)
+    so the temporary Google Drive permission stays active throughout Meta's pull.
+    """
+    if not video_id:
+        return
+    deadline = time.monotonic() + max(15, int(max_poll_seconds))
+    first_poll = True
+    while time.monotonic() < deadline:
+        try:
+            r_st = requests.get(
+                f"{META_GRAPH_BASE}/{video_id}",
+                params={"fields": "status", "access_token": page_access_token.strip()},
+                timeout=30.0,
+            )
+            data = _parse_graph_response(r_st, "fb_video_status")
+        except Exception as exc:
+            if first_poll:
+                logger.warning("FB video status probe skipped for %s (%s); continuing.", video_id, exc)
+                return
+            logger.debug("FB video status transient poll error for %s: %s", video_id, exc)
+            time.sleep(4.0)
+            continue
+
+        status = data.get("status")
+        if not isinstance(status, dict):
+            if first_poll:
+                logger.info("FB video status field absent for %s; assuming synchronous ingestion.", video_id)
+                return
+            time.sleep(4.0)
+            continue
+        first_poll = False
+
+        up_phase = str((status.get("uploading_phase") or {}).get("status") or "").lower()
+        vid_status = str(status.get("video_status") or "").lower()
+        if up_phase == "error" or vid_status == "error":
+            raise MetaPublishError(f"Facebook video ingestion failed for {video_id}: {status}")
+        if up_phase == "complete" or vid_status in ("ready", "processing"):
+            if progress_cb:
+                progress_cb(88, f"Facebook finished pulling video ({vid_status or up_phase})!")
+            return
+        if progress_cb:
+            progress_cb(60, f"Waiting for Facebook to pull video from cloud ({up_phase or vid_status or 'in_progress'})...")
+        time.sleep(4.0)
+
+    logger.warning("Timed out waiting for Facebook video ingestion status on %s; proceeding.", video_id)
+
+
 def publish_facebook_long_video(
     *,
     page_id: str,
@@ -520,10 +604,16 @@ def publish_facebook_long_video(
     timeout: float = 180.0,
 ) -> Dict[str, Any]:
     """
-    Uploads a full-length 16:9 HD `.mp4` directly to a Facebook Page via Meta's
-    server-to-server `file_url` cloud pull (when `cloud_video_url` is provided) OR
-    32 MB chunked Resumable Video Upload API (`graph-video.facebook.com/v22.0/{page_id}/videos`).
+    Uploads a full-length 16:9 HD `.mp4` to a Facebook Page via Meta's server-to-server
+    `file_url` cloud pull (`graph-video.facebook.com/v22.0/{page_id}/videos`).
+    Local binary chunked uploads to Meta have been removed.
     """
+    _ = video_path  # retained in signature for call-site compatibility
+    if not (cloud_video_url or "").strip():
+        raise MetaPublishError(
+            "cloud_video_url is required for Facebook Long Video (local binary upload has been removed; upload to Google Drive first)."
+        )
+
     endpoint = f"{META_GRAPH_VIDEO_BASE}/{page_id.strip()}/videos"
     mode = (publish_mode or "published").strip().lower()
 
@@ -551,112 +641,9 @@ def publish_facebook_long_video(
             logger.warning("Facebook custom thumbnail upload skipped (%s): %s", vid, exc)
             return False
 
-    # Fast Path: Server-to-server Cloud Pull (zero Mac upload bandwidth!)
-    if cloud_video_url:
-        try:
-            _report(20, "Sending cloud video URL to Facebook (server-to-server pull)...")
-            pull_data: Dict[str, Any] = {
-                "file_url": cloud_video_url.strip(),
-                "title": (title or "Untitled Video").strip()[:255],
-                "description": (description or "").strip()[:5000],
-                "access_token": page_access_token.strip(),
-            }
-            if mode == "scheduled":
-                unix_ts = _parse_iso_to_unix(scheduled_publish_at_iso)
-                if not unix_ts:
-                    raise MetaPublishError("scheduled_publish_at_iso is required when publish_mode='scheduled'.")
-                pull_data["published"] = "false"
-                pull_data["scheduled_publish_time"] = str(unix_ts)
-            elif mode == "draft":
-                pull_data["published"] = "false"
-                pull_data["unpublished_content_type"] = "DRAFT"
-            else:
-                pull_data["published"] = "true"
-            r_pull = requests.post(endpoint, data=pull_data, timeout=timeout)
-            pull_resp = _parse_graph_response(r_pull, "fb_video_file_url")
-            video_id = str(pull_resp.get("id") or "")
-            if not video_id:
-                raise MetaPublishError("Facebook file_url pull response did not return video id.")
-            thumb_attached = _attach_fb_thumb(video_id)
-            permalink = f"https://www.facebook.com/{page_id.strip()}/videos/{video_id}/"
-            _report(100, "Facebook 16:9 video published via cloud pull!")
-            return {
-                "ok": True,
-                "platform": "facebook",
-                "format_type": "long_video",
-                "video_id": video_id,
-                "permalink": permalink,
-                "publish_mode": mode,
-                "thumbnail_attached": thumb_attached,
-                "upload_method": "cloud_pull",
-            }
-        except (MetaPublishError, requests.RequestException) as pull_exc:
-            if not (video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192):
-                raise
-            logger.warning("FB Long cloud pull failed (%s); falling back to chunked upload.", pull_exc)
-            _report(8, "Cloud pull unavailable; falling back to chunked upload...")
-
-    if not video_path:
-        raise MetaPublishError("Video file not found and no cloud_video_url succeeded.")
-    vpath = Path(video_path)
-    if not vpath.exists() or vpath.stat().st_size < 8192:
-        raise MetaPublishError(f"Video file not found or empty: {vpath}")
-    file_size = vpath.stat().st_size
-
-    # Phase 1: Start resumable session
-    _report(5, f"Starting Facebook 16:9 upload session ({file_size / (1024 * 1024):.1f} MB)...")
-    r_start = requests.post(
-        endpoint,
-        data={
-            "upload_phase": "start",
-            "file_size": str(file_size),
-            "access_token": page_access_token.strip(),
-        },
-        timeout=60.0,
-    )
-    start_data = _parse_graph_response(r_start, "fb_video_start")
-    session_id = str(start_data.get("upload_session_id") or "")
-    video_id = str(start_data.get("video_id") or "")
-    start_offset = int(start_data.get("start_offset") or 0)
-    end_offset = int(start_data.get("end_offset") or file_size)
-    if not session_id:
-        raise MetaPublishError("Facebook video start phase did not return upload_session_id.")
-
-    # Phase 2: Stream 32 MB chunks directly from disk
-    with vpath.open("rb") as fh:
-        while start_offset < file_size:
-            chunk_len = max(1, min(end_offset - start_offset, 32 * 1024 * 1024))
-            fh.seek(start_offset)
-            chunk = fh.read(chunk_len)
-            if not chunk:
-                break
-            pct = 10 + int((start_offset / float(file_size)) * 74)
-            _report(pct, f"Uploading chunk ({start_offset // (1024 * 1024)}/{max(1, file_size // (1024 * 1024))} MB)...")
-            r_tr = requests.post(
-                endpoint,
-                data={
-                    "upload_phase": "transfer",
-                    "upload_session_id": session_id,
-                    "start_offset": str(start_offset),
-                    "access_token": page_access_token.strip(),
-                },
-                files={"video_file_chunk": ("chunk.mp4", chunk, "application/octet-stream")},
-                timeout=timeout,
-            )
-            tr_data = _parse_graph_response(r_tr, "fb_video_transfer")
-            next_start = int(tr_data.get("start_offset") or file_size)
-            next_end = int(tr_data.get("end_offset") or file_size)
-            if next_start <= start_offset:
-                start_offset += len(chunk)
-            else:
-                start_offset = next_start
-            end_offset = next_end if next_end > start_offset else file_size
-
-    # Phase 3: Finish & set publish/schedule/draft state
-    _report(88, "Finalizing Facebook Page video & metadata...")
-    finish_data: Dict[str, Any] = {
-        "upload_phase": "finish",
-        "upload_session_id": session_id,
+    _report(20, "Sending cloud video URL to Facebook (server-to-server pull)...")
+    pull_data: Dict[str, Any] = {
+        "file_url": cloud_video_url.strip(),
         "title": (title or "Untitled Video").strip()[:255],
         "description": (description or "").strip()[:5000],
         "access_token": page_access_token.strip(),
@@ -665,22 +652,49 @@ def publish_facebook_long_video(
         unix_ts = _parse_iso_to_unix(scheduled_publish_at_iso)
         if not unix_ts:
             raise MetaPublishError("scheduled_publish_at_iso is required when publish_mode='scheduled'.")
-        finish_data["published"] = "false"
-        finish_data["scheduled_publish_time"] = str(unix_ts)
+        pull_data["published"] = "false"
+        pull_data["scheduled_publish_time"] = str(unix_ts)
     elif mode == "draft":
-        finish_data["published"] = "false"
-        finish_data["unpublished_content_type"] = "DRAFT"
+        pull_data["published"] = "false"
+        pull_data["unpublished_content_type"] = "DRAFT"
     else:
-        finish_data["published"] = "true"
+        pull_data["published"] = "true"
 
-    r_fin = requests.post(endpoint, data=finish_data, timeout=60.0)
-    _parse_graph_response(r_fin, "fb_video_finish")
+    pull_resp: Optional[Dict[str, Any]] = None
+    last_pull_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            r_pull = requests.post(endpoint, data=pull_data, timeout=timeout)
+            if r_pull.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                wait_s = 3.0 * (attempt + 1)
+                logger.warning("FB Long file_url HTTP %s (attempt %d/3); retrying in %.1fs...", r_pull.status_code, attempt + 1, wait_s)
+                time.sleep(wait_s)
+                continue
+            pull_resp = _parse_graph_response(r_pull, "fb_video_file_url")
+            break
+        except requests.RequestException as req_exc:
+            last_pull_exc = req_exc
+            if attempt < 2:
+                wait_s = 3.0 * (attempt + 1)
+                logger.warning("FB Long file_url network error (attempt %d/3: %s); retrying in %.1fs...", attempt + 1, req_exc, wait_s)
+                time.sleep(wait_s)
+                continue
+            raise
+    if pull_resp is None:
+        if last_pull_exc:
+            raise last_pull_exc
+        raise MetaPublishError("Facebook file_url pull failed after 3 attempts.")
 
-    # Optional Phase 4: Attach custom 16:9 Thumbnail
+    video_id = str(pull_resp.get("id") or "")
+    if not video_id:
+        raise MetaPublishError("Facebook file_url pull response did not return video id.")
+
+    # Wait until Meta completes downloading the remote file before exiting context manager & revoking Drive ACL
+    _wait_for_fb_video_ingestion(video_id, page_access_token, progress_cb=_report)
+
     thumb_attached = _attach_fb_thumb(video_id)
-
-    permalink = f"https://www.facebook.com/{page_id.strip()}/videos/{video_id}/" if video_id else ""
-    _report(100, "Facebook 16:9 video published!")
+    permalink = f"https://www.facebook.com/{page_id.strip()}/videos/{video_id}/"
+    _report(100, "Facebook 16:9 video published via cloud pull!")
     return {
         "ok": True,
         "platform": "facebook",
@@ -689,12 +703,12 @@ def publish_facebook_long_video(
         "permalink": permalink,
         "publish_mode": mode,
         "thumbnail_attached": thumb_attached,
-        "upload_method": "binary",
+        "upload_method": "cloud_pull",
     }
 
 
 # ==============================================================================
-# 2. FACEBOOK PAGE REELS (9:16) — RUPLOAD DIRECT BINARY UPLOAD
+# 2. FACEBOOK PAGE REELS (9:16) — CLOUD PULL (`file_url`) ONLY
 # ==============================================================================
 def publish_facebook_reel(
     *,
@@ -710,10 +724,16 @@ def publish_facebook_reel(
     timeout: float = 180.0,
 ) -> Dict[str, Any]:
     """
-    Uploads a 9:16 vertical `.mp4` directly to Facebook Page Reels using Meta's
-    official `video_reels` + `rupload.facebook.com` flow (supports server-to-server
-    `file_url` cloud pull with automatic fallback to binary upload!).
+    Uploads a 9:16 vertical `.mp4` to Facebook Page Reels using Meta's official
+    `video_reels` + `rupload.facebook.com` server-to-server `file_url` pull.
+    Local binary uploads to Meta have been removed.
     """
+    _ = video_path  # retained in signature for call-site compatibility
+    if not (cloud_video_url or "").strip():
+        raise MetaPublishError(
+            "cloud_video_url is required for Facebook Reel (local binary upload has been removed; upload to Google Drive first)."
+        )
+
     endpoint = f"{META_GRAPH_BASE}/{page_id.strip()}/video_reels"
 
     def _report(pct: int, msg: str) -> None:
@@ -735,12 +755,10 @@ def publish_facebook_reel(
     if not video_id or not upload_url:
         raise MetaPublishError("Facebook Reel start phase did not return video_id and upload_url.")
 
-    # Phase 2: Cloud Pull via `file_url` header OR direct binary upload to `rupload.facebook.com`
-    upload_method = "binary"
-    pulled = False
-    if cloud_video_url:
+    # Phase 2: Server-to-server Cloud Pull via `file_url` header on `rupload.facebook.com`
+    _report(45, "Sending cloud Reel URL to Meta rupload (server-to-server pull)...")
+    for attempt in range(3):
         try:
-            _report(45, "Sending cloud Reel URL to Meta rupload (server-to-server pull)...")
             r_up = requests.post(
                 upload_url,
                 headers={
@@ -749,36 +767,20 @@ def publish_facebook_reel(
                 },
                 timeout=timeout,
             )
+            if r_up.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                wait_s = 3.0 * (attempt + 1)
+                logger.warning("FB Reel cloud pull HTTP %s (attempt %d/3); retrying in %.1fs...", r_up.status_code, attempt + 1, wait_s)
+                time.sleep(wait_s)
+                continue
             _parse_graph_response(r_up, "fb_reel_rupload_file_url")
-            pulled = True
-            upload_method = "cloud_pull"
-        except (MetaPublishError, requests.RequestException) as pull_exc:
-            if not (video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192):
-                raise
-            logger.warning("FB Reel cloud pull failed (%s); falling back to binary upload.", pull_exc)
-            _report(40, "Cloud pull unavailable; streaming binary Reel to Meta rupload...")
-
-    if not pulled:
-        if not video_path:
-            raise MetaPublishError("Reel video file not found and no cloud_video_url succeeded.")
-        vpath = Path(video_path)
-        if not vpath.exists() or vpath.stat().st_size < 8192:
-            raise MetaPublishError(f"Reel video file not found or empty: {vpath}")
-        file_size = vpath.stat().st_size
-        _report(45, f"Streaming 9:16 Reel ({file_size / (1024 * 1024):.1f} MB) to Meta rupload...")
-        with vpath.open("rb") as fh:
-            r_up = requests.post(
-                upload_url,
-                headers={
-                    "Authorization": f"OAuth {page_access_token.strip()}",
-                    "offset": "0",
-                    "file_size": str(file_size),
-                    "Content-Type": "application/octet-stream",
-                },
-                data=fh,
-                timeout=timeout,
-            )
-        _parse_graph_response(r_up, "fb_reel_rupload")
+            break
+        except requests.RequestException as req_exc:
+            if attempt < 2:
+                wait_s = 3.0 * (attempt + 1)
+                logger.warning("FB Reel cloud pull network error (attempt %d/3: %s); retrying in %.1fs...", attempt + 1, req_exc, wait_s)
+                time.sleep(wait_s)
+                continue
+            raise
 
     # Phase 3: Finish & Publish / Schedule / Draft
     _report(85, "Publishing Facebook Reel...")
@@ -804,7 +806,7 @@ def publish_facebook_reel(
     _parse_graph_response(r_fin, "fb_reel_finish")
 
     permalink = f"https://www.facebook.com/reel/{video_id}/"
-    _report(100, f"Facebook Reel {video_state.lower()} ({upload_method})!")
+    _report(100, f"Facebook Reel {video_state.lower()} (cloud_pull)!")
     return {
         "ok": True,
         "platform": "facebook",
@@ -812,12 +814,12 @@ def publish_facebook_reel(
         "video_id": video_id,
         "permalink": permalink,
         "publish_mode": mode,
-        "upload_method": upload_method,
+        "upload_method": "cloud_pull",
     }
 
 
 # ==============================================================================
-# 3. INSTAGRAM BUSINESS REELS (9:16) — RUPLOAD DIRECT RESUMABLE UPLOAD
+# 3. INSTAGRAM BUSINESS REELS (9:16) — CLOUD PULL (`video_url`) ONLY
 # ==============================================================================
 def publish_instagram_reel(
     *,
@@ -833,10 +835,16 @@ def publish_instagram_reel(
     timeout: float = 180.0,
 ) -> Dict[str, Any]:
     """
-    Uploads and publishes a 9:16 vertical `.mp4` directly to an Instagram Business
-    account as a Reel (supports server-to-server `video_url` cloud pull with automatic
-    fallback to Meta's Resumable Upload API).
+    Uploads and publishes a 9:16 vertical `.mp4` to an Instagram Business account
+    as a Reel via server-to-server `video_url` cloud pull.
+    Local binary uploads to Meta have been removed.
     """
+    _ = (video_path, timeout)  # retained in signature for call-site compatibility
+    if not (cloud_video_url or "").strip():
+        raise MetaPublishError(
+            "cloud_video_url is required for Instagram Reel (local binary upload has been removed; upload to Google Drive first)."
+        )
+
     ig_id = ig_user_id.strip()
     tok = access_token.strip()
 
@@ -845,84 +853,27 @@ def publish_instagram_reel(
         if progress_cb:
             progress_cb(pct, msg)
 
-    container_id = ""
-    upload_method = "binary"
-
-    # Fast Path: Server-to-server `video_url` container (zero Mac upload!)
-    if cloud_video_url:
-        try:
-            _report(20, "Creating Instagram Reels container from cloud URL...")
-            pull_payload: Dict[str, Any] = {
-                "media_type": "REELS",
-                "video_url": cloud_video_url.strip(),
-                "caption": (caption or "").strip()[:2200],
-                "share_to_feed": "true" if share_to_feed else "false",
-                "access_token": tok,
-            }
-            if thumb_offset_ms and int(thumb_offset_ms) >= 0:
-                pull_payload["thumb_offset"] = str(int(thumb_offset_ms))
-            r_create = requests.post(
-                f"{META_GRAPH_BASE}/{ig_id}/media",
-                data=pull_payload,
-                timeout=60.0,
-            )
-            c_data = _parse_graph_response(r_create, "ig_reel_create_video_url")
-            container_id = str(c_data.get("id") or "")
-            if not container_id:
-                raise MetaPublishError("Instagram video_url container response missing `id`.")
-            upload_method = "cloud_pull"
-        except (MetaPublishError, requests.RequestException) as pull_exc:
-            if not (video_path and Path(video_path).exists() and Path(video_path).stat().st_size >= 8192):
-                raise
-            logger.warning("IG Reel cloud pull failed (%s); falling back to resumable upload.", pull_exc)
-            _report(15, "Cloud pull unavailable; falling back to Instagram binary upload...")
-
+    # Step 1: Server-to-server `video_url` container
+    _report(20, "Creating Instagram Reels container from cloud URL...")
+    pull_payload: Dict[str, Any] = {
+        "media_type": "REELS",
+        "video_url": cloud_video_url.strip(),
+        "caption": (caption or "").strip()[:2200],
+        "share_to_feed": "true" if share_to_feed else "false",
+        "access_token": tok,
+    }
+    if thumb_offset_ms and int(thumb_offset_ms) >= 0:
+        pull_payload["thumb_offset"] = str(int(thumb_offset_ms))
+    r_create = requests.post(
+        f"{META_GRAPH_BASE}/{ig_id}/media",
+        data=pull_payload,
+        timeout=60.0,
+    )
+    c_data = _parse_graph_response(r_create, "ig_reel_create_video_url")
+    container_id = str(c_data.get("id") or "")
     if not container_id:
-        if not video_path:
-            raise MetaPublishError("Instagram Reel video file not found and no cloud_video_url succeeded.")
-        vpath = Path(video_path)
-        if not vpath.exists() or vpath.stat().st_size < 8192:
-            raise MetaPublishError(f"Instagram Reel video file not found or empty: {vpath}")
-        file_size = vpath.stat().st_size
-
-        # Step 1: Create Resumable Reels Media Container
-        _report(10, "Creating Instagram Reels resumable upload container...")
-        container_payload: Dict[str, Any] = {
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": (caption or "").strip()[:2200],
-            "share_to_feed": "true" if share_to_feed else "false",
-            "access_token": tok,
-        }
-        if thumb_offset_ms and int(thumb_offset_ms) >= 0:
-            container_payload["thumb_offset"] = str(int(thumb_offset_ms))
-
-        r_create = requests.post(
-            f"{META_GRAPH_BASE}/{ig_id}/media",
-            data=container_payload,
-            timeout=60.0,
-        )
-        c_data = _parse_graph_response(r_create, "ig_reel_create_container")
-        container_id = str(c_data.get("id") or "")
-        upload_uri = str(c_data.get("uri") or "")
-        if not container_id or not upload_uri:
-            raise MetaPublishError("Instagram media container response missing `id` or resumable `uri`.")
-
-        # Step 2: Upload raw MP4 binary directly to `rupload.facebook.com`
-        _report(40, f"Streaming 9:16 Reel ({file_size / (1024 * 1024):.1f} MB) to Instagram rupload...")
-        with vpath.open("rb") as fh:
-            r_up = requests.post(
-                upload_uri,
-                headers={
-                    "Authorization": f"OAuth {tok}",
-                    "offset": "0",
-                    "file_size": str(file_size),
-                    "Content-Type": "application/octet-stream",
-                },
-                data=fh,
-                timeout=timeout,
-            )
-        _parse_graph_response(r_up, "ig_reel_rupload")
+        raise MetaPublishError("Instagram video_url container response missing `id`.")
+    upload_method = "cloud_pull"
 
     # Step 3: Poll Container Transcoding Status until FINISHED
     _report(65, "Waiting for Instagram video processing...")
@@ -1004,8 +955,9 @@ def publish_project_to_meta(
     """
     Executes one or more Meta publishing targets (`fb_long`, `fb_reel`, `ig_reel`) for a
     rendered OmniCreator Studio project and logs every outcome in `meta_publish_records`.
-    Prefers server-to-server cloud pull (`GCS`/`Drive`) so Meta pulls bytes directly with
-    zero Mac upload bandwidth; falls back automatically to local or temp-restored binary upload.
+    Uploads media to Google Drive on demand (or uses existing GCS backup) and instructs
+    Meta's servers to pull directly via `file_url` / `video_url`. Local binary uploads to
+    Meta are disabled.
     """
     import contextlib
 
@@ -1022,55 +974,54 @@ def publish_project_to_meta(
     if not clean_targets:
         raise MetaPublishError("Select at least one target: fb_long, fb_reel, or ig_reel.")
 
+    def _drive_progress_cb(pct: int, msg: str) -> None:
+        if progress_cb:
+            mapped = int(round((max(0, min(100, int(pct))) / 100.0) * 45.0))
+            progress_cb(mapped, msg)
+
+    def _meta_progress_cb(pct: int, msg: str) -> None:
+        if progress_cb:
+            mapped = 45 + int(round((max(0, min(100, int(pct))) / 100.0) * 55.0))
+            progress_cb(min(100, mapped), msg)
+
     @contextlib.contextmanager
     def _cloud_ctx(vpath: Optional[Path]) -> Any:
-        cm = None
-        url = None
-        if use_cloud_pull and project_id:
-            try:
-                from storage.gdrive_sync import resolve_cloud_pull_url_for_media
+        if not use_cloud_pull:
+            raise MetaPublishError("Local direct upload to Meta is disabled; `use_cloud_pull=True` is required.")
+        if not project_id:
+            raise MetaPublishError("project_id is required to resolve Google Drive / cloud URL for Meta upload.")
+        from storage.gdrive_sync import resolve_cloud_pull_url_for_media
 
-                cm = resolve_cloud_pull_url_for_media(project_id, vpath, proj_rec, db=database)
-                url = cm.__enter__()
-            except Exception as c_exc:
-                logger.debug("Cloud pull URL skipped for %s: %s", project_id, c_exc)
-                cm = None
-                url = None
+        try:
+            cm = resolve_cloud_pull_url_for_media(
+                project_id,
+                vpath,
+                proj_rec,
+                db=database,
+                upload_to_gdrive_if_missing=True,
+                progress_cb=_drive_progress_cb,
+            )
+            url = cm.__enter__()
+        except MetaPublishError:
+            raise
+        except Exception as c_exc:
+            raise MetaPublishError(f"Failed to prepare Google Drive / cloud URL for Meta: {c_exc}") from c_exc
+
+        if not url:
+            try:
+                cm.__exit__(None, None, None)
+            except Exception:
+                pass
+            raise MetaPublishError(
+                "Google Drive must be connected (or GCS enabled) with the rendered video available — local direct upload to Meta is disabled."
+            )
         try:
             yield url
         finally:
-            if cm is not None:
-                try:
-                    cm.__exit__(None, None, None)
-                except Exception:
-                    pass
-
-    @contextlib.contextmanager
-    def _local_or_restored(vpath: Optional[Path], has_cloud_url: bool) -> Any:
-        if vpath and Path(vpath).is_file() and Path(vpath).stat().st_size >= 8192:
-            yield Path(vpath)
-            return
-        if has_cloud_url:
-            yield None
-            return
-        cm = None
-        eff_p = vpath
-        try:
-            from storage.gdrive_sync import open_cloud_or_local_video
-
-            cm = open_cloud_or_local_video(project_id, vpath, proj_rec, db=database)
-            eff_p = cm.__enter__()
-        except Exception:
-            cm = None
-            eff_p = vpath
-        try:
-            yield eff_p
-        finally:
-            if cm is not None:
-                try:
-                    cm.__exit__(None, None, None)
-                except Exception:
-                    pass
+            try:
+                cm.__exit__(None, None, None)
+            except Exception:
+                pass
 
     for t in clean_targets:
         try:
@@ -1078,20 +1029,18 @@ def publish_project_to_meta(
                 if not fb_page_id or not fb_token:
                     raise MetaPublishError("Facebook Page ID and Page Access Token are required for fb_long.")
                 lp = Path(long_video_path) if long_video_path else None
-                with _cloud_ctx(lp) as cloud_url, _local_or_restored(lp, bool(cloud_url)) as eff_lp:
-                    if not cloud_url and not (eff_lp and Path(eff_lp).exists()):
-                        raise MetaPublishError("16:9 Full-Length video file not found locally or in cloud backup.")
+                with _cloud_ctx(lp) as cloud_url:
                     res = publish_facebook_long_video(
                         page_id=fb_page_id,
                         page_access_token=fb_token,
-                        video_path=eff_lp,
+                        video_path=None,
                         title=title,
                         description=long_description,
                         thumbnail_path=thumbnail_16x9_path,
                         publish_mode=publish_mode,
                         scheduled_publish_at_iso=scheduled_publish_at_iso,
                         cloud_video_url=cloud_url,
-                        progress_cb=progress_cb,
+                        progress_cb=_meta_progress_cb,
                     )
                 database.save_meta_publish_record(
                     project_id=project_id,
@@ -1110,19 +1059,17 @@ def publish_project_to_meta(
                 if not fb_page_id or not fb_token:
                     raise MetaPublishError("Facebook Page ID and Page Access Token are required for fb_reel.")
                 rp = Path(reel_video_path) if reel_video_path else None
-                with _cloud_ctx(rp) as cloud_url, _local_or_restored(rp, bool(cloud_url)) as eff_rp:
-                    if not cloud_url and not (eff_rp and Path(eff_rp).exists()):
-                        raise MetaPublishError("9:16 Vertical Reel/Short video file not found locally or in cloud backup.")
+                with _cloud_ctx(rp) as cloud_url:
                     res = publish_facebook_reel(
                         page_id=fb_page_id,
                         page_access_token=fb_token,
-                        video_path=eff_rp,
+                        video_path=None,
                         description=reel_caption or long_description,
                         title=title,
                         publish_mode=publish_mode,
                         scheduled_publish_at_iso=scheduled_publish_at_iso,
                         cloud_video_url=cloud_url,
-                        progress_cb=progress_cb,
+                        progress_cb=_meta_progress_cb,
                     )
                 database.save_meta_publish_record(
                     project_id=project_id,
@@ -1141,17 +1088,15 @@ def publish_project_to_meta(
                 if not ig_user_id or not ig_token:
                     raise MetaPublishError("Instagram Business Account ID and Access Token are required for ig_reel.")
                 rp = Path(reel_video_path) if reel_video_path else None
-                with _cloud_ctx(rp) as cloud_url, _local_or_restored(rp, bool(cloud_url)) as eff_rp:
-                    if not cloud_url and not (eff_rp and Path(eff_rp).exists()):
-                        raise MetaPublishError("9:16 Vertical Reel/Short video file not found locally or in cloud backup.")
+                with _cloud_ctx(rp) as cloud_url:
                     res = publish_instagram_reel(
                         ig_user_id=ig_user_id,
                         access_token=ig_token,
-                        video_path=eff_rp,
+                        video_path=None,
                         caption=reel_caption or title,
                         share_to_feed=ig_share_to_feed,
                         cloud_video_url=cloud_url,
-                        progress_cb=progress_cb,
+                        progress_cb=_meta_progress_cb,
                     )
                 database.save_meta_publish_record(
                     project_id=project_id,

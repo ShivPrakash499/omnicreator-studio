@@ -49,7 +49,10 @@ import numpy as np
 
 from backend.config import (
     FAST_AGENT_MODEL,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
+    VoiceModelUnavailableError,
     call_interaction_with_fallback,
     enforce_deity_honorifics,
     get_fast_models_chain,
@@ -64,6 +67,7 @@ from render_engine.audio_mixer import (
     concat_wav_segments,
     get_wav_duration_sec,
     mix_scene_master_audio,
+    synthesize_gemini_tts_wav,
 )
 from render_engine.foley_sfx import synthesize_synced_events_foley
 from storage.db import OmniDatabase
@@ -71,7 +75,7 @@ from storage.db import OmniDatabase
 logger = logging.getLogger("omni_studio.multilang_dubbing")
 
 # ==============================================================================
-# 1. CURATED 13-LANGUAGE GLOBAL DUBBING CATALOG ($0 NEURAL VOICES)
+# 1. CURATED 13-LANGUAGE GLOBAL DUBBING CATALOG (STRICT GEMINI 3.8 FLASH TTS)
 # ==============================================================================
 GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
     "en-US": {
@@ -80,8 +84,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "Master",
         "label": "🇺🇸 English (US)",
         "native_name": "English (US)",
-        "edge_voice": "en-US-GuyNeural",
-        "edge_fallback": "en-US-AndrewMultilingualNeural",
+        "gemini_voice": "Charon",
         "prompt_name": "natural energetic American English",
         "rate": "+4%",
     },
@@ -92,8 +95,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "Europe (High RPM)",
         "label": "🇩🇪 German (de-DE)",
         "native_name": "Deutsch",
-        "edge_voice": "de-DE-ChristophNeural",
-        "edge_fallback": "de-DE-TanjaNeural",
+        "gemini_voice": "Charon",
         "prompt_name": "natural modern German (Deutsch)",
         "rate": "+4%",
     },
@@ -103,8 +105,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "Europe (High RPM)",
         "label": "🇫🇷 French (fr-FR)",
         "native_name": "Français",
-        "edge_voice": "fr-FR-YvesNeural",
-        "edge_fallback": "fr-FR-YvetteNeural",
+        "gemini_voice": "Algenib",
         "prompt_name": "natural energetic French (Français)",
         "rate": "+4%",
     },
@@ -114,8 +115,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "Europe (High RPM)",
         "label": "🇪🇸 Spanish - Spain (es-ES)",
         "native_name": "Español (España)",
-        "edge_voice": "es-ES-AlvaroNeural",
-        "edge_fallback": "es-ES-ElviraNeural",
+        "gemini_voice": "Algenib",
         "prompt_name": "natural Castilian Spanish (España)",
         "rate": "+4%",
     },
@@ -125,8 +125,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "Europe (High RPM)",
         "label": "🇮🇹 Italian (it-IT)",
         "native_name": "Italiano",
-        "edge_voice": "it-IT-DiegoNeural",
-        "edge_fallback": "it-IT-IsabellaNeural",
+        "gemini_voice": "Charon",
         "prompt_name": "natural expressive Italian (Italiano)",
         "rate": "+4%",
     },
@@ -136,8 +135,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "Europe (High RPM)",
         "label": "🇵🇹 Portuguese - EU (pt-PT)",
         "native_name": "Português (Portugal)",
-        "edge_voice": "pt-PT-DuarteNeural",
-        "edge_fallback": "pt-PT-RaquelNeural",
+        "gemini_voice": "Alnilam",
         "prompt_name": "natural European Portuguese (Português de Portugal)",
         "rate": "+4%",
     },
@@ -148,8 +146,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "LATAM (Huge Reach)",
         "label": "🇲🇽 Spanish - LATAM (es-MX)",
         "native_name": "Español (Latinoamérica)",
-        "edge_voice": "es-MX-JorgeNeural",
-        "edge_fallback": "es-MX-DaliaNeural",
+        "gemini_voice": "Algenib",
         "prompt_name": "natural Latin American Spanish (Español neutro Latinoamericano)",
         "rate": "+5%",
     },
@@ -159,8 +156,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "LATAM (Huge Reach)",
         "label": "🇧🇷 Portuguese - Brazil (pt-BR)",
         "native_name": "Português (Brasil)",
-        "edge_voice": "pt-BR-AntonioNeural",
-        "edge_fallback": "pt-BR-FranciscaNeural",
+        "gemini_voice": "Alnilam",
         "prompt_name": "natural energetic Brazilian Portuguese (Português do Brasil)",
         "rate": "+5%",
     },
@@ -171,8 +167,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "India (Massive Volume)",
         "label": "🇮🇳 Hindi / Hinglish (hi-IN)",
         "native_name": "Hinglish (हिन्दी + English)",
-        "edge_voice": "hi-IN-MadhurNeural",
-        "edge_fallback": "hi-IN-SwaraNeural",
+        "gemini_voice": "Orus",
         "prompt_name": "natural conversational Hindi written in Devanagari script (हिन्दी)",
         "english_mix_prompt_name": "conversational Hinglish (modern spoken Hindi written in Devanagari script naturally mixed with everyday English keywords in English script)",
         "english_mix_example_hl": "ELECTRICITY Wire में नहीं!",
@@ -185,8 +180,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "India (Massive Volume)",
         "label": "🇮🇳 Tamil / Tanglish (ta-IN)",
         "native_name": "Tanglish (தமிழ் + English)",
-        "edge_voice": "ta-IN-ValluvarNeural",
-        "edge_fallback": "ta-IN-PallaviNeural",
+        "gemini_voice": "Orus",
         "prompt_name": "natural engaging Tamil written in Tamil script (தமிழ்)",
         "english_mix_prompt_name": "conversational Tanglish (modern spoken Tamil written in Tamil script naturally mixed with everyday English keywords in English script)",
         "english_mix_example_hl": "ELECTRICITY Wire உள்ள இல்ல!",
@@ -199,8 +193,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "India (Massive Volume)",
         "label": "🇮🇳 Telugu / Tenglish (te-IN)",
         "native_name": "Tenglish (తెలుగు + English)",
-        "edge_voice": "te-IN-MohanNeural",
-        "edge_fallback": "te-IN-ShrutiNeural",
+        "gemini_voice": "Orus",
         "prompt_name": "natural engaging Telugu written in Telugu script (తెలుగు)",
         "english_mix_prompt_name": "conversational Tenglish (modern spoken Telugu written in Telugu script naturally mixed with everyday English keywords in English script)",
         "english_mix_example_hl": "ELECTRICITY Wire లో వెళ్ళదు!",
@@ -213,8 +206,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "India (Massive Volume)",
         "label": "🇮🇳 Bengali / Benglish (bn-IN)",
         "native_name": "Benglish (বাংলা + English)",
-        "edge_voice": "bn-IN-BashkarNeural",
-        "edge_fallback": "bn-IN-TanishaaNeural",
+        "gemini_voice": "Orus",
         "prompt_name": "natural engaging Bengali written in Bengali script (বাংলা)",
         "english_mix_prompt_name": "conversational Benglish (modern spoken Bengali written in Bengali script naturally mixed with everyday English keywords in English script)",
         "english_mix_example_hl": "ELECTRICITY Wire-এ চলে না!",
@@ -227,8 +219,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "India (Massive Volume)",
         "label": "🇮🇳 Marathi + English (mr-IN)",
         "native_name": "Marathi+EN (मराठी + English)",
-        "edge_voice": "mr-IN-ManoharNeural",
-        "edge_fallback": "mr-IN-AarohiNeural",
+        "gemini_voice": "Orus",
         "prompt_name": "natural engaging Marathi written in Devanagari script (मराठी)",
         "english_mix_prompt_name": "conversational Marathi+English (modern spoken Marathi written in Devanagari script naturally mixed with everyday English keywords in English script)",
         "english_mix_example_hl": "ELECTRICITY Wire मधून नाही!",
@@ -241,8 +232,7 @@ GLOBAL_DUB_LANGUAGES: Dict[str, Dict[str, str]] = {
         "region": "India (Massive Volume)",
         "label": "🇮🇳 Kannada / Kanglish (kn-IN)",
         "native_name": "Kanglish (ಕನ್ನಡ + English)",
-        "edge_voice": "kn-IN-GaganNeural",
-        "edge_fallback": "kn-IN-SapnaNeural",
+        "gemini_voice": "Orus",
         "prompt_name": "natural engaging Kannada written in Kannada script (ಕನ್ನಡ)",
         "english_mix_prompt_name": "conversational Kanglish (modern spoken Kannada written in Kannada script naturally mixed with everyday English keywords in English script)",
         "english_mix_example_hl": "ELECTRICITY Wire ಒಳಗೆ ಹೋಗಲ್ಲ!",
@@ -443,13 +433,13 @@ def translate_project_for_dub_language(
                 continue
         return None
 
-    model_candidates = get_fast_models_chain()
+    model_candidates = [FRONTIER_LLM_MODEL]
     for attempt_idx in range(2):
         try:
             client = get_genai_client(cfg.gemini_api_key, location="global")
             inter = call_interaction_with_fallback(
                 client,
-                models=model_candidates if attempt_idx == 0 else (model_candidates[1:] + model_candidates[:1]),
+                models=model_candidates,
                 max_retries=2,
                 input=prompt,
             )
@@ -506,6 +496,8 @@ def translate_project_for_dub_language(
                         "translated_by": "gemini",
                         "indian_style": eff_style,
                     }
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.warning("Gemini translation attempt %d for %s failed: %s", attempt_idx + 1, target_lang_code, exc)
 
@@ -666,10 +658,12 @@ def synthesize_dub_scene_wav(
     target_duration_sec: float,
     exact_samples: int,
     offline_only: bool = False,
+    config: Optional[OmniStudioConfig] = None,
 ) -> Tuple[Path, str]:
     """
-    Synthesizes one scene's dubbed narration in `target_lang_code` via $0 `edge-tts` neural voices
-    and frame-locks it cleanly to `exact_samples` (24kHz mono PCM).
+    Synthesizes one scene's dubbed narration in `target_lang_code` strictly via
+    Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) and frame-locks it cleanly to
+    `exact_samples` (24kHz mono PCM). Edge-TTS and synthetic PCM fallbacks are permanently removed.
     """
     lang_info = GLOBAL_DUB_LANGUAGES[target_lang_code]
     clean_text = re.sub(r"<[^>]+>", " ", (text or "").strip())
@@ -677,51 +671,27 @@ def synthesize_dub_scene_wav(
     output_wav = Path(output_wav)
     output_wav.parent.mkdir(parents=True, exist_ok=True)
 
-    pcm = np.zeros(0, dtype=np.int16)
-    engine_used = "offline_pcm_fallback"
-    if not offline_only:
-        try:
-            import edge_tts
+    voice_name = str(lang_info.get("gemini_voice") or "Orus")
+    raw_wav = output_wav.with_suffix(".gem_raw.wav")
+    try:
+        _dur, engine_used = synthesize_gemini_tts_wav(
+            clean_text,
+            raw_wav,
+            voice_name=voice_name,
+            style_prompt=f"warm expressive native {lang_info.get('prompt_name', target_lang_code)} narrator, natural conversational cadence",
+            max_sane_dur=max(12.0, float(target_duration_sec) * 2.5 + 8.0),
+            language_label=target_lang_code,
+            config=config,
+        )
+        pcm = _read_wav_pcm_int16(raw_wav)
+        pcm = _trim_pcm_silence_numpy(pcm)
+    finally:
+        raw_wav.unlink(missing_ok=True)
 
-            mp3_tmp = output_wav.with_suffix(".edge.mp3")
-            rate_str = lang_info.get("rate", "+4%")
-
-            async def _run_edge(v_name: str) -> None:
-                for attempt in range(1, 6):
-                    mp3_tmp.unlink(missing_ok=True)
-                    try:
-                        comm = edge_tts.Communicate(text=clean_text, voice=v_name)
-                        await asyncio.wait_for(comm.save(str(mp3_tmp)), timeout=24.0)
-                        if mp3_tmp.exists() and mp3_tmp.stat().st_size > 256:
-                            return
-                    except Exception:
-                        if attempt == 5:
-                            raise
-                        await asyncio.sleep(0.65 * attempt)
-
-            for v_name in (lang_info["edge_voice"], lang_info["edge_fallback"]):
-                try:
-                    loop = asyncio.new_event_loop()
-                    try:
-                        loop.run_until_complete(_run_edge(v_name))
-                    finally:
-                        loop.close()
-                    if mp3_tmp.exists() and mp3_tmp.stat().st_size > 256:
-                        dec = _decode_audio_to_pcm24k_numpy(mp3_tmp)
-                        mp3_tmp.unlink(missing_ok=True)
-                        dec = _trim_pcm_silence_numpy(dec)
-                        if dec.size > _DUB_SR // 4:
-                            pcm = dec
-                            engine_used = f"edge_tts({v_name})"
-                            break
-                except Exception:
-                    mp3_tmp.unlink(missing_ok=True)
-                    continue
-        except Exception as exc:
-            logger.debug("Edge-TTS dub skipped for %s: %s", target_lang_code, exc)
-
-    if pcm.size < _DUB_SR // 4:
-        pcm = _offline_fallback_pcm_numpy(target_lang_code, target_duration_sec)
+    if pcm.size < _DUB_SR // 5:
+        raise VoiceModelUnavailableError(
+            f"Voice synthesis returned empty PCM for language '{target_lang_code}' (voice='{voice_name}')."
+        )
 
     fitted = _fit_pcm_to_exact_samples_numpy(pcm, target_duration_sec=target_duration_sec, exact_samples=exact_samples)
     with wave.open(str(output_wav), "wb") as wf_out:
@@ -739,117 +709,49 @@ def _batch_synthesize_language_voice_pcm(
     *,
     offline_only: bool = False,
     tts_concurrency: int = 2,
+    config: Optional[OmniStudioConfig] = None,
 ) -> Tuple[np.ndarray, str]:
     """
-    High-speed batch synthesizer for all scenes in one language:
-      1. Runs up to `tts_concurrency` (8) concurrent `edge-tts` WebSocket requests in ONE event loop (~8x faster!).
-      2. Decodes, trims silence & time-fits all scenes in parallel via ThreadPoolExecutor (~6x faster!).
-      3. Concatenates into ONE exact-length 24kHz mono float64 voice array with zero per-scene WAV churn.
+    Synthesizes every scene in `target_lang_code` strictly via paced Gemini 3.8 Flash TTS
+    (`gemini-3.8-flash-tts`) with ZERO Edge-TTS or synthetic buzzer fallbacks, then trims &
+    time-fits every scene into ONE exact-length 24kHz mono float64 voice array.
     """
     lang_info = GLOBAL_DUB_LANGUAGES[target_lang_code]
-    mp3_by_idx: Dict[int, List[Path]] = {}
-    engine_by_idx: Dict[int, str] = {}
-
-    if not offline_only:
-        try:
-            import edge_tts
-
-            rate_str = lang_info.get("rate", "+4%")
-            voices = (lang_info["edge_voice"], lang_info["edge_fallback"])
-
-            async def _fetch_all() -> None:
-                sem = asyncio.Semaphore(max(1, min(3, int(tts_concurrency))))
-
-                async def _synth_text_once(txt: str, v_name: str, dst_p: Path) -> bool:
-                    for retry in range(5):
-                        try:
-                            comm = edge_tts.Communicate(text=txt, voice=v_name)
-                            await asyncio.wait_for(comm.save(str(dst_p)), timeout=24.0)
-                            if dst_p.exists() and dst_p.stat().st_size > 256:
-                                return True
-                        except Exception:
-                            dst_p.unlink(missing_ok=True)
-                            await asyncio.sleep(0.65 * (retry + 1))
-                    return False
-
-                async def _fetch_one(s_idx: int, raw_txt: str) -> None:
-                    clean_txt = re.sub(r"<[^>]+>", " ", (raw_txt or "").strip())
-                    clean_txt = re.sub(r"\s+", " ", clean_txt).strip() or "..."
-                    mp3_p = lang_dir / f"_sc_{s_idx:03d}.edge.mp3"
-                    async with sem:
-                        for v_name in voices:
-                            if await _synth_text_once(clean_txt, v_name, mp3_p):
-                                mp3_by_idx[s_idx] = [mp3_p]
-                                engine_by_idx[s_idx] = f"edge_tts({v_name})"
-                                return
-                            # Sentence-split fallback (keeps same voice when mixed English+Indic multi-sentence drops!)
-                            parts = [
-                                seg.strip()
-                                for seg in re.split(r"(?<=[.!?।])\s+", clean_txt)
-                                if seg.strip()
-                            ]
-                            if len(parts) > 1:
-                                part_paths: List[Path] = []
-                                all_ok = True
-                                for pi, seg in enumerate(parts):
-                                    seg_p = lang_dir / f"_sc_{s_idx:03d}_p{pi}.edge.mp3"
-                                    if await _synth_text_once(seg, v_name, seg_p):
-                                        part_paths.append(seg_p)
-                                    else:
-                                        all_ok = False
-                                        break
-                                if all_ok and part_paths:
-                                    mp3_by_idx[s_idx] = part_paths
-                                    engine_by_idx[s_idx] = f"edge_tts({v_name})"
-                                    return
-                                for pp in part_paths:
-                                    pp.unlink(missing_ok=True)
-                    mp3_by_idx[s_idx] = []
-
-                await asyncio.gather(*(_fetch_one(idx, txt) for idx, txt, _d, _n in scene_items))
-
-            loop = asyncio.new_event_loop()
-            try:
-                loop.run_until_complete(_fetch_all())
-            finally:
-                loop.close()
-        except Exception as exc:
-            logger.debug("Batch Edge-TTS skipped for %s: %s", target_lang_code, exc)
-
-    def _fit_one(item: Tuple[int, str, float, int]) -> Tuple[int, np.ndarray, str]:
-        s_idx, _txt, tgt_dur, n_exact = item
-        mp3_list = mp3_by_idx.get(s_idx) or []
-        eng = engine_by_idx.get(s_idx, "offline_pcm_fallback")
-        pcm = np.zeros(0, dtype=np.int16)
-        if mp3_list:
-            chunks: List[np.ndarray] = []
-            for mp3_p in mp3_list:
-                if mp3_p.exists():
-                    dec = _decode_audio_to_pcm24k_numpy(mp3_p)
-                    mp3_p.unlink(missing_ok=True)
-                    dec = _trim_pcm_silence_numpy(dec)
-                    if dec.size > 0:
-                        chunks.append(dec)
-            joined = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
-            if joined.size > _DUB_SR // 4:
-                pcm = joined
-            else:
-                eng = "offline_pcm_fallback"
-        if pcm.size < _DUB_SR // 4:
-            pcm = _offline_fallback_pcm_numpy(target_lang_code, tgt_dur)
-        fitted = _fit_pcm_to_exact_samples_numpy(pcm, target_duration_sec=tgt_dur, exact_samples=n_exact)
-        return s_idx, fitted, eng
+    voice_name = str(lang_info.get("gemini_voice") or "Orus")
+    style_prompt = f"warm expressive native {lang_info.get('prompt_name', target_lang_code)} narrator, natural conversational cadence"
+    lang_dir.mkdir(parents=True, exist_ok=True)
 
     fitted_map: Dict[int, np.ndarray] = {}
     engines_seen: List[str] = []
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(scene_items)))) as pool:
-        for s_idx, arr, eng in pool.map(_fit_one, scene_items):
-            fitted_map[s_idx] = arr
-            engines_seen.append(eng)
+
+    for s_idx, raw_txt, tgt_dur, n_exact in scene_items:
+        clean_txt = re.sub(r"<[^>]+>", " ", (raw_txt or "").strip())
+        clean_txt = re.sub(r"\s+", " ", clean_txt).strip() or "..."
+        sc_wav = lang_dir / f"_sc_{s_idx:03d}.gem.wav"
+        try:
+            _dur, eng = synthesize_gemini_tts_wav(
+                clean_txt,
+                sc_wav,
+                voice_name=voice_name,
+                style_prompt=style_prompt,
+                max_sane_dur=max(12.0, float(tgt_dur) * 2.5 + 8.0),
+                language_label=f"{target_lang_code} scene {s_idx}",
+                config=config,
+            )
+            pcm = _read_wav_pcm_int16(sc_wav)
+            pcm = _trim_pcm_silence_numpy(pcm)
+        finally:
+            sc_wav.unlink(missing_ok=True)
+        if pcm.size < _DUB_SR // 5:
+            raise VoiceModelUnavailableError(
+                f"Gemini 3.8 Flash TTS returned near-silent audio for {target_lang_code} scene {s_idx}."
+            )
+        fitted_map[s_idx] = _fit_pcm_to_exact_samples_numpy(pcm, target_duration_sec=tgt_dur, exact_samples=n_exact)
+        engines_seen.append(eng)
 
     ordered = [fitted_map[idx] for idx, _t, _d, _n in scene_items]
     full_voice = np.concatenate(ordered).astype(np.float64) / 32768.0 if ordered else np.zeros(0, dtype=np.float64)
-    primary_eng = next((e for e in engines_seen if e.startswith("edge_tts(")), engines_seen[0] if engines_seen else "edge_tts")
+    primary_eng = engines_seen[0] if engines_seen else f"gemini_tts(gemini-3.8-flash-tts:{voice_name})"
     return full_voice, primary_eng
 
 
@@ -1132,7 +1034,7 @@ def translate_thumbnail_copy_batch(
         client = get_genai_client(cfg.gemini_api_key, location="global")
         inter = call_interaction_with_fallback(
             client,
-            models=get_fast_models_chain(),
+            models=[FRONTIER_LLM_MODEL],
             max_retries=2,
             input=prompt,
         )
@@ -1153,6 +1055,8 @@ def translate_thumbnail_copy_batch(
                             out[c]["badge"] = bd
                         if sb:
                             out[c]["subline"] = sb
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.warning("Batch thumbnail copy translation fell back to per-language title: %s", exc)
     return out
@@ -1210,27 +1114,26 @@ def generate_localized_thumbnails_for_dub_pack(
             base_img_path = renders_dir / "_thumb_backdrop.png"
             mask_legacy_text = False
 
-    # Identify which languages need thumbnail generation & localized copy
+    # Identify which languages need thumbnail generation & localized copy.
+    # CRITICAL FIX: NEVER overwrite already-translated `frontier_translations` headlines just because
+    # `thumb_indian_style` wasn't tagged on initial import!
+    src_hl_low = (getattr(agent1, "thumbnail_headline", "") or getattr(agent1, "thumbnail_hook_headline", "") or "").strip().lower()
     need_render: List[str] = []
     need_copy: List[str] = []
     for c in codes:
         entry = langs_map[c]
         ex_th_s = str(entry.get("thumbnail_path") or "").strip()
         ex_th_p = Path(ex_th_s) if ex_th_s else None
+        cur_hl = str(entry.get("thumbnail_headline") or "").strip()
+        is_frontier_tr = str(entry.get("translated_by") or "") == "antigravity_frontier"
+        has_valid_local_hl = bool(cur_hl and (c == "en-US" or cur_hl.lower() != src_hl_low))
+        if is_frontier_tr and has_valid_local_hl and c in INDIAN_DUB_LANG_CODES and not entry.get("thumb_indian_style"):
+            entry["thumb_indian_style"] = indian_style
         style_changed = bool(c in INDIAN_DUB_LANG_CODES and entry.get("thumb_indian_style") != indian_style)
         if not force_regenerate and not style_changed and ex_th_p is not None and ex_th_p.is_file() and ex_th_p.stat().st_size > 4096:
             continue
         need_render.append(c)
-        cur_hl = str(entry.get("thumbnail_headline") or "").strip()
-        # If missing, style changed (e.g. pure_native -> english_mix), or looks untranslated English on a non-English target, batch-translate!
-        if (
-            not cur_hl
-            or style_changed
-            or (
-                c != "en-US"
-                and cur_hl.lower() == (getattr(agent1, "thumbnail_headline", "") or "").strip().lower()
-            )
-        ):
+        if not has_valid_local_hl:
             need_copy.append(c)
 
     if not need_render:
@@ -1262,20 +1165,21 @@ def generate_localized_thumbnails_for_dub_pack(
     for c in need_render:
         entry = langs_map[c]
         tr_c = batch_copy.get(c) or {}
-        # Prefer freshly translated batch copy -> saved entry copy -> compact localized video title
+        existing_hl = str(entry.get("thumbnail_headline") or "").strip()
+        # Preserve valid pre-translated headline first; never overwrite native text with English fallback!
         hl = (
-            tr_c.get("headline")
-            or str(entry.get("thumbnail_headline") or "").strip()
+            (existing_hl if (existing_hl and (c == "en-US" or existing_hl.lower() != src_hl_low)) else "")
+            or tr_c.get("headline")
             or _clean_subline(str(entry.get("title") or agent1.selected_title or agent1.topic), 26)
         )
         bd = (
-            tr_c.get("badge")
-            or str(entry.get("thumbnail_badge") or "").strip()
+            str(entry.get("thumbnail_badge") or "").strip()
+            or tr_c.get("badge")
             or str(prof.get("badge_prefix") or "EXPLAINED")
         )
         sub = _clean_subline(
-            tr_c.get("subline")
-            or str(entry.get("thumbnail_subline") or "").strip()
+            str(entry.get("thumbnail_subline") or "").strip()
+            or tr_c.get("subline")
             or str(entry.get("title") or "").strip(),
             44,
         )
@@ -1711,6 +1615,7 @@ def generate_multilang_dub_pack(
             lang_dir,
             offline_only=offline_tts_only,
             tts_concurrency=tts_concurrency,
+            config=cfg,
         )
 
         m4a_path = lang_dir / f"dub_{lcode}.m4a"
@@ -1746,8 +1651,10 @@ def generate_multilang_dub_pack(
             "short_hook": tr.get("short_hook", ""),
             "thumbnail_headline": tr.get("thumbnail_headline", ""),
             "thumbnail_badge": tr.get("thumbnail_badge", ""),
+            "thumbnail_subline": tr.get("thumbnail_subline", ""),
             "translated_by": tr["translated_by"],
             "indian_style": tr.get("indian_style", "standard"),
+            "thumb_indian_style": (indian_style if (lcode in INDIAN_DUB_LANG_CODES and tr.get("thumbnail_headline")) else ""),
             "voice_engine": voice_eng,
             "duration_sec": round(dub_dur_sec, 2),
             "m4a_path": str(m4a_path),

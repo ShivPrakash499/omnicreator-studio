@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from backend.meta_publisher import (
+    MetaPublishError,
     build_meta_caption,
     discover_and_save_meta_pages,
     format_meta_streamlit_secret_toml,
@@ -100,50 +101,67 @@ class TestMetaPublisher(unittest.TestCase):
             self.assertIsNotNone(ca)
             self.assertEqual(ca["fb_page_id"], "444555666")
 
-    def test_facebook_long_video_chunked_upload_and_thumbnail(self) -> None:
+    def test_facebook_long_video_cloud_pull_polls_status_and_attaches_thumbnail(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            vid = Path(td) / "master_16x9.mp4"
-            vid.write_bytes(b"\x00" * 30000)
             thumb = Path(td) / "thumb.png"
             thumb.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 4096)
 
+            with self.assertRaisesRegex(MetaPublishError, "cloud_video_url is required"):
+                publish_facebook_long_video(
+                    page_id="111222333",
+                    page_access_token="PAGE_TOK",
+                    video_path=None,
+                    title="No URL",
+                )
+
             calls = []
+            poll_count = {"n": 0}
 
             def fake_post(url, data=None, files=None, params=None, headers=None, json=None, timeout=60.0):
-                phase = (data or {}).get("upload_phase")
-                calls.append((url, phase))
-                if phase == "start":
-                    return _mock_resp({"upload_session_id": "sess_1", "video_id": "fbvid_99", "start_offset": "0", "end_offset": "15000"})
-                if phase == "transfer":
-                    cur = int((data or {}).get("start_offset", "0"))
-                    nxt = min(30000, cur + 15000)
-                    return _mock_resp({"start_offset": str(nxt), "end_offset": "30000"})
-                if phase == "finish":
-                    return _mock_resp({"success": True})
+                calls.append((url, (data or {}).get("file_url")))
+                if url.endswith("/videos"):
+                    return _mock_resp({"id": "fbvid_99"})
                 if "/thumbnails" in url:
                     return _mock_resp({"success": True})
                 raise AssertionError(f"Unexpected POST {url}")
 
-            with patch("backend.meta_publisher.requests.post", side_effect=fake_post):
+            def fake_get(url, params=None, timeout=30.0):
+                if url.endswith("/fbvid_99"):
+                    poll_count["n"] += 1
+                    up_st = "in_progress" if poll_count["n"] == 1 else "complete"
+                    vid_st = "uploading" if poll_count["n"] == 1 else "processing"
+                    return _mock_resp({"status": {"uploading_phase": {"status": up_st}, "video_status": vid_st}})
+                raise AssertionError(f"Unexpected GET {url}")
+
+            with (
+                patch("backend.meta_publisher.requests.post", side_effect=fake_post),
+                patch("backend.meta_publisher.requests.get", side_effect=fake_get),
+                patch("backend.meta_publisher.time.sleep", return_value=None),
+            ):
                 out = publish_facebook_long_video(
                     page_id="111222333",
                     page_access_token="PAGE_TOK",
-                    video_path=vid,
+                    video_path=None,
                     title="Karna Kavach Kundal",
                     description="Epic Mahabharata story",
                     thumbnail_path=thumb,
                     publish_mode="scheduled",
                     scheduled_publish_at_iso="2026-12-25T14:00:00Z",
+                    cloud_video_url="https://drive.usercontent.google.com/download?id=fid99&export=download&confirm=t",
                 )
 
             self.assertTrue(out["ok"])
             self.assertEqual(out["video_id"], "fbvid_99")
+            self.assertEqual(out["upload_method"], "cloud_pull")
             self.assertTrue(out["thumbnail_attached"])
+            self.assertEqual(poll_count["n"], 2)
             self.assertIn("fbvid_99", out["permalink"])
-            phases = [p for _u, p in calls]
-            self.assertEqual(phases, ["start", "transfer", "transfer", "finish", None])
+            self.assertEqual(calls[0][1], "https://drive.usercontent.google.com/download?id=fid99&export=download&confirm=t")
+            self.assertIn("/thumbnails", calls[1][0])
 
-    def test_facebook_reel_and_instagram_reel_resumable_rupload_flow(self) -> None:
+    def test_facebook_reel_and_instagram_reel_cloud_pull_only_flow(self) -> None:
+        from contextlib import nullcontext
+
         with tempfile.TemporaryDirectory() as td:
             reel = Path(td) / "short_9x16.mp4"
             reel.write_bytes(b"\x00" * 24000)
@@ -161,6 +179,12 @@ class TestMetaPublisher(unittest.TestCase):
             dest = db.get_meta_destination_for_youtube_channel("UCSgIxfNl4oZa_2lwLAN9FZw")
             assert dest is not None
 
+            with self.assertRaisesRegex(MetaPublishError, "cloud_video_url is required"):
+                publish_facebook_reel(page_id="111222333", page_access_token="FB_PAGE_TOK", video_path=reel, description="x")
+            with self.assertRaisesRegex(MetaPublishError, "cloud_video_url is required"):
+                publish_instagram_reel(ig_user_id="17841400001", access_token="IG_USER_TOK", video_path=reel, caption="x")
+
+            drive_url = "https://drive.usercontent.google.com/download?id=fid_r1&export=download&confirm=t"
             poll_counter = {"n": 0}
 
             def fake_post(url, data=None, files=None, params=None, headers=None, json=None, timeout=60.0):
@@ -170,16 +194,18 @@ class TestMetaPublisher(unittest.TestCase):
                         return _mock_resp({"video_id": "fbreel_77", "upload_url": "https://rupload.facebook.com/video-upload/v22.0/fbreel_77"})
                     if isinstance(params, dict) and params.get("upload_phase") == "finish":
                         return _mock_resp({"success": True})
-                # Instagram Reels container create
+                # Instagram Reels container create via video_url (NO upload_type=resumable)
                 if url.endswith("/17841400001/media"):
-                    self.assertEqual(data["upload_type"], "resumable")
+                    self.assertNotIn("upload_type", data)
                     self.assertEqual(data["media_type"], "REELS")
-                    return _mock_resp({"id": "ig_cont_55", "uri": "https://rupload.facebook.com/ig-api-upload/v22.0/ig_cont_55"})
-                # Both FB & IG rupload binary endpoints
+                    self.assertEqual(data["video_url"], drive_url)
+                    return _mock_resp({"id": "ig_cont_55"})
+                # FB rupload uses file_url header (NO offset/file_size binary stream)
                 if "rupload.facebook.com" in url:
                     self.assertTrue(headers["Authorization"].startswith("OAuth "))
-                    self.assertEqual(headers["offset"], "0")
-                    self.assertEqual(headers["file_size"], "24000")
+                    self.assertEqual(headers["file_url"], drive_url)
+                    self.assertNotIn("offset", headers)
+                    self.assertNotIn("file_size", headers)
                     return _mock_resp({"success": True})
                 # Instagram media_publish
                 if url.endswith("/17841400001/media_publish"):
@@ -197,6 +223,7 @@ class TestMetaPublisher(unittest.TestCase):
                 raise AssertionError(f"Unexpected GET {url}")
 
             with (
+                patch("storage.gdrive_sync.resolve_cloud_pull_url_for_media", side_effect=lambda *a, **kw: nullcontext(drive_url)),
                 patch("backend.meta_publisher.requests.post", side_effect=fake_post),
                 patch("backend.meta_publisher.requests.get", side_effect=fake_get),
                 patch("backend.meta_publisher.time.sleep", return_value=None),
@@ -218,7 +245,9 @@ class TestMetaPublisher(unittest.TestCase):
 
             self.assertTrue(res["ok"])
             self.assertEqual(res["published"]["fb_reel"]["video_id"], "fbreel_77")
+            self.assertEqual(res["published"]["fb_reel"]["upload_method"], "cloud_pull")
             self.assertEqual(res["published"]["ig_reel"]["media_id"], "ig_media_88")
+            self.assertEqual(res["published"]["ig_reel"]["upload_method"], "cloud_pull")
             self.assertEqual(res["published"]["ig_reel"]["permalink"], "https://www.instagram.com/reel/DHARMA88/")
 
             hist = db.list_meta_publish_records(project_id="omni_demo_1")
@@ -235,6 +264,7 @@ class TestMetaPublisher(unittest.TestCase):
 
     def test_background_worker_meta_publish_path_and_get_task_error(self) -> None:
         import time as _time
+        from contextlib import nullcontext
         from worker import BackgroundWorkerManager
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -251,7 +281,11 @@ class TestMetaPublisher(unittest.TestCase):
                 "ig_user_id": "",
                 "ig_access_token": "",
             }
-            with patch("backend.meta_publisher.publish_facebook_reel", return_value={"video_id": "fb_r1", "permalink": "https://fb.com/reel/fb_r1", "status": "published"}):
+            fake_url = "https://drive.usercontent.google.com/download?id=fid_w1&export=download&confirm=t"
+            with (
+                patch("storage.gdrive_sync.resolve_cloud_pull_url_for_media", side_effect=lambda *a, **kw: nullcontext(fake_url)),
+                patch("backend.meta_publisher.publish_facebook_reel", return_value={"video_id": "fb_r1", "permalink": "https://fb.com/reel/fb_r1", "status": "published", "upload_method": "cloud_pull"}),
+            ):
                 launched = mgr.submit_task(
                     task_key="omni_w1_meta_publish",
                     project_id="omni_w1",

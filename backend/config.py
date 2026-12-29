@@ -66,50 +66,85 @@ from google import genai
 logger = logging.getLogger("omni_studio.config")
 
 # ==============================================================================
-# 1. LATEST GA / PAID TIER 1 MODEL STACK (Interactions API)
+# 1. STRICT FRONTIER MODEL LOCK — GEMINI 4 NEON (XHIGH) DEFAULT, ZERO SILENT FALLBACK
 # ==============================================================================
-FLAGSHIP_REASONING_MODEL: str = os.getenv("REASONING_FLAGSHIP_MODEL", "gemini-4-carbon")
-SCRIPT_FRONTIER_MODEL: str = os.getenv("SCRIPT_MODEL", "gemini-4-neon")
-REASONING_FALLBACK_MODEL: str = os.getenv("REASONING_MODEL", "gemini-4-hydrogen")
-FAST_AGENT_MODEL: str = os.getenv("FAST_MODEL", "gemini-3.8-flash")
-LITE_AGENT_MODEL: str = os.getenv("LITE_MODEL", "gemini-3.5-flash-lite")
+FRONTIER_LLM_MODEL: str = "gemini-4-neon"
+FRONTIER_THINKING_LEVEL: str = "xhigh"
+
+# Selectable models for the Streamlit App's Vertex AI / Gemini API dropdown (always explicit — zero silent fallback!)
+APP_SELECTABLE_LLM_MODELS: List[Dict[str, str]] = [
+    {"id": "gemini-4-neon|xhigh", "model": "gemini-4-neon", "thinking_level": "xhigh", "label": "✨ Gemini 4 Neon (XHigh · Default Frontier)"},
+    {"id": "gemini-4-neon|high", "model": "gemini-4-neon", "thinking_level": "high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-carbon|high", "model": "gemini-4-carbon", "thinking_level": "high", "label": "Gemini 4 Carbon (High)"},
+    {"id": "gemini-4-hydrogen|xhigh", "model": "gemini-4-hydrogen", "thinking_level": "xhigh", "label": "Gemini 4 Hydrogen (XHigh)"},
+    {"id": "gemini-4-hydrogen|high", "model": "gemini-4-hydrogen", "thinking_level": "high", "label": "Gemini 4 Hydrogen (High)"},
+    {"id": "gemini-4-argon|high", "model": "gemini-4-argon", "thinking_level": "high", "label": "Gemini 4 Argon (High)"},
+    {"id": "gemini-3.8-flash|high", "model": "gemini-3.8-flash", "thinking_level": "high", "label": "Gemini 3.8 Flash (High)"},
+]
+_VALID_APP_LLM_MAP: Dict[str, Tuple[str, str]] = {
+    row["id"]: (row["model"], row["thinking_level"]) for row in APP_SELECTABLE_LLM_MODELS
+}
+_ACTIVE_APP_LLM_LOCK = __import__("threading").RLock()
+_ACTIVE_APP_LLM_MODEL: str = FRONTIER_LLM_MODEL
+_ACTIVE_APP_LLM_THINKING: str = FRONTIER_THINKING_LEVEL
+
+
+def set_active_app_llm_selection(selection_id: str) -> Tuple[str, str]:
+    """Sets the user's explicit Vertex AI / Gemini model choice from the App dropdown (zero silent fallback)."""
+    global _ACTIVE_APP_LLM_MODEL, _ACTIVE_APP_LLM_THINKING
+    key = str(selection_id or "").strip()
+    if key in _VALID_APP_LLM_MAP:
+        m, th = _VALID_APP_LLM_MAP[key]
+    elif "|" in key:
+        m_raw, th_raw = key.split("|", 1)
+        m = m_raw.strip() or FRONTIER_LLM_MODEL
+        th = th_raw.strip().lower() or FRONTIER_THINKING_LEVEL
+    else:
+        m, th = FRONTIER_LLM_MODEL, FRONTIER_THINKING_LEVEL
+    with _ACTIVE_APP_LLM_LOCK:
+        _ACTIVE_APP_LLM_MODEL = m
+        _ACTIVE_APP_LLM_THINKING = th
+        return _ACTIVE_APP_LLM_MODEL, _ACTIVE_APP_LLM_THINKING
+
+
+def get_active_app_llm_selection() -> Tuple[str, str]:
+    """Returns `(model_id, thinking_level)` selected by the user (defaults to `('gemini-4-neon', 'xhigh')`)."""
+    with _ACTIVE_APP_LLM_LOCK:
+        return _ACTIVE_APP_LLM_MODEL, _ACTIVE_APP_LLM_THINKING
+
+
+# All reasoning/scripting/fast/lite aliases permanently lock to Gemini 4 Neon (XHigh) — NO fallback models.
+FLAGSHIP_REASONING_MODEL: str = FRONTIER_LLM_MODEL
+SCRIPT_FRONTIER_MODEL: str = FRONTIER_LLM_MODEL
+REASONING_FALLBACK_MODEL: str = FRONTIER_LLM_MODEL
+FAST_AGENT_MODEL: str = FRONTIER_LLM_MODEL
+LITE_AGENT_MODEL: str = FRONTIER_LLM_MODEL
+
+
+class ModelUnavailableError(RuntimeError):
+    """Raised when the selected locked LLM (`gemini-4-neon`, xhigh by default) is unavailable (no silent fallback)."""
+
+
+class VoiceModelUnavailableError(RuntimeError):
+    """Raised when the required voice TTS model (`gemini-3.8-flash-tts`) is unavailable (Edge-TTS permanently removed)."""
 
 
 def get_frontier_models_chain(prefer: str = "neon") -> List[str]:
     """
-    Returns deduplicated highest-quality Gemini 4 model chain for storyboard,
-    script writing, scene prompts, and visual direction:
-    - `carbon`: `gemini-4-carbon` -> `gemini-4-neon` -> `gemini-4-hydrogen` -> `gemini-4-argon` -> `gemini-3.8-flash`
-    - `neon` (default): `gemini-4-neon` -> `gemini-4-carbon` -> `gemini-4-hydrogen` -> `gemini-4-argon` -> `gemini-3.8-flash`
+    Returns strictly `[active_selected_model]` (default `gemini-4-neon`, `thinking_level='xhigh'`).
+    Silent fallback to any lower or alternate LLM model is permanently disabled.
     """
-    carbon = resolve_current_model(FLAGSHIP_REASONING_MODEL, "gemini-4-carbon")
-    neon = resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-neon")
-    hydrogen = resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-hydrogen")
-    argon = "gemini-4-argon"
-    flash = resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")
-    lite = resolve_current_model(LITE_AGENT_MODEL, "gemini-3.5-flash-lite")
-    raw = (
-        [carbon, neon, hydrogen, argon, flash, lite]
-        if (prefer or "").strip().lower() == "carbon"
-        else [neon, carbon, hydrogen, argon, flash, lite]
-    )
-    seen: set = set()
-    return [m for m in raw if m and not (m in seen or seen.add(m))]
+    m, _th = get_active_app_llm_selection()
+    return [m]
 
 
 def get_fast_models_chain() -> List[str]:
     """
-    Returns deduplicated fast/cost-efficient Gemini chain for structured enum selection,
-    syntax repair, and multi-language translation:
-    `gemini-3.8-flash` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`
+    Returns strictly `[active_selected_model]` (default `gemini-4-neon`, `thinking_level='xhigh'`).
+    Silent fallback to Flash/Lite/Hydrogen/Argon/Carbon is permanently disabled.
     """
-    raw = [
-        resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-        resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-hydrogen"),
-        resolve_current_model(LITE_AGENT_MODEL, "gemini-3.5-flash-lite"),
-    ]
-    seen: set = set()
-    return [m for m in raw if m and not (m in seen or seen.add(m))]
+    m, _th = get_active_app_llm_selection()
+    return [m]
 
 IMAGE_NB3_MODEL: str = os.getenv("IMAGE_NB3_MODEL", "gemini-nano-banana-3")
 IMAGE_PRO_MODEL: str = os.getenv("IMAGE_MODEL", "gemini-3-pro-image")
@@ -117,16 +152,78 @@ IMAGE_CONTINUITY_MODEL: str = os.getenv("IMAGE_CONTINUITY_MODEL", "gemini-nano-b
 IMAGE_LITE_MODEL: str = os.getenv("IMAGE_LITE_MODEL", "gemini-3.1-flash-lite-image")
 
 VIDEO_OMNI_MODEL: str = os.getenv("VIDEO_MODEL", "gemini-omni-1.2-flash")
-VERTEX_VEO_MODEL: str = os.getenv("VERTEX_VEO_MODEL", "veo-3.1-generate-001")
+# Permanently ban expensive flagship `veo-3.1-generate-001` ($0.40-$0.75/sec); cap any Veo usage to Lite ($0.03/sec)
+_RAW_VEO_MODEL: str = os.getenv("VERTEX_VEO_MODEL", "veo-3.1-lite-generate-001")
+VERTEX_VEO_MODEL: str = (
+    "veo-3.1-lite-generate-001"
+    if "veo-3.1-generate" in _RAW_VEO_MODEL and "lite" not in _RAW_VEO_MODEL
+    else _RAW_VEO_MODEL
+)
 
 TTS_EXPRESSIVE_MODEL: str = os.getenv("TTS_MODEL", "gemini-3.8-flash-tts")
 TRANSCRIBE_MODEL: str = os.getenv("TRANSCRIBE_MODEL", "gemini-3.5-transcribe")
 MUSIC_LYRIA_MODEL: str = os.getenv("MUSIC_MODEL", "lyria-3.5")
 VERTEX_LYRIA_MODEL: str = os.getenv("VERTEX_LYRIA_MODEL", "lyria-002")
 
-# Permanent Zero-GCP Guardrail: defaults to TRUE so OmniCreator Studio runs with 100% zero dependency
-# on Google Cloud Billing / Vertex AI (`aiplatform.googleapis.com`), preventing unexpected Cloud charges.
+# Permanent Zero-GCP & Subscription-Credit-Only Guardrails:
+# 1. `ZERO_GCP_MODE=true` (default): 0 requests go to GCP/Vertex AI; 100% runs on local Google Flow + Antigravity Ultra.
+# 2. `GCP_CREDIT_FREEZE_UNTIL_UTC`: Even if ZERO_GCP_MODE is turned off, blocks Vertex until Jan 3, 2027 (day after
+#    the next $40 monthly Google AI Ultra credit drops on Jan 2) so $0 is billed while current Dec credits are ₹0.
+# 3. `MONTHLY_GCP_HARD_CAP_USD=32.0`: Hard circuit-breaker per 2nd->2nd credit cycle ($8 safety buffer below the $40
+#    monthly subscription credit) so usage automatically switches back to Zero-GCP Local Flow long before $40 is reached.
 ZERO_GCP_MODE: bool = os.getenv("ZERO_GCP_MODE", "true").strip().lower() not in ("0", "false", "no")
+GCP_CREDIT_FREEZE_UNTIL_UTC: str = os.getenv("GCP_CREDIT_FREEZE_UNTIL_UTC", "2027-01-03").strip()
+MONTHLY_GCP_HARD_CAP_USD: float = max(1.0, min(35.0, float(os.getenv("MONTHLY_GCP_HARD_CAP_USD", "32.0") or "32.0")))
+MONTHLY_CREDIT_GRANT_DAY: int = max(1, min(28, int(os.getenv("MONTHLY_CREDIT_GRANT_DAY", "2") or "2")))
+
+
+def get_credit_cycle_start_utc(now_dt: Optional[Any] = None) -> str:
+    """Returns `YYYY-MM-DD` start date of the active monthly Google AI Ultra credit cycle (2nd of each month)."""
+    import datetime as _dt
+
+    dt = now_dt or _dt.datetime.now(_dt.timezone.utc)
+    if dt.day >= MONTHLY_CREDIT_GRANT_DAY:
+        return f"{dt.year:04d}-{dt.month:02d}-{MONTHLY_CREDIT_GRANT_DAY:02d}"
+    prev_m = 12 if dt.month == 1 else (dt.month - 1)
+    prev_y = (dt.year - 1) if dt.month == 1 else dt.year
+    return f"{prev_y:04d}-{prev_m:02d}-{MONTHLY_CREDIT_GRANT_DAY:02d}"
+
+
+def get_credit_cycle_gcp_spend_usd(db_path: Optional[Path] = None) -> float:
+    """Sums ALL logged paid GCP/Vertex calls in `api_spend_log` for the active 2nd->2nd subscription credit cycle."""
+    import sqlite3
+
+    p = db_path or (Path("storage") / "omni_studio.db")
+    if not p.exists():
+        return 0.0
+    cycle_start = get_credit_cycle_start_utc()
+    try:
+        conn = sqlite3.connect(str(p), timeout=3.0)
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(estimated_usd), 0.0) FROM api_spend_log WHERE substr(date_utc, 1, 10) >= ?",
+                (cycle_start,),
+            ).fetchone()
+            return round(float(row[0] if row and row[0] is not None else 0.0), 4)
+        finally:
+            conn.close()
+    except Exception:
+        return 0.0
+
+
+def is_gcp_credit_circuit_breaker_tripped() -> Tuple[bool, str]:
+    """Returns `(tripped, reason)` enforcing Zero-GCP mode, pre-grant freeze date, and the $32/cycle hard cap."""
+    import datetime as _dt
+
+    if ZERO_GCP_MODE:
+        return True, "ZERO_GCP_MODE=true"
+    today_utc = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+    if GCP_CREDIT_FREEZE_UNTIL_UTC and today_utc < GCP_CREDIT_FREEZE_UNTIL_UTC:
+        return True, f"Frozen until {GCP_CREDIT_FREEZE_UNTIL_UTC} (waiting for next $40 monthly credit grant)"
+    spent = get_credit_cycle_gcp_spend_usd()
+    if spent >= MONTHLY_GCP_HARD_CAP_USD:
+        return True, f"Credit-cycle spend ${spent:.2f} reached ${MONTHLY_GCP_HARD_CAP_USD:.2f} hard cap ($40 subscription protection)"
+    return False, f"${spent:.2f} / ${MONTHLY_GCP_HARD_CAP_USD:.2f} cycle cap"
 
 
 def get_unbilled_flow_gemini_key() -> str:
@@ -182,21 +279,6 @@ def get_nano_banana_model_chain(tier: str = "highest") -> List[str]:
         raw = [pro_m, nb3_m, nb21_m, lite_m]
     else:
         raw = [nb3_m, pro_m, nb21_m, lite_m]
-    seen: set = set()
-    return [m for m in raw if m and not (m in seen or seen.add(m))]
-
-
-def get_fast_models_chain() -> List[str]:
-    """
-    Returns deduplicated fast/cost-efficient Gemini chain for structured enum selection,
-    syntax repair, and multi-language translation:
-    `gemini-3.8-flash` -> `gemini-4-hydrogen` -> `gemini-3.5-flash-lite`
-    """
-    raw = [
-        resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-        resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-hydrogen"),
-        resolve_current_model(LITE_AGENT_MODEL, "gemini-3.5-flash-lite"),
-    ]
     seen: set = set()
     return [m for m in raw if m and not (m in seen or seen.add(m))]
 
@@ -1137,7 +1219,7 @@ def build_cinematic_video_prompt(
     choreo = CINEMATIC_SHOT_CHOREOGRAPHY[(max(1, scene_index) - 1) % len(CINEMATIC_SHOT_CHOREOGRAPHY)]
 
     cleaned = (raw_prompt or "").strip()
-    # Idempotently strip prior appended boilerplate so re-enhancing (Agent 2 -> Agent 3 -> Flow) never duplicates clauses
+    # Idempotently strip prior appended boilerplate and trailing negative "ZERO..." clauses
     for marker in (
         "Framing & Motion:",
         "Look & Lighting:",
@@ -1145,11 +1227,16 @@ def build_cinematic_video_prompt(
         "Sound design:",
         "Execution:",
         "ZERO CAMERAS",
+        "STRICTLY ZERO",
         "NEGATIVE PROMPT BLACKLIST:",
         "STRICT VISUAL LANGUAGE RULE:",
     ):
         if marker in cleaned:
             cleaned = cleaned.split(marker)[0].strip()
+    cleaned = re.split(
+        r"(?i)\b(?:strictly\s+zero|zero\s+(?:text|people|hands|gore|blood|comic|speech|white|3d|cameras|watermarks))\b",
+        cleaned,
+    )[0].strip(" ,;:-.")
 
     # Replace chart/slide/grid clichés with photorealistic physical cinema language
     anti_cinema_replacements = [
@@ -1192,26 +1279,20 @@ def build_cinematic_video_prompt(
     if is_cartoon3d_look:
         c_prof = get_comic_style_profile(cinema_preset, niche)
         parts.append(
-            f"Art Style & 3D Cartoon Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
-            f"Color palette: {c_prof['palette']}. "
-            "Strictly feature-film 3D stylized CGI animation — expressive glossy eyes, soft subsurface lighting, "
-            "rich 3D environments, ZERO 2D ink outlines, ZERO speech bubbles, ZERO live-action photography."
+            f"Art Style ({c_prof['style_name']}): {c_prof['art_direction']}. "
+            f"Palette: {c_prof['palette']}. Feature-film 3D stylized CGI animation with expressive eyes and soft subsurface lighting."
         )
     elif is_anime_look:
         c_prof = get_comic_style_profile(cinema_preset, niche)
         parts.append(
-            f"Art Style & 2D Anime Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
-            f"Color palette: {c_prof['palette']}. "
-            "Strictly 2D hand-drawn cel-shaded action anime television animation — crisp thin dark ink outlines, "
-            "flat two-tone cel shadows, painterly gouache backgrounds, ZERO speech bubbles, ZERO comic caption boxes."
+            f"Art Style ({c_prof['style_name']}): {c_prof['art_direction']}. "
+            f"Palette: {c_prof['palette']}. Hand-drawn 2D cel-shaded anime illustration with crisp dark ink outlines and painterly gouache backgrounds."
         )
     elif is_comic_look:
         c_prof = get_comic_style_profile(cinema_preset, niche)
         parts.append(
-            f"Art Style & Comic Look ({c_prof['style_name']}): {c_prof['art_direction']}. "
-            f"Color palette: {c_prof['palette']}. "
-            "Strictly hand-inked 2D/2.5D graphic novel illustration — bold black ink outlines, "
-            "expressive cel-shaded painterly brushwork, ZERO speech bubbles, ZERO comic caption boxes, ZERO sound-effect text."
+            f"Art Style ({c_prof['style_name']}): {c_prof['art_direction']}. "
+            f"Palette: {c_prof['palette']}. Full-bleed hand-inked 2D graphic-novel illustration with bold ink outlines and luminous painterly brushwork."
         )
     elif not has_lighting_grade:
         parts.append(
@@ -1219,20 +1300,18 @@ def build_cinematic_video_prompt(
             f"{preset['color_grade']}. Visual tone anchored to {prof['visual_style']}."
         )
 
-    # Reinforce period authenticity for historical/mythological topics
+    # Reinforce period authenticity positively for historical/mythological topics
     if niche in ("Religious & Devotional", "History & Geopolitics"):
         parts.append(
-            "Period Authenticity: 100% era-authentic ancient/traditional environment, clothing, and props - "
-            "strictly ZERO modern items, ZERO cameras, ZERO modern lights, ZERO wires or screens."
+            "Period Authenticity: Authentic traditional architecture, attire, and handcrafted era-accurate props."
         )
 
-    # Inject rich frame-synced physical Foley sound design (strictly NO dialogue/music so it blends cleanly!)
+    # Inject rich frame-synced physical Foley sound design
     clean_sfx = sanitize_policy_safe_visual_text((sfx_cue or "").strip())
     if clean_sfx.lower() in ("", "subtle whoosh transition", "crisp whoosh riser", "subtle kinetic click"):
         clean_sfx = "subtle realistic environmental ambience and physical foley matching the visible on-screen motion"
     parts.append(
-        f"Sound design: {clean_sfx}; authentic frame-synced realistic foley sound effects matching every visible "
-        f"physical motion, strictly NO spoken dialogue, NO human voices, NO singing, NO background music."
+        f"Sound design: {clean_sfx}; natural environmental ambience and physical foley."
     )
 
     dur_int = max(4, min(12, int(round(duration_sec))))
@@ -1243,23 +1322,15 @@ def build_cinematic_video_prompt(
             ("16:9 widescreen 2D anime frame" if aspect_ratio == "16:9" else "9:16 vertical 2D anime frame")
             if is_anime_look
             else (
-                ("16:9 widescreen motion-comic panel" if aspect_ratio == "16:9" else "9:16 vertical motion-comic panel")
+                ("16:9 widescreen full-bleed 2D illustration" if aspect_ratio == "16:9" else "9:16 vertical full-bleed 2D illustration")
                 if is_comic_look
                 else ("16:9 widescreen theatrical" if aspect_ratio == "16:9" else "9:16 vertical cinematic")
             )
         )
     )
-    comic_neg = (
-        "NEGATIVE PROMPT BLACKLIST: speech bubbles, comic text boxes, word balloons, onomatopoeia text, "
-        "video camera, modern tech, blurry low resolution, floating text, foreign letters, watermarks."
-        if is_stylized_look
-        else NEGATIVE_PROMPT_BLACKLIST
-    )
     parts.append(
-        f"Execution: Single unbroken continuous {dur_int}-second {aspect_phrase} shot with lived-in natural micro-motion "
-        f"(drifting embers, billowing robes, flickering lamp glow). No scene cuts, no split screens, "
-        f"no UI overlays. {STRICT_PHYSICAL_REALISM_AND_NO_CAMERA_RULE} {STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE} "
-        f"{comic_neg}"
+        f"Execution: Single unbroken continuous {dur_int}-second {aspect_phrase} shot with smooth natural micro-motion "
+        f"and clean unobstructed framing."
     )
     return " ".join(parts)
 
@@ -2343,32 +2414,32 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
         return {
             "language_code": "hi-IN",
             "youtube_code": "hi",
-            "gemini_voice": "Charon",
-            "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
+            "gemini_voice": "Orus",
+            "chirp3_voice": "hi-IN-Chirp3-HD-Orus",
             "edge_voice": "hi-IN-MadhurNeural",
             "edge_fallback": "en-IN-PrabhatNeural",
             "edge_rate": "+6%",
             "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Deep, heavy, resonant masculine Indian baritone narrator speaking natural conversational Hinglish "
-                "at a brisk, lively, engaging YouTube storytelling pace. Rich warm chest gravity, crisp pacing, "
-                "authentic studio microphone closeness — strictly natural human voice, NEVER sluggish or robotic."
+                "Rich, resonant, affectionate mature Indian Hindi/Hinglish storyteller speaking natural conversational "
+                "Hinglish with genuine human breath, warmth, and vivid YouTube storytelling energy — strictly natural "
+                "human voice, NEVER sluggish or robotic."
             ),
         }
     if "hindi" in low:
         return {
             "language_code": "hi-IN",
             "youtube_code": "hi",
-            "gemini_voice": "Charon",
-            "chirp3_voice": "hi-IN-Chirp3-HD-Charon",
+            "gemini_voice": "Orus",
+            "chirp3_voice": "hi-IN-Chirp3-HD-Orus",
             "edge_voice": "hi-IN-MadhurNeural",
             "edge_fallback": "en-IN-PrabhatNeural",
             "edge_rate": "+6%",
             "edge_pitch": "-6Hz",
             "style_prompt": (
-                "Deep, commanding masculine Indian baritone storyteller speaking rich cinematic Hindi at an "
-                "engaging, brisk, flowing storytelling pace with warm chest resonance and natural human breath — "
-                "strictly authentic human narrator, NEVER slow, dragging, or robotic."
+                "Rich, resonant, affectionate mature Indian Hindi narrator telling a sacred story with natural human "
+                "breath, warmth, crisp pacing, and vivid storytelling energy — strictly authentic human narrator, "
+                "NEVER slow, dragging, or robotic."
             ),
         }
     extra_map = [
@@ -2567,10 +2638,11 @@ _VERTEX_ADC_CACHE: Dict[str, Any] = {"checked": False, "creds": None, "project":
 
 def get_vertex_adc_credentials(force_refresh: bool = False) -> Tuple[Optional[GoogleUserCredentials], str]:
     """
-    Priority-1 Google AI Ultra / Cloud Credits Auth via Vertex AI ADC (identical to `coindcx_box_bot`).
-    Immediately disabled when `ZERO_GCP_MODE=true` so zero requests ever hit GCP / Vertex AI.
+    Priority-1 Google AI Ultra / Cloud Credits Auth via Vertex AI ADC.
+    Protected by `is_gcp_credit_circuit_breaker_tripped()` so zero calls can ever exceed allotted subscription credits.
     """
-    if ZERO_GCP_MODE:
+    tripped, _reason = is_gcp_credit_circuit_breaker_tripped()
+    if tripped:
         return None, ""
     if not force_refresh and _VERTEX_ADC_CACHE["checked"] and _VERTEX_ADC_CACHE["creds"] is not None:
         creds = _VERTEX_ADC_CACHE["creds"]
@@ -2647,33 +2719,75 @@ def get_vertex_adc_credentials(force_refresh: bool = False) -> Tuple[Optional[Go
     return None, ""
 
 
-def get_genai_client(api_key: Optional[str] = None, location: str = "global") -> genai.Client:
+def get_genai_client(
+    api_key: Optional[str] = None,
+    location: str = "global",
+    timeout_ms: Optional[int] = None,
+) -> genai.Client:
     """
     Returns a `google.genai.Client`:
     - When `ZERO_GCP_MODE=true`, strictly never uses Vertex AI (`vertexai=True`), using only an optional
       unbilled Free-Tier AI Studio key (`GEMINI_API_KEY` or `~/.flow-mcp/gemini-key`) if present.
     - Otherwise Priority 1: Vertex AI ADC (`vertexai=True`, `location='global'`).
+    - Always enforces a finite per-request HTTP read timeout (default 90,000 ms) AND `retry_options={"attempts": 1}`
+      so `google-genai`'s internal Speakeasy client never honors multi-hour Free-Tier `429 Retry-After` sleeps,
+      allowing OmniCreator Studio's own bounded model-fallback loops to fail over immediately.
     """
+    eff_timeout_ms = int(timeout_ms or int(os.getenv("GENAI_HTTP_TIMEOUT_MS", "90000") or "90000"))
+    no_sdk_retry = {"attempts": 1}
     key = ((api_key or os.getenv("GEMINI_API_KEY", "")).strip())
     if not key or key == "your_gemini_api_key_here":
         key = get_unbilled_flow_gemini_key()
-    prefer_ai_studio = ZERO_GCP_MODE or (os.getenv("PREFER_AI_STUDIO_KEY", "").strip().lower() in ("1", "true", "yes"))
+    tripped, reason = is_gcp_credit_circuit_breaker_tripped()
+    prefer_ai_studio = tripped or (os.getenv("PREFER_AI_STUDIO_KEY", "").strip().lower() in ("1", "true", "yes"))
     if prefer_ai_studio:
         if key:
-            return genai.Client(api_key=key)
-        raise RuntimeError("ZERO_GCP_MODE is enabled and no Free-Tier AI Studio key is configured; skipping cloud Gemini call.")
+            return genai.Client(
+                api_key=key,
+                http_options={"api_version": "v1beta", "timeout": eff_timeout_ms, "retry_options": no_sdk_retry},
+            )
+        raise RuntimeError(f"GCP Vertex blocked by subscription guardrail ({reason}) and no Free-Tier AI Studio key is configured.")
 
     v_creds, v_proj = get_vertex_adc_credentials()
     if v_creds is not None and v_proj:
-        return genai.Client(vertexai=True, credentials=v_creds, project=v_proj, location=location)
+        return genai.Client(
+            vertexai=True,
+            credentials=v_creds,
+            project=v_proj,
+            location=location,
+            http_options={"timeout": eff_timeout_ms, "retry_options": no_sdk_retry},
+        )
 
     if key and key != "your_gemini_api_key_here":
-        return genai.Client(api_key=key)
-    return genai.Client()
+        return genai.Client(
+            api_key=key,
+            http_options={"api_version": "v1beta", "timeout": eff_timeout_ms, "retry_options": no_sdk_retry},
+        )
+    return genai.Client(
+        http_options={"api_version": "v1beta", "timeout": eff_timeout_ms, "retry_options": no_sdk_retry},
+    )
 
 
 _MODEL_402_COOLDOWN: Dict[str, float] = {}
 _MODEL_UNAVAILABLE_COOLDOWN: Dict[str, float] = {}
+
+
+def _is_specialized_media_interaction(models: List[str], kwargs: Dict[str, Any]) -> bool:
+    rf = kwargs.get("response_format")
+    if isinstance(rf, dict) and str(rf.get("type") or "").lower() in ("audio", "image", "video"):
+        return True
+    for m in models or []:
+        ml = str(m or "").lower()
+        if any(tok in ml for tok in ("-tts", "lyria", "image", "nano-banana", "imagen", "veo", "omni", "transcribe")):
+            return True
+    return False
+
+
+def _is_tts_interaction(models: List[str], kwargs: Dict[str, Any]) -> bool:
+    for m in models or []:
+        if "-tts" in str(m or "").lower():
+            return True
+    return False
 
 
 def call_interaction_with_fallback(
@@ -2685,37 +2799,90 @@ def call_interaction_with_fallback(
     **kwargs: Any,
 ) -> Any:
     """
-    Calls `client.interactions.create(...)` with exponential backoff and smart fast-fail model fallback.
+    Calls `client.interactions.create(...)` with strict model enforcement:
+      - ALL text/reasoning LLM calls are permanently locked to `gemini-4-neon` with
+        `generation_config.thinking_level = 'xhigh'` and ZERO fallback to any other model.
+        Raises `ModelUnavailableError` with a clear user-facing message on failure.
+      - ALL TTS calls are permanently locked to `TTS_EXPRESSIVE_MODEL` (`gemini-3.8-flash-tts`)
+        with ZERO fallback to Flash-Lite TTS or Edge-TTS. Raises `VoiceModelUnavailableError`.
+      - Image/music/transcribe calls retain their specialized media model list without thinking_level.
     """
+    is_media = _is_specialized_media_interaction(models, kwargs)
+    is_tts = _is_tts_interaction(models, kwargs)
+
+    call_kwargs = dict(kwargs)
+    active_llm_model, active_thinking = get_active_app_llm_selection()
+    if not is_media:
+        # Strict single-model lock: user's selected Vertex/Gemini model ONLY (default gemini-4-neon, xhigh) — ZERO silent fallback!
+        ordered_models = [active_llm_model]
+        gen_cfg = dict(call_kwargs.get("generation_config") or {})
+        gen_cfg["thinking_level"] = active_thinking
+        call_kwargs["generation_config"] = gen_cfg
+    elif is_tts:
+        # Strict TTS model lock: defined TTS_EXPRESSIVE_MODEL ONLY — zero fallback!
+        ordered_models = [resolve_current_model(TTS_EXPRESSIVE_MODEL, "gemini-3.8-flash-tts")]
+    else:
+        ordered_models = list(dict.fromkeys([m for m in models if m]))
+
     last_err: Optional[Exception] = None
-    now_t = time.monotonic()
-    ordered_models = [
-        m
-        for m in models
-        if now_t >= _MODEL_402_COOLDOWN.get(m, 0.0) and now_t >= _MODEL_UNAVAILABLE_COOLDOWN.get(m, 0.0)
-    ] or list(models)
     for model_name in ordered_models:
         for attempt in range(1, max_retries + 1):
             try:
-                return client.interactions.create(model=model_name, **kwargs)
+                return client.interactions.create(model=model_name, **call_kwargs)
             except Exception as exc:
                 last_err = exc
-                err_low = str(exc).lower()
-                if any(tok in err_low for tok in ("402", "prepayment credits", "billing")):
-                    _MODEL_402_COOLDOWN[model_name] = time.monotonic() + 600.0
-                    logger.warning("Model '%s' billing/credit exhausted (HTTP 402); caching 10m skip & trying next fallback.", model_name)
-                    break
-                if any(tok in err_low for tok in ("403", "permission_denied", "404", "not found", "invalid model", "unsupported")):
-                    _MODEL_UNAVAILABLE_COOLDOWN[model_name] = time.monotonic() + 600.0
-                    logger.warning("Model '%s' unavailable/restricted on current tier; caching 10m skip & trying next model.", model_name)
+                err_str = str(exc)
+                err_low = err_str.lower()
+                # Non-retryable tier / quota / permission / billing / invalid-model failures
+                is_hard_unavail = any(
+                    tok in err_low
+                    for tok in (
+                        "402",
+                        "prepayment credits",
+                        "billing",
+                        "403",
+                        "permission_denied",
+                        "404",
+                        "not found",
+                        "invalid model",
+                        "unsupported",
+                        "limit: 0",
+                        "perday",
+                        "per_day",
+                        "daily",
+                        "requests_per_day",
+                        "api_key_invalid",
+                        "invalid api key",
+                    )
+                )
+                if is_hard_unavail:
+                    logger.error("Model '%s' unavailable/blocked: %s", model_name, err_str[:300])
                     break
                 if attempt < max_retries:
-                    delay = min(16.0, base_delay * (2 ** (attempt - 1)))
-                    logger.warning("Retry %d/%d for %s after error: %s", attempt, max_retries, model_name, exc)
+                    delay = min(20.0, base_delay * (2 ** (attempt - 1)))
+                    logger.warning("Retry %d/%d for %s after transient error: %s", attempt, max_retries, model_name, err_str[:220])
                     time.sleep(delay)
+
+    detail = str(last_err or "Unknown API error")[:420]
+    if not is_media:
+        raise ModelUnavailableError(
+            f"Selected model '{active_llm_model}' (thinking_level='{active_thinking}') "
+            f"is not available on the active API key/tier. Silent fallback to other models is disabled.\n"
+            f"API response: {detail}\n"
+            f"Action: Route this job to Antigravity Workflow (`Gemini Neon (XHigh)`), or configure a paid/enabled "
+            f"Gemini API key or Vertex AI tier that has access to `{active_llm_model}`."
+        ) from last_err
+    if is_tts:
+        tts_name = ordered_models[0] if ordered_models else TTS_EXPRESSIVE_MODEL
+        raise VoiceModelUnavailableError(
+            f"Required voice model '{tts_name}' is unavailable or rate-limited. "
+            f"Edge-TTS and lower voice fallbacks are permanently disabled.\n"
+            f"API response: {detail}\n"
+            f"Action: Check your Gemini API key (`~/.flow-mcp/gemini-key` or `GEMINI_API_KEY`) and quota for `{tts_name}`, then retry."
+        ) from last_err
     if last_err:
         raise last_err
-    raise RuntimeError("No Gemini model succeeded for interaction.")
+    raise RuntimeError("No media model succeeded for interaction.")
 
 
 def get_free_stock_api_keys(

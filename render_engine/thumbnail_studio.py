@@ -268,7 +268,7 @@ def _craft_high_ctr_bottom_kicker(
     cfg = config or OmniStudioConfig()
     if getattr(cfg, "has_valid_gemini_key", False):
         try:
-            from backend.config import FAST_AGENT_MODEL, call_interaction_with_fallback, get_genai_client, resolve_current_model
+            from backend.config import FRONTIER_LLM_MODEL, ModelUnavailableError, call_interaction_with_fallback, get_genai_client
 
             client = get_genai_client(cfg.gemini_api_key, location="global")
             lang_note = (
@@ -286,7 +286,7 @@ def _craft_high_ctr_bottom_kicker(
             )
             inter = call_interaction_with_fallback(
                 client,
-                models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"), "gemini-3.5-flash-lite"],
+                models=[FRONTIER_LLM_MODEL],
                 max_retries=1,
                 input=prompt,
             )
@@ -296,6 +296,8 @@ def _craft_high_ctr_bottom_kicker(
                 res = raw if is_dev else raw.upper()
                 _BOTTOM_KICKER_CACHE[cache_key] = res
                 return res
+        except ModelUnavailableError:
+            raise
         except Exception:
             pass
 

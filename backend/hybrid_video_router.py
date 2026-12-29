@@ -29,7 +29,7 @@ from backend.flow_mcp_bridge import FlowMCPClient
 
 logger = logging.getLogger("omni_studio.hybrid_video_router")
 
-MONTHLY_VERTEX_VIDEO_CAP_USD: float = 30.0
+MONTHLY_VERTEX_VIDEO_CAP_USD: float = 18.0
 FLOW_CREDIT_SAFETY_FLOOR: int = 1500
 VEO_LITE_720P_SILENT_8S_USD: float = 0.24  # $0.03/sec * 8s
 

@@ -1,15 +1,15 @@
 """
 OMNI STUDIO — Expressive Voiceover, -24dB Ducked BGM & SFX Mixer (`render_engine/audio_mixer.py`)
 ==================================================================================================
-1. Synthesizes expressive Indian-voiced narration per scene:
-   - Priority 1: Google Cloud TTS Chirp 3 HD (when `USE_CLOUD_TTS_CHIRP3=true` & library installed)
-   - Priority 2: Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) via `client.interactions.create(...)`
-     with `speech_metadata` style annotation
-   - Priority 3: Local `edge-tts` (`hi-IN-MadhurNeural` / `en-IN-PrabhatNeural`)
-   - Priority 4: Guaranteed offline PCM voice envelope fallback
+1. Synthesizes expressive narration strictly via the defined voice model:
+   - Priority 1 (optional): Google Cloud TTS Chirp 3 HD (only when `USE_CLOUD_TTS_CHIRP3=true`)
+   - Mandatory Default: Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) via `client.interactions.create(...)`
+     (or Vertex AI `models.generate_content` when `ZERO_GCP_MODE=false`)
+   - Edge-TTS, Kokoro, macOS `say`, and synthetic PCM fallbacks are PERMANENTLY REMOVED.
+     If the defined voice model is unavailable, raises `VoiceModelUnavailableError` with a clear message.
 2. Validates exact WAV clip duration to anchor B-roll pacing with zero audio/video drift.
-3. Generates high-spirited niche-matched BGM via `lyria-3.5` (or procedural harmonic synth)
-   and ducks BGM strictly to **-24dB** during narration + adds crisp whoosh/riser SFX on cuts!
+3. Generates high-spirited niche-matched BGM via `lyria-3.5` / cached channel pool and ducks BGM
+   cleanly during narration + adds crisp whoosh/riser SFX on cuts!
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import struct
@@ -39,11 +40,14 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 from backend.config import (
     DEFAULT_BGM_PRESET,
     FAST_AGENT_MODEL,
+    FRONTIER_LLM_MODEL,
     MUSIC_LYRIA_MODEL,
     TTS_EXPRESSIVE_MODEL,
     VERTEX_LYRIA_MODEL,
     ZERO_GCP_MODE,
+    ModelUnavailableError,
     OmniStudioConfig,
+    VoiceModelUnavailableError,
     call_interaction_with_fallback,
     enforce_deity_honorifics,
     get_bgm_preset_prompt,
@@ -60,8 +64,10 @@ from google.genai import types as genai_types
 
 logger = logging.getLogger("omni_studio.audio_mixer")
 
-# Bounds concurrent Microsoft Edge-TTS WebSocket handshakes so parallel scene threads never get throttled
-_EDGE_TTS_SEMAPHORE = threading.Semaphore(2)
+# Bounds & paces Gemini 3.8 Flash TTS calls so parallel scene/dub threads never trip Free-Tier RPM limits
+_GEMINI_TTS_SEMAPHORE = threading.Semaphore(1)
+_GEMINI_TTS_LAST_CALL_MONO: float = 0.0
+_GEMINI_TTS_MIN_INTERVAL_SEC: float = max(0.0, float(os.getenv("GEMINI_TTS_MIN_INTERVAL_SEC", "1.2") or "1.2"))
 _RUBBERBAND_FFMPEG_PATH: Optional[str] = (
     "/Users/shivprakash/.local/bin/ffmpeg"
     if Path("/Users/shivprakash/.local/bin/ffmpeg").exists()
@@ -324,123 +330,175 @@ def _parse_pause_segments(
     return segments
 
 
-def _synthesize_pause_aware_edge_tts(
-    segments: List[Tuple[str, float]],
+def synthesize_gemini_tts_wav(
+    text: str,
     output_wav_path: Path,
     *,
-    voice_candidates: Tuple[str, ...],
-    edge_rate: str,
-    edge_pitch: str,
-) -> Optional[Tuple[float, str]]:
+    voice_name: str,
+    style_prompt: str = "warm natural studio narrator",
+    max_sane_dur: float = 90.0,
+    language_label: str = "",
+    config: Optional[OmniStudioConfig] = None,
+) -> Tuple[float, str]:
     """
-    Synthesizes segmented Edge-TTS phrases and splices exact clean PCM silence pauses with
-    10ms micro-fades between phrases so local $0 voices have natural human cadence & breathing room.
+    Strictly synthesizes speech via the defined Gemini TTS model (`TTS_EXPRESSIVE_MODEL` = `gemini-3.8-flash-tts`)
+    with polite RPM pacing and bounded transient retries.
+    NEVER falls back to Edge-TTS, Flash-Lite TTS, Kokoro, macOS `say`, or synthetic PCM.
+    Raises `VoiceModelUnavailableError` with a clear actionable message if the model is unavailable.
     """
-    import edge_tts
+    global _GEMINI_TTS_LAST_CALL_MONO
+    import time as _t
 
-    sr = 24000
-    fade_samples = int(0.010 * sr)
+    cfg = config or OmniStudioConfig()
+    tts_model = resolve_current_model(TTS_EXPRESSIVE_MODEL, "gemini-3.8-flash-tts")
+    clean_text = str(text or "").strip()
+    if not clean_text:
+        raise VoiceModelUnavailableError("Cannot synthesize empty narration text.")
+    if not cfg.has_valid_gemini_key:
+        raise VoiceModelUnavailableError(
+            f"Required voice model '{tts_model}' (voice='{voice_name}') cannot run because no Gemini API key "
+            f"is configured (`~/.flow-mcp/gemini-key` or `GEMINI_API_KEY`). Edge-TTS fallback is permanently disabled."
+        )
 
-    async def _render_all_chunks(voice_name: str) -> Optional[bytearray]:
-        combined = bytearray()
-        for seg_idx, (seg_txt, pause_sec) in enumerate(segments):
-            if not seg_txt.strip():
-                continue
-            mp3_seg = output_wav_path.with_suffix(f".edge_{seg_idx}.mp3")
-            wav_seg = output_wav_path.with_suffix(f".edge_{seg_idx}.wav")
-            try:
-                seg_ok = False
-                # CRITICAL ZERO-BUG FIX: Never pass `+NHz` SSML pitch/rate strings into `edge_tts.Communicate`
-                # (Microsoft's endpoint rejects `+1Hz`/`+10Hz` with `NoAudioReceived`), and retry cold WebSocket
-                # drops up to 5 times with backoff inside `_EDGE_TTS_SEMAPHORE`!
-                for attempt in range(1, 6):
-                    mp3_seg.unlink(missing_ok=True)
-                    try:
-                        with _EDGE_TTS_SEMAPHORE:
-                            comm = edge_tts.Communicate(text=seg_txt, voice=voice_name)
-                            await asyncio.wait_for(comm.save(str(mp3_seg)), timeout=24.0)
-                        if mp3_seg.exists() and mp3_seg.stat().st_size > 256:
-                            seg_ok = True
-                            break
-                    except Exception as seg_exc:
-                        logger.debug("Edge-TTS chunk retry %d/5 (%s): %s", attempt, voice_name, seg_exc)
-                    await asyncio.sleep(0.65 * attempt)
-                if not seg_ok:
-                    return None
-                _convert_any_audio_to_wav24k(mp3_seg, wav_seg)
-                # Apply any gentle local pitch/rate character shaping cleanly via FFmpeg Rubberband (formant-preserved)
-                m_hz = re.match(r"^\s*([+-]?\d+)\s*Hz\s*$", str(edge_pitch or "0Hz"), flags=re.IGNORECASE)
-                delta_hz = int(m_hz.group(1)) if m_hz else 0
-                m_rt = re.match(r"^\s*([+-]?\d+)\s*%\s*$", str(edge_rate or "0%"))
-                delta_pct = int(m_rt.group(1)) if m_rt else 0
-                if (abs(delta_hz) >= 2 or abs(delta_pct) >= 3) and _RUBBERBAND_FFMPEG_PATH:
-                    p_ratio = max(0.84, min(1.22, 1.0 + (delta_hz * 0.011)))
-                    t_ratio = max(0.86, min(1.20, 1.0 + (delta_pct * 0.01)))
-                    rb_tmp = wav_seg.with_suffix(".rb.wav")
-                    try:
-                        subprocess.run(
-                            [
-                                _RUBBERBAND_FFMPEG_PATH, "-y", "-i", str(wav_seg),
-                                "-af", f"rubberband=pitch={p_ratio:.4f}:tempo={t_ratio:.4f}:formant=preserved:transients=smooth",
-                                "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(rb_tmp),
-                            ],
-                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        )
-                        if rb_tmp.exists() and rb_tmp.stat().st_size > 512:
-                            rb_tmp.replace(wav_seg)
-                    except Exception:
-                        rb_tmp.unlink(missing_ok=True)
-                _trim_wav_edge_silence(wav_seg, lead_keep_sec=0.04, tail_keep_sec=0.06)
-                with wave.open(str(wav_seg), "rb") as wf_s:
-                    raw = wf_s.readframes(wf_s.getnframes())
-                if len(raw) >= 4:
-                    n_s = len(raw) // 2
-                    arr = np.frombuffer(raw[: n_s * 2], dtype=np.int16).astype(np.float32)
-                    f_len = min(fade_samples, max(1, n_s // 6))
-                    if f_len > 1:
-                        ramp = np.linspace(0.0, 1.0, f_len, dtype=np.float32)
-                        arr[:f_len] *= ramp
-                        arr[-f_len:] *= ramp[::-1]
-                    combined.extend(np.clip(arr, -32767, 32767).astype(np.int16).tobytes())
-                    if pause_sec > 0.05 and seg_idx < len(segments) - 1:
-                        p_frames = int(round(max(0.14, min(1.15, pause_sec)) * sr))
-                        combined.extend(b"\x00\x00" * p_frames)
-            finally:
-                mp3_seg.unlink(missing_ok=True)
-                wav_seg.unlink(missing_ok=True)
-        return combined if len(combined) > int(0.4 * sr) * 2 else None
+    output_wav_path = Path(output_wav_path)
+    output_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    v_creds, v_proj = get_vertex_adc_credentials()
+    max_attempts = 5
+    last_err: Optional[Exception] = None
 
-    # Retry primary voice twice on transient Edge WebSocket blips before switching to fallback voice
-    # so narrator identity stays 100% consistent across every scene of a video!
-    expanded_candidates: List[str] = []
-    for idx_v, vn in enumerate(voice_candidates):
-        if not vn:
-            continue
-        if idx_v == 0:
-            expanded_candidates.extend([vn, vn])
-        elif vn not in expanded_candidates:
-            expanded_candidates.append(vn)
-
-    for v_name in expanded_candidates:
+    for attempt in range(1, max_attempts + 1):
         try:
-            loop = asyncio.new_event_loop()
-            try:
-                pcm_buf = loop.run_until_complete(_render_all_chunks(v_name))
-            finally:
-                loop.close()
-            if pcm_buf:
-                with wave.open(str(output_wav_path), "wb") as wf_out:
-                    wf_out.setnchannels(1)
-                    wf_out.setsampwidth(2)
-                    wf_out.setframerate(sr)
-                    wf_out.writeframes(pcm_buf)
-                dur = _trim_wav_edge_silence(output_wav_path, lead_keep_sec=0.06, tail_keep_sec=0.18)
-                if dur > 0.5:
-                    return dur, f"edge_tts({v_name})"
+            with _GEMINI_TTS_SEMAPHORE:
+                elapsed = _t.monotonic() - _GEMINI_TTS_LAST_CALL_MONO
+                if elapsed < _GEMINI_TTS_MIN_INTERVAL_SEC:
+                    _t.sleep(_GEMINI_TTS_MIN_INTERVAL_SEC - elapsed)
+                _GEMINI_TTS_LAST_CALL_MONO = _t.monotonic()
+
+                client = get_genai_client(cfg.gemini_api_key)
+                if v_creds is not None and v_proj:
+                    resp = client.models.generate_content(
+                        model=tts_model,
+                        contents=clean_text,
+                        config=genai_types.GenerateContentConfig(
+                            response_modalities=["AUDIO"],
+                            speech_config=genai_types.SpeechConfig(
+                                voice_config=genai_types.VoiceConfig(
+                                    prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(voice_name=voice_name)
+                                )
+                            ),
+                        ),
+                    )
+                    raw_pcm: Optional[bytes] = None
+                    for cand in getattr(resp, "candidates", []) or []:
+                        for part in getattr(getattr(cand, "content", None), "parts", []) or []:
+                            if getattr(part, "inline_data", None) and part.inline_data.data:
+                                raw_pcm = bytes(part.inline_data.data)
+                                break
+                        if raw_pcm:
+                            break
+                    if not raw_pcm or len(raw_pcm) <= 512:
+                        raise RuntimeError(f"Vertex TTS '{tts_model}' returned empty audio payload.")
+                    if raw_pcm.startswith(b"RIFF"):
+                        tmp_wav = output_wav_path.with_suffix(".vertex.wav")
+                        tmp_wav.write_bytes(raw_pcm)
+                        _convert_any_audio_to_wav24k(tmp_wav, output_wav_path)
+                        tmp_wav.unlink(missing_ok=True)
+                    else:
+                        with wave.open(str(output_wav_path), "wb") as wf:
+                            wf.setnchannels(1)
+                            wf.setsampwidth(2)
+                            wf.setframerate(24000)
+                            wf.writeframes(raw_pcm)
+                    eng_lbl = f"vertex_tts({tts_model}:{voice_name})"
+                else:
+                    interaction = client.interactions.create(
+                        model=tts_model,
+                        input=[
+                            {
+                                "type": "user_input",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": clean_text,
+                                        "annotations": [
+                                            {
+                                                "type": "speech_metadata",
+                                                "style": style_prompt,
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                        response_format={"type": "audio"},
+                        generation_config={"speech_config": [{"voice": voice_name}]},
+                    )
+                    out_aud = getattr(interaction, "output_audio", None)
+                    if not (out_aud and getattr(out_aud, "data", None)):
+                        raise RuntimeError(f"Gemini TTS '{tts_model}' returned empty audio payload.")
+                    raw_bytes = (
+                        base64.b64decode(out_aud.data)
+                        if isinstance(out_aud.data, str)
+                        else bytes(out_aud.data)
+                    )
+                    tmp_raw = output_wav_path.with_suffix(".gemini.wav")
+                    tmp_raw.write_bytes(raw_bytes)
+                    _convert_any_audio_to_wav24k(tmp_raw, output_wav_path)
+                    tmp_raw.unlink(missing_ok=True)
+                    eng_lbl = f"gemini_tts({tts_model}:{voice_name})"
+
+            dur = _trim_wav_edge_silence(output_wav_path)
+            if dur > max_sane_dur:
+                output_wav_path.unlink(missing_ok=True)
+                last_err = RuntimeError(
+                    f"'{tts_model}' returned abnormally long audio ({dur:.2f}s > {max_sane_dur:.2f}s cap — speech repetition guard)."
+                )
+                if attempt < max_attempts:
+                    logger.warning("%s Retrying attempt %d/%d...", last_err, attempt + 1, max_attempts)
+                    _t.sleep(min(12.0, 2.0 * attempt))
+                    continue
+                break
+            if dur > 0.35:
+                return dur, eng_lbl
+            output_wav_path.unlink(missing_ok=True)
+            last_err = RuntimeError(f"'{tts_model}' returned near-silent audio ({dur:.2f}s).")
         except Exception as exc:
-            logger.debug("Pause-aware Edge-TTS voice %s failed (%s); trying fallback.", v_name, exc)
-            continue
-    return None
+            last_err = exc
+            err_low = str(exc).lower()
+            is_hard_unavail = any(
+                tok in err_low
+                for tok in (
+                    "402", "billing", "prepayment credits",
+                    "403", "permission_denied", "404", "not found",
+                    "invalid model", "unsupported", "api_key_invalid", "invalid api key",
+                    "limit: 0", "perday", "per_day", "requests_per_day", "daily",
+                )
+            )
+            if is_hard_unavail:
+                logger.error("Voice model '%s' (%s) hard-failed: %s", tts_model, voice_name, str(exc)[:300])
+                break
+            if attempt < max_attempts:
+                delay = min(24.0, 3.0 * (2 ** (attempt - 1)))
+                logger.warning(
+                    "Voice model '%s' (%s%s) transient error on attempt %d/%d (%s); retrying in %.1fs...",
+                    tts_model,
+                    voice_name,
+                    f", {language_label}" if language_label else "",
+                    attempt,
+                    max_attempts,
+                    str(exc)[:180],
+                    delay,
+                )
+                _t.sleep(delay)
+
+    lang_part = f", language='{language_label}'" if language_label else ""
+    raise VoiceModelUnavailableError(
+        f"Voice synthesis failed: required model '{tts_model}' (voice='{voice_name}'{lang_part}) "
+        f"is unavailable or rate-limited after {max_attempts} attempt(s). "
+        f"Edge-TTS fallback is permanently disabled so videos never sound robotic.\n"
+        f"Cause: {str(last_err or 'Unknown error')[:360]}\n"
+        f"Action: Verify your Gemini API key (`~/.flow-mcp/gemini-key` or `GEMINI_API_KEY`) and quota for `{tts_model}`, then retry."
+    ) from last_err
 
 
 def _trim_wav_edge_silence(wav_path: Path, *, lead_keep_sec: float = 0.08, tail_keep_sec: float = 0.20) -> float:
@@ -595,19 +653,13 @@ def synthesize_scene_voiceover(
     # Calm ~150 WPM expressive narration is ~0.36-0.46 s/word plus deliberate pauses; double-spoken glitches are >2x.
     max_sane_dur = max(7.5, word_count * 0.62 + planned_pause_sec + 2.8)
 
-    # Content-verified cache (v4_warm_baritone upgrades all voices to warm deep human baritone EQ!)
+    # Content-verified cache — strictly Gemini 3.8 Flash TTS ONLY (invalidates any legacy Edge-TTS cache!)
     sig_file = output_wav_path.with_suffix(".sig")
-    eff_tts_pref = (tts_engine_preference or "auto").strip().lower()
-    use_local_only = bool(
-        (prefer_fast_local_tts and eff_tts_pref != "gemini_tts")
-        or eff_tts_pref in ("edge_tts", "kokoro_local")
-    )
-    pref_tag = f"|{eff_tts_pref}" if eff_tts_pref != "auto" else ""
-    # Universal warm studio baritone broadcast EQ applied to ALL male narrators & male characters
-    # (boosts deep masculine chest resonance 115-215Hz and cuts robotic metallic harshness @ 2.8kHz!)
+    eff_tts_pref = "gemini_tts"
+    pref_tag = "|gemini_tts"
     is_female_voice = any(
-        fv in str(vprof.get("gemini_voice", "")).lower() or fv in str(vprof.get("edge_voice", "")).lower()
-        for fv in ("aoede", "kore", "leda", "puck", "swara", "ava", "jenny", "aria", "tanishaa", "shruti", "pallavi", "aarohi")
+        fv in str(vprof.get("gemini_voice", "")).lower()
+        for fv in ("aoede", "kore", "leda", "puck")
     )
     default_warm_eq = (
         "highpass=f=85,equalizer=f=240:width_type=q:w=1.1:g=1.6,equalizer=f=3000:width_type=q:w=1.1:g=-1.2"
@@ -625,10 +677,10 @@ def synthesize_scene_voiceover(
     )
     effective_eq_af = (eq_filter_override or "").strip() or default_warm_eq
     spd_tag = f"|spd={eff_narrator_speed:.3f}" if abs(eff_narrator_speed - 1.0) > 0.005 else ""
-    ovr_tag = f"|v={vprof['gemini_voice']}|ev={vprof['edge_voice']}|ep={vprof.get('edge_pitch', '')}|dm={eff_delivery}|eq={effective_eq_af}{spd_tag}"
-    cache_ver = "v5_dynamic_hook_climax" if _is_hindi_like else "v7_continuous_us_multilingual_hd"
+    ovr_tag = f"|v={vprof['gemini_voice']}|dm={eff_delivery}|eq={effective_eq_af}{spd_tag}"
+    cache_ver = "v8_strict_gemini38_orus" if _is_hindi_like else "v8_strict_gemini38_us"
     voice_sig = hashlib.sha1(
-        f"{cache_ver}|{expressive_text}|{language_tone}|{use_local_only}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
+        f"{cache_ver}|{expressive_text}|{language_tone}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
     if output_wav_path.exists() and output_wav_path.stat().st_size > 2048 and sig_file.exists():
         cached_d = get_wav_duration_sec(output_wav_path)
@@ -642,24 +694,18 @@ def synthesize_scene_voiceover(
             try:
                 ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
                 eq_tmp = output_wav_path.with_suffix(".chareq.wav")
-                # On Vertex/Gemini/Cloud/Kokoro TTS (where Edge SSML pitch wasn't applied), add a crisp,
-                # natural +4.2% (~0.7 semitone) energetic pitch lift during Hook & Climax persuasive delivery!
-                if eff_delivery == "hook_climax_hype" and not str(eng_label).startswith("edge_tts"):
-                    compensated_atempo = max(0.80, min(1.60, (eff_narrator_speed / 1.042) * 1.026))
-                    pitch_prefix = f"asetrate=24000*1.042,aresample=24000,atempo={compensated_atempo:.4f},"
-                elif abs(eff_narrator_speed - 1.0) > 0.005:
-                    pitch_prefix = f"atempo={eff_narrator_speed:.4f},"
-                else:
-                    pitch_prefix = ""
+                # Native studio human TTS (Gemini 3.8 Flash TTS / Chirp 3 HD): preserve natural timbre cleanly!
+                pitch_prefix = f"atempo={eff_narrator_speed:.4f}," if abs(eff_narrator_speed - 1.0) > 0.005 else ""
+                active_eq = "highpass=f=60"
                 comp_af = (
-                    "acompressor=threshold=-16dB:ratio=2.5:attack=8:release=90"
+                    "acompressor=threshold=-16dB:ratio=2.3:attack=8:release=90"
                     if eff_delivery == "hook_climax_hype"
-                    else "acompressor=threshold=-18dB:ratio=2.1:attack=12:release=110"
+                    else "acompressor=threshold=-18dB:ratio=2.0:attack=12:release=110"
                 )
                 subprocess.run(
                     [
                         ffmpeg_eq, "-y", "-i", str(output_wav_path),
-                        "-af", f"{pitch_prefix}{effective_eq_af},{comp_af}",
+                        "-af", f"{pitch_prefix}{active_eq},{comp_af}",
                         "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
                         str(eq_tmp),
                     ],
@@ -675,8 +721,8 @@ def synthesize_scene_voiceover(
         sig_file.write_text(voice_sig, encoding="utf-8")
         return output_wav_path, dur_val, eng_label
 
-    # 1. Google Cloud TTS Chirp 3 HD (if explicitly enabled & credentials + library installed)
-    if cfg.use_cloud_tts_chirp3 and not use_local_only:
+    # 1. Google Cloud TTS Chirp 3 HD (only when explicitly enabled via USE_CLOUD_TTS_CHIRP3=true)
+    if cfg.use_cloud_tts_chirp3:
         try:
             from google.cloud import texttospeech  # type: ignore
 
@@ -701,230 +747,21 @@ def synthesize_scene_voiceover(
             if 0.5 < dur <= max_sane_dur:
                 return _finalize_cached(dur, "cloud_tts_chirp3_hd")
         except Exception as exc:
-            logger.debug("Cloud TTS Chirp 3 HD skipped (%s); trying Gemini 3.8 TTS.", exc)
+            raise VoiceModelUnavailableError(
+                f"Configured voice model Cloud TTS Chirp 3 HD ('{vprof.get('chirp3_voice')}') failed: {exc}"
+            ) from exc
 
-    # 2. Gemini 3.8 Flash TTS (Vertex AI strictly verbatim `contents=plain_text` + anti-repetition guard!)
-    if cfg.has_valid_gemini_key and not use_local_only:
-        tts_model = resolve_current_model(TTS_EXPRESSIVE_MODEL, "gemini-3.8-flash-tts")
-        v_creds, v_proj = get_vertex_adc_credentials()
-        if v_creds is not None and v_proj:
-            import time as _t
-            vertex_models = [tts_model, tts_model, "gemini-3.8-flash-lite-tts", "gemini-3.8-flash-lite-tts"]
-            for attempt, m_try in enumerate(vertex_models, start=1):
-                try:
-                    client = get_genai_client(cfg.gemini_api_key)
-                    # CRITICAL: Gemini 3.8 TTS treats `contents` strictly as a verbatim transcript and natively
-                    # performs official inline `<short pause>`, `<pause>`, `<long pause>` tags with human prosody.
-                    # Never prepend "Speak naturally..." or pass `system_instruction` on Vertex AI (returns 400)!
-                    resp = client.models.generate_content(
-                        model=m_try,
-                        contents=expressive_text,
-                        config=genai_types.GenerateContentConfig(
-                            response_modalities=["AUDIO"],
-                            speech_config=genai_types.SpeechConfig(
-                                voice_config=genai_types.VoiceConfig(
-                                    prebuilt_voice_config=genai_types.PrebuiltVoiceConfig(voice_name=vprof["gemini_voice"])
-                                )
-                            ),
-                        ),
-                    )
-                    raw_pcm: Optional[bytes] = None
-                    for cand in getattr(resp, "candidates", []) or []:
-                        for part in getattr(getattr(cand, "content", None), "parts", []) or []:
-                            if getattr(part, "inline_data", None) and part.inline_data.data:
-                                raw_pcm = bytes(part.inline_data.data)
-                                break
-                        if raw_pcm:
-                            break
-                    if raw_pcm and len(raw_pcm) > 512:
-                        if raw_pcm.startswith(b"RIFF"):
-                            tmp_wav = output_wav_path.with_suffix(".vertex.wav")
-                            tmp_wav.write_bytes(raw_pcm)
-                            _convert_any_audio_to_wav24k(tmp_wav, output_wav_path)
-                            tmp_wav.unlink(missing_ok=True)
-                        else:
-                            with wave.open(str(output_wav_path), "wb") as wf:
-                                wf.setnchannels(1)
-                                wf.setsampwidth(2)
-                                wf.setframerate(24000)
-                                wf.writeframes(raw_pcm)
-                        dur = _trim_wav_edge_silence(output_wav_path)
-                        if dur > max_sane_dur:
-                            logger.warning(
-                                "Vertex TTS (%s) returned abnormally long audio (%.2fs > %.2fs cap for %d words) — retrying to prevent speech repetition.",
-                                m_try, dur, max_sane_dur, word_count,
-                            )
-                            output_wav_path.unlink(missing_ok=True)
-                            continue
-                        if dur > 0.5:
-                            return _finalize_cached(dur, f"vertex_tts({m_try})")
-                except Exception as exc:
-                    err_low = str(exc).lower()
-                    if any(tok in err_low for tok in ("429", "resource_exhausted", "quota", "503", "timeout")) and attempt < len(vertex_models):
-                        _t.sleep(min(12.0, 1.8 * (2 ** (attempt - 1))))
-                        continue
-                    logger.info("Vertex Gemini 3.8 TTS fell back to Edge-TTS (attempt %d): %s", attempt, exc)
-                    break
-        else:
-            try:
-                client = get_genai_client(cfg.gemini_api_key)
-                interaction = call_interaction_with_fallback(
-                    client,
-                    models=[tts_model, "gemini-3.8-flash-lite-tts"],
-                    max_retries=2,
-                    input=[
-                        {
-                            "type": "user_input",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": expressive_text,
-                                    "annotations": [
-                                        {
-                                            "type": "speech_metadata",
-                                            "style": vprof["style_prompt"],
-                                        }
-                                    ],
-                                }
-                            ],
-                        }
-                    ],
-                    response_format={"type": "audio"},
-                    generation_config={"speech_config": [{"voice": vprof["gemini_voice"]}]},
-                )
-                out_aud = getattr(interaction, "output_audio", None)
-                if out_aud and getattr(out_aud, "data", None):
-                    raw_bytes = (
-                        base64.b64decode(out_aud.data)
-                        if isinstance(out_aud.data, str)
-                        else bytes(out_aud.data)
-                    )
-                    tmp_raw = output_wav_path.with_suffix(".gemini.wav")
-                    tmp_raw.write_bytes(raw_bytes)
-                    _convert_any_audio_to_wav24k(tmp_raw, output_wav_path)
-                    tmp_raw.unlink(missing_ok=True)
-                    dur = _trim_wav_edge_silence(output_wav_path)
-                    if 0.5 < dur <= max_sane_dur:
-                        return _finalize_cached(dur, f"gemini_tts({tts_model})")
-                    output_wav_path.unlink(missing_ok=True)
-            except Exception as exc:
-                logger.info("Gemini 3.8 TTS fell back to Edge-TTS: %s", exc)
-
-    # 2A. Zero-GCP Local Flow MCP `flow_narrate` (Unbilled Free-Tier AI Studio Gemini Voices -> 0 credits, $0 billing!)
-    has_deva = bool(re.search(r"[\u0900-\u097F]", plain_text))
-    flow_free_key = get_unbilled_flow_gemini_key()
-    if flow_free_key and eff_tts_pref not in ("edge_tts", "kokoro_local"):
-        try:
-            from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient
-
-            f_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
-            if f_client.health(timeout=1.5):
-                short_style = (
-                    "warm affectionate storytelling"
-                    if eff_delivery != "hook_climax_hype"
-                    else "energetic dramatic trailer conviction"
-                )
-                res = f_client.narrate(
-                    project="omni_zero_gcp_voice",
-                    text=plain_text[:2800],
-                    engine="gemini",
-                    voice=vprof["gemini_voice"],
-                    style=short_style,
-                )
-                if isinstance(res, dict) and not (has_deva and res.get("fell_back_from") == "gemini"):
-                    raw_file = res.get("output") or res.get("file") or res.get("path")
-                    if raw_file and Path(str(raw_file)).exists() and Path(str(raw_file)).stat().st_size > 256:
-                        _convert_any_audio_to_wav24k(Path(str(raw_file)), output_wav_path)
-                        dur = _trim_wav_edge_silence(output_wav_path)
-                        if 0.5 < dur <= max_sane_dur:
-                            return _finalize_cached(dur, f"flow_mcp_gemini({vprof['gemini_voice']})")
-        except Exception as exc:
-            logger.debug("Flow MCP unbilled Gemini TTS skipped (%s); falling back locally.", exc)
-
-    # 2B. Local CPU Kokoro-82M ($0 via flow-mcp /api/narrate, English/non-Devanagari text; falls back cleanly to Edge-TTS)
-    if (eff_tts_pref == "kokoro_local" or (ZERO_GCP_MODE and str(vprof.get("language_code", "")).startswith("en") and eff_tts_pref == "kokoro")) and not has_deva:
-        try:
-            from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient
-
-            kokoro_client = FlowMCPClient(base_url=(flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
-            if kokoro_client.health(timeout=1.5):
-                k_spd = 1.04 if eff_delivery == "hook_climax_hype" else 0.95
-                k_voice = "af_heart" if is_female_voice else "am_michael"
-                res = kokoro_client.narrate(project="omni_kokoro", text=plain_text[:2800], engine="kokoro", voice=k_voice, speed=k_spd)
-                raw_file = None
-                if isinstance(res, dict):
-                    raw_file = res.get("output") or res.get("file") or res.get("path") or (res.get("files") or [None])[0]
-                if raw_file and Path(str(raw_file)).exists() and Path(str(raw_file)).stat().st_size > 256:
-                    _convert_any_audio_to_wav24k(Path(str(raw_file)), output_wav_path)
-                    dur = _trim_wav_edge_silence(output_wav_path)
-                    if dur > 0.5:
-                        return _finalize_cached(dur, f"kokoro_local_cpu({k_voice})")
-        except Exception as exc:
-            logger.debug("Kokoro local CPU TTS skipped (%s); falling back to Edge-TTS.", exc)
-
-    # 3. High-clarity Pause-Aware local Edge-TTS (zero-SSML-crash + Rubberband formant-preserved pacing & pitch)
-    try:
-        # When `eff_narrator_speed` applies exact FFmpeg `atempo` in `_finalize_cached`, keep Edge-TTS base rate neutral (+0%)
-        # so `1.10x` and `1.15x` produce exact 1.10x and 1.15x tempos without double-compounding!
-        e_rate = "+0%" if abs(eff_narrator_speed - 1.0) > 0.005 else str(vprof.get("edge_rate") or "-1%")
-        e_pitch = str(vprof.get("edge_pitch") or "-5Hz")
-        # Keep same-gender voice consistency on Devanagari Hindi (male narrator retries Madhur rather than switching to female Swara)!
-        fb_cand = (
-            vprof["edge_voice"]
-            if has_deva
-            else vprof["edge_fallback"]
-        )
-        edge_res = _synthesize_pause_aware_edge_tts(
-            pause_segments or [(plain_text, 0.0)],
-            output_wav_path,
-            voice_candidates=(vprof["edge_voice"], fb_cand),
-            edge_rate=e_rate,
-            edge_pitch=e_pitch,
-        )
-        if edge_res is not None:
-            dur, eng_lbl = edge_res
-            return _finalize_cached(dur, eng_lbl)
-    except Exception as exc:
-        logger.debug("Edge-TTS fallback skipped: %s", exc)
-
-    # 3B. Offline macOS Neural/System Speech (`say -v Lekha` for Hindi / `say -v Samantha` for English)
-    #     Ensures intelligible spoken words even 100% offline — NEVER a silent 138 Hz synthetic buzzer hum!
-    if shutil.which("say") and plain_text.strip():
-        try:
-            mac_voice = "Lekha" if has_deva else "Samantha"
-            aiff_tmp = output_wav_path.with_suffix(".macsay.aiff")
-            subprocess.run(
-                ["say", "-v", mac_voice, "-o", str(aiff_tmp), plain_text[:2500]],
-                check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
-            )
-            if aiff_tmp.exists() and aiff_tmp.stat().st_size > 1024:
-                _convert_any_audio_to_wav24k(aiff_tmp, output_wav_path)
-                aiff_tmp.unlink(missing_ok=True)
-                dur = _trim_wav_edge_silence(output_wav_path)
-                if dur > 0.5:
-                    return _finalize_cached(dur, f"macos_say({mac_voice})")
-            aiff_tmp.unlink(missing_ok=True)
-        except Exception as exc:
-            logger.debug("macOS say fallback skipped: %s", exc)
-
-    # 4. Guaranteed offline voice-cadence WAV fallback
-    sr = 24000
-    dur_est = max(3.0, min(14.0, float(target_duration_sec)))
-    n_samples = int(dur_est * sr)
-    buf = bytearray(n_samples * 2)
-    for i in range(n_samples):
-        t = i / float(sr)
-        cadence = 0.45 + 0.55 * abs(math.sin(2.0 * math.pi * 2.4 * t))
-        sig = math.sin(2.0 * math.pi * 138.0 * t) + 0.4 * math.sin(2.0 * math.pi * 276.0 * t)
-        val = int(4200 * cadence * sig)
-        struct.pack_into("<h", buf, i * 2, max(-32767, min(32767, val)))
-
-    with wave.open(str(output_wav_path), "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sr)
-        wf.writeframes(buf)
-    return output_wav_path, dur_est, "offline_pcm_fallback"
+    # 2. Mandatory Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) — ZERO Edge-TTS / Kokoro / offline fallback!
+    dur, eng_lbl = synthesize_gemini_tts_wav(
+        expressive_text,
+        output_wav_path,
+        voice_name=vprof["gemini_voice"],
+        style_prompt=str(vprof.get("style_prompt") or "warm natural studio narrator"),
+        max_sane_dur=max_sane_dur,
+        language_label=language_tone,
+        config=cfg,
+    )
+    return _finalize_cached(dur, eng_lbl)
 
 
 # ==============================================================================
@@ -932,8 +769,8 @@ def synthesize_scene_voiceover(
 # ==============================================================================
 GEMINI_CHARACTER_VOICE_ROSTER: Dict[str, Dict[str, str]] = {
     "narrator": {
-        "gemini_voice": "Charon",
-        "label": "Narrator (Deep Warm Baritone · Charon)",
+        "gemini_voice": "Orus",
+        "label": "Narrator (Rich Resonant Epic Baritone · Orus)",
         "edge_rate": "+6%",
         "edge_pitch": "-6Hz",
         "edge_gender": "male",
@@ -959,8 +796,8 @@ GEMINI_CHARACTER_VOICE_ROSTER: Dict[str, Dict[str, str]] = {
         "color_ass": "&H005858FF",  # fiery crimson
     },
     "mentor": {
-        "gemini_voice": "Orus",
-        "label": "Divine / Mentor / Sage (Deep Resonant Baritone · Orus)",
+        "gemini_voice": "Charon",
+        "label": "Divine / Mentor / Sage (Calm Wise Baritone · Charon)",
         "edge_rate": "-4%",
         "edge_pitch": "-7Hz",
         "edge_gender": "male",
@@ -1283,6 +1120,10 @@ def build_episode_voice_cast(
         else:
             arch = inferred_arch
         prof = dict(GEMINI_CHARACTER_VOICE_ROSTER.get(arch, GEMINI_CHARACTER_VOICE_ROSTER["hero"]))
+        if arch == "narrator" and language_tone:
+            lang_v = get_language_voice_profile(language_tone).get("gemini_voice")
+            if lang_v in GEMINI_VOICE_NAMES_LIST:
+                prof["gemini_voice"] = lang_v
 
         # Honor explicit override ONLY when it is valid, age/gender-compatible, and not already taken!
         cand_ovr = overrides_norm.get(sl, "")
@@ -1377,6 +1218,15 @@ def synthesize_multi_speaker_scene_voiceover(
         if prof is None:
             arch = _infer_character_archetype(spk, character_bible=character_bible)
             prof = dict(GEMINI_CHARACTER_VOICE_ROSTER.get(arch, GEMINI_CHARACTER_VOICE_ROSTER["hero"]))
+        else:
+            arch = str(
+                prof.get("archetype")
+                or ("narrator" if is_narr else _infer_character_archetype(spk, character_bible=character_bible))
+            )
+        if arch == "narrator" and language_tone:
+            lang_v = get_language_voice_profile(language_tone).get("gemini_voice")
+            if lang_v in GEMINI_VOICE_NAMES_LIST:
+                prof["gemini_voice"] = lang_v
             prof["display_name"] = spk
             prof["edge_voice"] = get_language_voice_profile(language_tone)["edge_voice"]
 
@@ -1512,7 +1362,7 @@ def _compose_topic_lyria_prompt(
         )
         inter = call_interaction_with_fallback(
             client,
-            models=[resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash")],
+            models=[FRONTIER_LLM_MODEL],
             max_retries=1,
             input=ask,
         )
@@ -1521,6 +1371,8 @@ def _compose_topic_lyria_prompt(
             if "instrumental" not in txt.lower():
                 txt += ", strictly instrumental, no vocals"
             return txt[:480]
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.debug("Topic Lyria prompt distillation used baseline (%s)", exc)
 
@@ -2100,7 +1952,7 @@ def generate_niche_bgm_stem(
     using_custom = bool(custom_path_obj and custom_path_obj.exists())
 
     pool_bucket_dir: Optional[Path] = None
-    if use_lyria_api and not using_custom and ((channel_id or "").strip() or channel_bgm_pool_root is not None):
+    if not using_custom and ((channel_id or "").strip() or channel_bgm_pool_root is not None):
         pool_root = Path(channel_bgm_pool_root) if channel_bgm_pool_root is not None else (cfg.projects_dir.parent / "channel_bgm")
         pool_bucket_dir = resolve_channel_bgm_pool_dir(
             pool_root,
@@ -2151,6 +2003,15 @@ def generate_niche_bgm_stem(
     # 0.5. Priority 0.5: Per-Channel Reusable Lyria BGM Pool ($0 API cost, signature channel sound!)
     if reuse_channel_bgm_pool and pool_bucket_dir is not None:
         pool_tracks = list_channel_bgm_pool_tracks(pool_bucket_dir)
+        # If preset was "Auto-Match" (or slightly renamed) and this channel has a single permanent theme bucket, reuse it!
+        if not pool_tracks and pool_bucket_dir.parent.is_dir():
+            ch_sub_buckets = [
+                sub for sub in sorted(pool_bucket_dir.parent.iterdir())
+                if sub.is_dir() and list_channel_bgm_pool_tracks(sub)
+            ]
+            if len(ch_sub_buckets) == 1:
+                pool_bucket_dir = ch_sub_buckets[0]
+                pool_tracks = list_channel_bgm_pool_tracks(pool_bucket_dir)
         if pool_tracks:
             chosen_track = _select_channel_bgm_pool_track(pool_tracks, topic=topic)
             raw_pool_long = output_wav_path.with_suffix(".pool_long.wav")

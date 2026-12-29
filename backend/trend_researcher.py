@@ -36,6 +36,8 @@ from backend.config import (
     FAST_AGENT_MODEL,
     REASONING_FALLBACK_MODEL,
     SCRIPT_FRONTIER_MODEL,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_genai_client,
@@ -804,14 +806,7 @@ def research_trending_topics_for_channel(
     if cfg.has_valid_gemini_key:
         try:
             client = get_genai_client(cfg.gemini_api_key)
-            models_chain = [
-                resolve_current_model(FAST_AGENT_MODEL, "gemini-3.8-flash"),
-                resolve_current_model(REASONING_FALLBACK_MODEL, "gemini-4-argon"),
-                resolve_current_model(SCRIPT_FRONTIER_MODEL, "gemini-4-hydrogen"),
-                "gemini-3.5-flash-lite",
-            ]
-            # De-duplicate model list preserving order
-            models_chain = list(dict.fromkeys([m for m in models_chain if m]))
+            models_chain = [FRONTIER_LLM_MODEL]
             interaction = call_interaction_with_fallback(
                 client,
                 models=models_chain,
@@ -869,6 +864,8 @@ def research_trending_topics_for_channel(
                 if cleaned_recs:
                     parsed["recommendations"] = cleaned_recs
                     report = TrendResearchReport.model_validate(parsed)
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.warning("Gemini live trend research failed for %s (%s); using fallback slate.", channel_title, exc)
 

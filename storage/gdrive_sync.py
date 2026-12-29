@@ -9,11 +9,12 @@ Provides:
      backing up 16:9 Long Video, Primary Short, Extra Shorts (`openshorts/`), thumbnails,
      subtitles (`.ass`), `OMNI_GLOBAL_DUB_PACK.zip`, `dub_manifest.json`, `publish_manifest.json`,
      and `project.json`.
-  3. Direct Cloud-to-YouTube chunk streaming (`iter_gdrive_file_chunks`) and temporary
-     Drive reader URLs for <95 MB Reels (`temporary_gdrive_public_url`, revoked in `finally:`).
+  3. Direct Cloud-to-YouTube chunk streaming (`iter_gdrive_file_chunks`), on-demand single-file
+     upload (`ensure_media_file_on_gdrive`), and temporary verified Drive reader URLs up to
+     1000 MB (`temporary_gdrive_public_url`, revoked in `finally:`).
   4. Unified Meta server-to-server cloud pull URL resolver (`resolve_cloud_pull_url_for_media`)
-     preferring GCS temporary public-read ACL (works for 600+ MB files with zero virus-scan wall)
-     and falling back to Drive temporary URL for <95 MB Reels.
+     preferring GCS temporary public-read ACL when enabled, otherwise uploading to Google Drive
+     on demand and returning a verified temporary Drive URL (up to 1000 MB).
   5. Safe local-disk cleanup (`get_local_storage_summary`, `delete_project_local_videos`,
      `delete_all_backed_up_local_videos`) that preserves thumbnails, subtitles & manifests and
      refuses to delete unbacked videos unless explicitly forced.
@@ -29,6 +30,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -57,8 +59,9 @@ logger = logging.getLogger("omni_studio.gdrive_sync")
 GDRIVE_SCOPES: List[str] = ["https://www.googleapis.com/auth/drive.file"]
 GDRIVE_OAUTH_PROVIDER = "gdrive"
 GDRIVE_DEFAULT_ROOT_FOLDER = "OmniCreator Studio Backups"
-GDRIVE_CHUNK_BYTES = 16 * 1024 * 1024  # 16 MB aligned to 256 KB
-GDRIVE_MAX_DIRECT_PULL_BYTES = 95 * 1024 * 1024  # Avoid Drive >100 MB virus-scan HTML interstitial
+GDRIVE_CHUNK_BYTES = 32 * 1024 * 1024  # 32 MB aligned to 256 KB
+GDRIVE_MAX_DIRECT_PULL_BYTES = 1000 * 1024 * 1024  # Align with Meta's ~1 GB file_url limit
+_GDRIVE_META_LOCK = threading.Lock()
 
 _DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 _DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
@@ -94,6 +97,24 @@ def _guess_mime(path: Path) -> str:
         ".srt": "text/plain",
         ".txt": "text/plain",
     }.get(ext, "application/octet-stream")
+
+
+def _parse_utc_naive_expiry(raw_val: Any) -> Optional[datetime.datetime]:
+    """Parses ISO-8601 `expiry` / `expires_at` strings into naive UTC datetime for `google.oauth2.credentials.Credentials`."""
+    if not raw_val:
+        return None
+    if isinstance(raw_val, datetime.datetime):
+        return raw_val.astimezone(datetime.timezone.utc).replace(tzinfo=None) if raw_val.tzinfo else raw_val
+    try:
+        s = str(raw_val).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+        return dt
+    except Exception:
+        return None
 
 
 def _extract_code(auth_code_or_url: str) -> str:
@@ -240,6 +261,11 @@ def exchange_gdrive_oauth_code_and_store(
             return False, f"Google Drive token exchange failed ({resp.status_code}): {resp.text[:260]}", None
         tok = resp.json()
         access_tok = str(tok.get("access_token") or "")
+        expires_in_s = int(tok.get("expires_in") or 3600)
+        expiry_iso = (
+            datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+            + datetime.timedelta(seconds=max(60, expires_in_s))
+        ).isoformat()
         user_info = _fetch_drive_user_info(access_tok) if access_tok else {"email": "", "display_name": ""}
         token_dict = {
             "token": access_tok,
@@ -250,6 +276,7 @@ def exchange_gdrive_oauth_code_and_store(
             "client_secret": oauth_cfg["client_secret"],
             "scopes": GDRIVE_SCOPES,
             "account_email": user_info.get("email") or "",
+            "expiry": expiry_iso,
         }
         database.save_oauth_token(
             GDRIVE_OAUTH_PROVIDER,
@@ -322,8 +349,12 @@ def format_gdrive_secret_toml(token_rec: Dict[str, Any]) -> str:
     return f"GDRIVE_OAUTH_TOKEN_JSON = '''\n{tok_json}\n'''"
 
 
-def get_gdrive_credentials(db: Optional[OmniDatabase] = None) -> Optional[Credentials]:
-    """Loads Google Drive OAuth credentials from SQLite, refreshing automatically if expired."""
+def get_gdrive_credentials(
+    db: Optional[OmniDatabase] = None,
+    *,
+    force_refresh: bool = False,
+) -> Optional[Credentials]:
+    """Loads Google Drive OAuth credentials from SQLite, refreshing proactively if expiry is missing or imminent."""
     database = db or get_db()
     rec = database.get_oauth_token(GDRIVE_OAUTH_PROVIDER)
     if not rec:
@@ -334,6 +365,7 @@ def get_gdrive_credentials(db: Optional[OmniDatabase] = None) -> Optional[Creden
     tok = dict(rec.get("token_dict") or {})
     if not (tok.get("refresh_token") or tok.get("token") or tok.get("access_token")):
         return None
+    expiry_dt = _parse_utc_naive_expiry(tok.get("expiry") or tok.get("expires_at"))
     creds = Credentials(
         token=tok.get("token") or tok.get("access_token"),
         refresh_token=tok.get("refresh_token"),
@@ -341,12 +373,28 @@ def get_gdrive_credentials(db: Optional[OmniDatabase] = None) -> Optional[Creden
         client_id=tok.get("client_id"),
         client_secret=tok.get("client_secret"),
         scopes=list(tok.get("scopes") or GDRIVE_SCOPES),
+        expiry=expiry_dt,
     )
-    if (not creds.valid or creds.expired or not creds.token) and creds.refresh_token:
+    now_utc_naive = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    # CRITICAL: If expiry is missing (None) OR within 2 minutes of expiring (or force_refresh=True),
+    # ALWAYS refresh via `refresh_token`! Otherwise google-auth treats expiry=None as never expired -> HTTP 401!
+    needs_refresh = (
+        force_refresh
+        or not creds.token
+        or creds.expired
+        or expiry_dt is None
+        or (expiry_dt - now_utc_naive) < datetime.timedelta(minutes=2)
+    )
+    if needs_refresh and creds.refresh_token:
         try:
             creds.refresh(GoogleAuthRequest())
             tok["token"] = creds.token
             tok["access_token"] = creds.token
+            if creds.expiry is not None:
+                exp_val = creds.expiry
+                if exp_val.tzinfo is not None:
+                    exp_val = exp_val.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                tok["expiry"] = exp_val.isoformat()
             database.save_oauth_token(
                 GDRIVE_OAUTH_PROVIDER,
                 tok,
@@ -530,76 +578,79 @@ def upload_file_to_gdrive(
         init_method = "POST"
         meta = {"name": filename, "parents": [parent_id]}
 
-    r_init = requests.request(
-        init_method,
-        init_url,
-        params={"uploadType": "resumable", "fields": "id,name,size,webViewLink"},
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Type": ctype,
-            "X-Upload-Content-Length": str(size),
-        },
-        json=meta,
-        timeout=30.0,
-    )
-    if r_init.status_code not in (200, 201):
-        raise RuntimeError(f"Drive resumable init failed ({r_init.status_code}): {r_init.text[:260]}")
-    upload_uri = r_init.headers.get("Location")
-    if not upload_uri:
-        raise RuntimeError("Drive resumable init did not return Location header.")
-
-    if size == 0:
-        r_empty = requests.put(
-            upload_uri,
-            headers={"Content-Length": "0", "Content-Type": ctype},
-            data=b"",
+    with requests.Session() as sess:
+        r_init = sess.request(
+            init_method,
+            init_url,
+            params={"uploadType": "resumable", "fields": "id,name,size,webViewLink"},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Type": ctype,
+                "X-Upload-Content-Length": str(size),
+            },
+            json=meta,
             timeout=30.0,
         )
-        if r_empty.status_code not in (200, 201):
-            raise RuntimeError(f"Drive empty file upload failed ({r_empty.status_code}): {r_empty.text[:200]}")
-        res_json = r_empty.json()
-    else:
-        offset = 0
-        res_json = {}
-        with open(p, "rb") as fh:
-            while offset < size:
-                fh.seek(offset)
-                chunk = fh.read(GDRIVE_CHUNK_BYTES)
-                if not chunk:
-                    break
-                end_byte = offset + len(chunk) - 1
-                hdrs = {
-                    "Content-Length": str(len(chunk)),
-                    "Content-Type": ctype,
-                    "Content-Range": f"bytes {offset}-{end_byte}/{size}",
-                }
-                for attempt in range(1, 6):
-                    try:
-                        r_put = requests.put(upload_uri, headers=hdrs, data=chunk, timeout=180.0)
-                        if r_put.status_code in (200, 201):
-                            res_json = r_put.json() or {}
-                            offset = size
-                            break
-                        if r_put.status_code == 308:
-                            rng = r_put.headers.get("Range", "")
-                            if "-" in rng:
-                                offset = int(rng.split("-")[1]) + 1
-                            else:
-                                offset = end_byte + 1
-                            if progress_cb:
-                                pct = int((offset / float(size)) * 100)
-                                progress_cb(min(99, pct), f"Drive upload {filename}: {offset // (1024*1024)}/{max(1, size // (1024*1024))} MB")
-                            break
-                        if r_put.status_code in (429, 500, 502, 503, 504) and attempt < 5:
-                            time.sleep(min(24.0, 2.0 ** attempt))
-                            continue
-                        raise RuntimeError(f"Drive chunk upload failed ({r_put.status_code}): {r_put.text[:250]}")
-                    except (requests.RequestException, OSError, TimeoutError):
-                        if attempt < 5:
-                            time.sleep(min(24.0, 2.0 ** attempt))
-                            continue
-                        raise
+        if r_init.status_code not in (200, 201):
+            raise RuntimeError(f"Drive resumable init failed ({r_init.status_code}): {r_init.text[:260]}")
+        upload_uri = r_init.headers.get("Location")
+        if not upload_uri:
+            raise RuntimeError("Drive resumable init did not return Location header.")
+
+        if size == 0:
+            r_empty = sess.put(
+                upload_uri,
+                headers={"Content-Length": "0", "Content-Type": ctype},
+                data=b"",
+                timeout=30.0,
+            )
+            if r_empty.status_code not in (200, 201):
+                raise RuntimeError(f"Drive empty file upload failed ({r_empty.status_code}): {r_empty.text[:200]}")
+            res_json = r_empty.json()
+        else:
+            offset = 0
+            res_json = {}
+            with open(p, "rb") as fh:
+                while offset < size:
+                    fh.seek(offset)
+                    chunk = fh.read(GDRIVE_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    end_byte = offset + len(chunk) - 1
+                    hdrs = {
+                        "Content-Length": str(len(chunk)),
+                        "Content-Type": ctype,
+                        "Content-Range": f"bytes {offset}-{end_byte}/{size}",
+                    }
+                    for attempt in range(1, 6):
+                        try:
+                            r_put = sess.put(upload_uri, headers=hdrs, data=chunk, timeout=180.0)
+                            if r_put.status_code in (200, 201):
+                                res_json = r_put.json() or {}
+                                offset = size
+                                if progress_cb:
+                                    progress_cb(100, f"Drive upload {filename}: {size // (1024*1024)}/{max(1, size // (1024*1024))} MB")
+                                break
+                            if r_put.status_code == 308:
+                                rng = r_put.headers.get("Range", "")
+                                if "-" in rng:
+                                    offset = int(rng.split("-")[1]) + 1
+                                else:
+                                    offset = end_byte + 1
+                                if progress_cb:
+                                    pct = int((offset / float(size)) * 100)
+                                    progress_cb(min(99, pct), f"Drive upload {filename}: {offset // (1024*1024)}/{max(1, size // (1024*1024))} MB")
+                                break
+                            if r_put.status_code in (429, 500, 502, 503, 504) and attempt < 5:
+                                time.sleep(min(24.0, 2.0 ** attempt))
+                                continue
+                            raise RuntimeError(f"Drive chunk upload failed ({r_put.status_code}): {r_put.text[:250]}")
+                        except (requests.RequestException, OSError, TimeoutError):
+                            if attempt < 5:
+                                time.sleep(min(24.0, 2.0 ** attempt))
+                                continue
+                            raise
 
     fid = str(res_json.get("id") or (existing or {}).get("id") or "")
     if not fid:
@@ -973,6 +1024,175 @@ def iter_gdrive_file_chunks(
     return total_size, _gen()
 
 
+def _resolve_verified_gdrive_direct_url(file_id: str) -> str:
+    """
+    Resolves and verifies a direct binary download URL on `drive.usercontent.google.com`
+    (handles Google Drive's >100 MB virus-scan HTML interstitial by extracting `uuid` & `confirm`).
+    Raises RuntimeError if Google still returns HTML instead of video bytes.
+    """
+    base_url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+    with requests.get(
+        base_url,
+        headers={"Range": "bytes=0-1023"},
+        allow_redirects=True,
+        stream=True,
+        timeout=20.0,
+    ) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if resp.status_code in (200, 206) and "text/html" not in ctype:
+            return base_url
+        html_bytes = b""
+        if "text/html" in ctype:
+            for chunk in resp.iter_content(chunk_size=8192):
+                html_bytes += chunk
+                if len(html_bytes) >= 65536:
+                    break
+        else:
+            raise RuntimeError(f"Google Drive direct download probe failed (HTTP {resp.status_code}, Content-Type={ctype or 'unknown'}).")
+
+    html_txt = html_bytes.decode("utf-8", errors="ignore")
+    m_uuid = re.search(r'name="uuid"\s+value="([^"]+)"', html_txt)
+    if m_uuid:
+        uuid_val = m_uuid.group(1).strip()
+        m_conf = re.search(r'name="confirm"\s+value="([^"]+)"', html_txt)
+        confirm_val = m_conf.group(1).strip() if m_conf else "t"
+        uuid_url = (
+            f"https://drive.usercontent.google.com/download?id={file_id}"
+            f"&export=download&confirm={urllib.parse.quote(confirm_val)}&uuid={urllib.parse.quote(uuid_val)}"
+        )
+        with requests.get(
+            uuid_url,
+            headers={"Range": "bytes=0-1023"},
+            allow_redirects=True,
+            stream=True,
+            timeout=20.0,
+        ) as resp2:
+            ctype2 = (resp2.headers.get("Content-Type") or "").lower()
+            if resp2.status_code in (200, 206) and "text/html" not in ctype2:
+                return uuid_url
+    raise RuntimeError("Google Drive direct download returned HTML instead of MP4 bytes.")
+
+
+def ensure_media_file_on_gdrive(
+    project_id: str,
+    local_path: Optional[Path],
+    rec: Optional[Dict[str, Any]] = None,
+    *,
+    db: Optional[OmniDatabase] = None,
+    rel_key: Optional[str] = None,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+) -> Dict[str, Any]:
+    """
+    Thread-safely ensures a single project media file is uploaded to Google Drive (reusing
+    existing Drive files when verified non-trashed and matching size) and persists its
+    `file_id` into SQLite `agent3_data.cloud_backup.gdrive.files`.
+    """
+    database = db or get_db()
+    fresh_rec = database.get_project(project_id) if project_id else None
+    eff_rec = fresh_rec or rec or {}
+    eff_rel = (rel_key or infer_media_rel_key(local_path, eff_rec)).strip()
+    if not eff_rel:
+        raise RuntimeError("Could not determine Google Drive relative path for media file.")
+
+    creds = get_gdrive_credentials(database)
+    if creds is None or not creds.token:
+        raise RuntimeError("Google Drive is not connected.")
+    access_token = str(creds.token)
+
+    lp = Path(str(local_path)) if local_path else None
+    local_exists = bool(lp and lp.is_file() and lp.stat().st_size >= 8192)
+    local_size = int(lp.stat().st_size) if (lp and lp.is_file()) else 0
+
+    existing_gd = ((eff_rec.get("agent3_data") or {}).get("cloud_backup") or {}).get("gdrive") or {}
+    existing_entry = (existing_gd.get("files") or {}).get(eff_rel) or {}
+    existing_fid = str(existing_entry.get("file_id") or "").strip()
+    existing_sz = int(existing_entry.get("size") or 0)
+
+    if existing_fid and (not local_exists or existing_sz == local_size):
+        r_chk = None
+        for attempt in range(2):
+            r_chk = requests.get(
+                f"{_DRIVE_API_BASE}/files/{existing_fid}",
+                params={"fields": "id,size,trashed,webViewLink"},
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=15.0,
+            )
+            if r_chk.status_code == 401 and attempt == 0:
+                creds2 = get_gdrive_credentials(database, force_refresh=True)
+                if creds2 and creds2.token:
+                    access_token = str(creds2.token)
+                    continue
+            break
+        if r_chk is not None and r_chk.status_code == 200:
+            meta = r_chk.json() or {}
+            remote_sz = int(meta.get("size") or existing_sz or 0)
+            if not meta.get("trashed") and remote_sz > 0 and (not local_exists or remote_sz == local_size):
+                return {
+                    "file_id": existing_fid,
+                    "name": eff_rel.split("/")[-1],
+                    "size": remote_sz,
+                    "web_view_link": str(
+                        meta.get("webViewLink")
+                        or existing_entry.get("web_view_link")
+                        or f"https://drive.google.com/file/d/{existing_fid}/view"
+                    ),
+                    "skipped": True,
+                }
+
+    if not local_exists or lp is None:
+        raise RuntimeError(f"Media file not found locally or in Google Drive: {eff_rel}")
+
+    with _GDRIVE_META_LOCK:
+        root_id, _ = ensure_gdrive_root_folder(db=database, access_token=access_token)
+        ch_name = _sanitize_drive_name(str(eff_rec.get("target_channel_title") or "General"), fallback="General", max_len=60)
+        topic_slug = _sanitize_drive_name(str(eff_rec.get("topic") or "project"), fallback="project", max_len=50)
+        ch_folder_id = _find_or_create_drive_folder(access_token, ch_name, parent_id=root_id)
+        proj_folder_name = f"{project_id}_{topic_slug}"
+        proj_folder_id = _find_or_create_drive_folder(access_token, proj_folder_name, parent_id=ch_folder_id)
+        proj_folder_url = f"https://drive.google.com/drive/folders/{proj_folder_id}"
+
+        rel_parts = [pt for pt in eff_rel.split("/") if pt]
+        parent_id = proj_folder_id
+        for dir_part in rel_parts[:-1]:
+            parent_id = _find_or_create_drive_folder(access_token, dir_part, parent_id=parent_id)
+        filename = rel_parts[-1]
+
+    if progress_cb:
+        progress_cb(2, f"Uploading {filename} ({local_size / (1024 * 1024):.1f} MB) to Google Drive...")
+    res = upload_file_to_gdrive(
+        access_token,
+        lp,
+        filename,
+        parent_id,
+        mime_type=_guess_mime(lp),
+        progress_cb=progress_cb,
+    )
+
+    with _GDRIVE_META_LOCK:
+        latest = database.get_project(project_id) or eff_rec
+        a3_cur = dict(latest.get("agent3_data") or {})
+        cb_cur = dict(a3_cur.get("cloud_backup") or {})
+        gd_cur = dict(cb_cur.get("gdrive") or {})
+        files_cur = dict(gd_cur.get("files") or {})
+        files_cur[eff_rel] = {
+            "file_id": res["file_id"],
+            "size": int(res["size"]),
+            "web_view_link": res["web_view_link"],
+        }
+        gd_cur.update({
+            "folder_id": gd_cur.get("folder_id") or proj_folder_id,
+            "folder_url": gd_cur.get("folder_url") or proj_folder_url,
+            "channel_folder": gd_cur.get("channel_folder") or ch_name,
+            "files": files_cur,
+            "synced_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
+        cb_cur["gdrive"] = gd_cur
+        a3_cur["cloud_backup"] = cb_cur
+        database.update_project_stage(project_id, agent3_data=a3_cur)
+
+    return res
+
+
 @contextlib.contextmanager
 def temporary_gdrive_public_url(
     file_id: str,
@@ -980,24 +1200,35 @@ def temporary_gdrive_public_url(
     db: Optional[OmniDatabase] = None,
 ) -> Iterator[Optional[str]]:
     """
-    Temporarily grants `anyone` reader permission on a Drive file (use ONLY for <95 MB Reels
-    to avoid Google Drive's >100 MB virus-scan HTML page) and ALWAYS deletes the permission in `finally:`.
+    Temporarily grants `anyone` reader permission on a Drive file (up to 1000 MB),
+    resolves & verifies a non-HTML direct download URL (extracting `uuid` if Drive shows
+    a >100 MB virus-scan form), and ALWAYS revokes the permission in `finally:` using a
+    freshly refreshed token.
     """
     creds = get_gdrive_credentials(db)
     if creds is None or not creds.token or not file_id:
         yield None
         return
-    headers = {"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"}
+    access_token = str(creds.token)
     perm_id = ""
     try:
-        r_p = requests.post(
-            f"{_DRIVE_API_BASE}/files/{file_id}/permissions",
-            headers=headers,
-            json={"role": "reader", "type": "anyone"},
-            timeout=15.0,
-        )
-        if r_p.status_code not in (200, 201):
-            logger.warning("Could not grant temp Drive reader permission for %s (%s)", file_id, r_p.status_code)
+        r_p = None
+        for attempt in range(2):
+            r_p = requests.post(
+                f"{_DRIVE_API_BASE}/files/{file_id}/permissions",
+                headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+                json={"role": "reader", "type": "anyone"},
+                timeout=15.0,
+            )
+            if r_p.status_code == 401 and attempt == 0:
+                creds2 = get_gdrive_credentials(db, force_refresh=True)
+                if creds2 and creds2.token:
+                    access_token = str(creds2.token)
+                    continue
+            break
+        if r_p is None or r_p.status_code not in (200, 201):
+            code = r_p.status_code if r_p is not None else "none"
+            logger.warning("Could not grant temp Drive reader permission for %s (%s)", file_id, code)
             yield None
             return
         perm_id = str((r_p.json() or {}).get("id") or "")
@@ -1006,15 +1237,17 @@ def temporary_gdrive_public_url(
         yield None
         return
 
-    url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
     try:
+        url = _resolve_verified_gdrive_direct_url(file_id)
         yield url
     finally:
         if perm_id:
             try:
+                rev_creds = get_gdrive_credentials(db)
+                rev_tok = str(rev_creds.token) if (rev_creds and rev_creds.token) else access_token
                 requests.delete(
                     f"{_DRIVE_API_BASE}/files/{file_id}/permissions/{perm_id}",
-                    headers={"Authorization": f"Bearer {creds.token}"},
+                    headers={"Authorization": f"Bearer {rev_tok}"},
                     timeout=15.0,
                 )
             except Exception as d_exc:
@@ -1072,13 +1305,16 @@ def resolve_cloud_pull_url_for_media(
     *,
     db: Optional[OmniDatabase] = None,
     rel_key: Optional[str] = None,
+    upload_to_gdrive_if_missing: bool = True,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Iterator[Optional[str]]:
     """
     Yields a temporary server-to-server pull URL for Meta (`file_url` / `video_url`):
-      1. Priority 1: GCS temporary public-read URL (works for ANY size, including 600+ MB 16:9 videos).
-         Checks ONLY if the object already exists in GCS (never stalls uploading 600 MB locally).
-      2. Priority 2: Google Drive temporary reader URL ONLY for files < 95 MB (e.g. 9:16 Reels).
-      3. Otherwise yields `None` so callers fall back to direct binary upload.
+      1. Priority 1: GCS temporary public-read URL when GCS sync is enabled and object exists.
+      2. Priority 2: Google Drive temporary verified reader URL (uploads the file to Drive on
+         demand if `upload_to_gdrive_if_missing=True` and missing or size-mismatched; supports
+         up to `GDRIVE_MAX_DIRECT_PULL_BYTES` = 1000 MB).
+      3. Otherwise yields `None`.
     """
     from storage.cloud_sync import is_cloud_sync_enabled, temporary_gcs_public_url
 
@@ -1087,7 +1323,7 @@ def resolve_cloud_pull_url_for_media(
         yield None
         return
 
-    # 1. GCS temporary public-read URL (handles 634 MB videos cleanly, zero virus-scan wall)
+    # 1. GCS temporary public-read URL (when enabled and object already exists)
     if is_cloud_sync_enabled():
         obj_name = f"projects/{project_id}/{eff_rel}"
         with temporary_gcs_public_url(obj_name, upload_if_missing=False) as gcs_url:
@@ -1095,15 +1331,37 @@ def resolve_cloud_pull_url_for_media(
                 yield gcs_url
                 return
 
-    # 2. Google Drive temporary reader URL (strictly < 95 MB to avoid HTML virus-scan page)
-    cb = ((rec or {}).get("agent3_data") or {}).get("cloud_backup") or {}
+    # 2. Google Drive temporary verified reader URL (uploads on demand when missing/stale)
+    database = db or get_db()
+    fresh_rec = database.get_project(project_id) if project_id else None
+    eff_rec = fresh_rec or rec or {}
+    cb = (eff_rec.get("agent3_data") or {}).get("cloud_backup") or {}
     gd_entry = ((cb.get("gdrive") or {}).get("files") or {}).get(eff_rel) or {}
     fid = str(gd_entry.get("file_id") or "").strip()
     fsize = int(gd_entry.get("size") or 0)
-    if not fsize and local_path and Path(local_path).is_file():
-        fsize = int(Path(local_path).stat().st_size)
-    if fid and 0 < fsize < GDRIVE_MAX_DIRECT_PULL_BYTES:
-        with temporary_gdrive_public_url(fid, db=db) as gd_url:
+    local_size = int(Path(local_path).stat().st_size) if (local_path and Path(local_path).is_file()) else 0
+
+    if upload_to_gdrive_if_missing and (not fid or (local_size > 0 and fsize != local_size)):
+        if is_gdrive_connected(database):
+            gd_res = ensure_media_file_on_gdrive(
+                project_id,
+                local_path,
+                eff_rec,
+                db=database,
+                rel_key=eff_rel,
+                progress_cb=progress_cb,
+            )
+            fid = str(gd_res.get("file_id") or "").strip()
+            fsize = int(gd_res.get("size") or local_size or 0)
+
+    if not fsize and local_size > 0:
+        fsize = local_size
+    if fid:
+        if fsize > GDRIVE_MAX_DIRECT_PULL_BYTES:
+            raise RuntimeError(
+                f"Video ({fsize / (1024 * 1024):.1f} MB) exceeds Meta's 1000 MB file_url limit."
+            )
+        with temporary_gdrive_public_url(fid, db=database) as gd_url:
             if gd_url:
                 yield gd_url
                 return

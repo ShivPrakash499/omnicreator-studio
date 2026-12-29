@@ -27,6 +27,8 @@ from pydantic import BaseModel, Field
 
 from backend.config import (
     FAST_AGENT_MODEL,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_genai_client,
@@ -438,7 +440,7 @@ def score_and_select_viral_windows(
             client = get_genai_client(cfg.gemini_api_key)
             inter = call_interaction_with_fallback(
                 client,
-                models=[FAST_AGENT_MODEL],
+                models=[FRONTIER_LLM_MODEL],
                 input=prompt,
                 response_format=_MinedMomentList.model_json_schema(),
             )
@@ -458,6 +460,8 @@ def score_and_select_viral_windows(
                 )
             if len(ai_cands) >= min(num_reels, 1):
                 return _non_overlapping_top(ai_cands, num_reels, eff_dur, total_dur), "ai_gemini"
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.debug("Gemini viral window scoring fell back to $0 heuristic scorer: %s", exc)
 

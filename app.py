@@ -190,6 +190,7 @@ from backend.multilang_dubbing import (
 
 from backend.config import (
     ANIME_2D_PRESET,
+    APP_SELECTABLE_LLM_MODELS,
     BGM_SCORE_PRESETS,
     CARTOON_3D_PRESET,
     CINEMA_STYLE_PRESETS,
@@ -202,10 +203,13 @@ from backend.config import (
     SUPPORTED_LANGUAGES,
     SUPPORTED_NICHES,
     UNIVERSAL_COMIC_PRESET,
+    ModelUnavailableError,
     OmniStudioConfig,
+    VoiceModelUnavailableError,
     build_flow_agent_copy_blocks,
     format_flow_prompts_export_txt,
     format_timestamp,
+    get_active_app_llm_selection,
     get_flow_nano_banana_models,
     get_free_stock_api_keys,
     get_language_voice_profile,
@@ -216,7 +220,13 @@ from backend.config import (
     is_stylized_animation_preset,
     is_tutorial_video,
     sanitize_slug,
+    set_active_app_llm_selection,
     sync_streamlit_secrets_to_env,
+)
+from backend.antigravity_bridge import (
+    dispatch_to_antigravity,
+    is_antigravity_live_api_configured,
+    open_antigravity_desktop_app,
 )
 from backend.channel_blueprints import (
     FLAGSHIP_CHANNEL_BLUEPRINTS,
@@ -1680,9 +1690,79 @@ def _friendly_project_status(status: str) -> str:
 
 
 # ==============================================================================
-# COMPACT SIDEBAR: SAVED PROJECTS & CLOUD SYNC
+# COMPACT SIDEBAR: MODEL SELECTOR, ANTIGRAVITY FALLBACK, PROJECTS & PUBLISH
 # ==============================================================================
+def _handle_local_llm_unavailable(
+    action: str,
+    payload: Dict[str, Any],
+    model_err: Exception,
+    *,
+    status_box: Any = None,
+) -> None:
+    """Routes to Antigravity Workflow (Gemini Neon XHigh) when fallback is ON, or shows clear error."""
+    ag_fb_on = db.get_setting("fallback_to_antigravity", "1") != "0"
+    if ag_fb_on:
+        res_ag = dispatch_to_antigravity(action, payload, reason=str(model_err), open_app=False, db=db)
+        st.session_state["last_antigravity_dispatch"] = res_ag
+        if status_box is not None:
+            status_box.update(label="⚡ Routed to Antigravity Workflow (Gemini Neon XHigh)", state="complete", expanded=True)
+        st.info(f"⚡ **Local model unavailable — fell back to Antigravity (`Gemini Neon XHigh`)**\n\n{res_ag['message']}")
+        st.code(res_ag["prompt"], language="markdown")
+        if st.button("🚀 Open Antigravity Desktop", key=f"btn_open_ag_{res_ag['job_id']}"):
+            open_antigravity_desktop_app()
+        st.stop()
+    if status_box is not None:
+        status_box.update(label="🚫 Selected AI Model Unavailable", state="error", expanded=True)
+    st.error(f"🚫 Selected AI Model Unavailable\n\n{model_err}")
+    st.stop()
+
+
 with st.sidebar:
+    # ------------------------------------------------------------------
+    # 🧠 VERTEX AI / GEMINI MODEL SELECTOR & ANTIGRAVITY FALLBACK (TOP)
+    # ------------------------------------------------------------------
+    st.markdown("### 🧠 AI Model & Engine")
+    _llm_ids = [r["id"] for r in APP_SELECTABLE_LLM_MODELS]
+    _llm_lbls = {r["id"]: r["label"] for r in APP_SELECTABLE_LLM_MODELS}
+    _saved_llm = db.get_setting("app_selected_llm_model", "gemini-4-neon|xhigh")
+    if _saved_llm not in _llm_lbls:
+        _saved_llm = "gemini-4-neon|xhigh"
+    _picked_llm = st.selectbox(
+        "Vertex AI / Gemini Model:",
+        options=_llm_ids,
+        index=_llm_ids.index(_saved_llm),
+        format_func=lambda k: _llm_lbls.get(k, k),
+        key="sb_vertex_model_select",
+        help="Strict single-model selection for Vertex AI / Gemini API calls (zero silent downgrade). Default: Gemini 4 Neon (XHigh).",
+    )
+    if _picked_llm != _saved_llm:
+        db.set_setting("app_selected_llm_model", _picked_llm)
+    _act_m, _act_th = set_active_app_llm_selection(_picked_llm)
+
+    _ag_fb_saved = db.get_setting("fallback_to_antigravity", "1") != "0"
+    _ag_fb_new = st.toggle(
+        "⚡ Fallback to Antigravity Workflow",
+        value=_ag_fb_saved,
+        key="tg_fallback_to_antigravity",
+        help="When ON, if the selected local Vertex/API model is unavailable, local Produce & Publish automatically route to Antigravity (`Gemini Neon XHigh`).",
+    )
+    if _ag_fb_new != _ag_fb_saved:
+        db.set_setting("fallback_to_antigravity", "1" if _ag_fb_new else "0")
+    _ag_live = is_antigravity_live_api_configured(db)
+    st.caption(
+        f"Active: `{_act_m} ({_act_th})` · Voice: `gemini-3.8-flash-tts` · "
+        + ("🟢 Antigravity Live API" if _ag_live else "⚡ Antigravity Handoff Ready")
+    )
+
+    _last_ag = st.session_state.get("last_antigravity_dispatch")
+    if isinstance(_last_ag, dict) and _last_ag.get("prompt"):
+        with st.expander(f"⚡ Last Antigravity Dispatch: {_last_ag.get('title', '')[:28]}", expanded=False):
+            st.caption(_last_ag.get("message", ""))
+            st.code(_last_ag["prompt"], language="markdown")
+            if st.button("🚀 Open Antigravity", use_container_width=True, key="sb_btn_open_ag_last"):
+                open_antigravity_desktop_app()
+
+    st.markdown("---")
     st.markdown("### 🗂️ My Projects")
     sb_c1, sb_c2 = st.columns([3, 1])
     with sb_c1:
@@ -1693,30 +1773,23 @@ with st.sidebar:
         if st.button("🔄", key="btn_refresh_projects", help="Sync projects produced by Antigravity v2", use_container_width=True):
             st.rerun()
 
-    st.caption("📋 Projects live inside each selected Channel under **To-Do & Projects** (sorted by highest completion stage).")
-
-    # Compact monthly quota guardrails indicator (Vertex $30 video cap + Flow 1,500 cr floor)
+    # Compact status line (guardrails + cloud sync combined)
     try:
         from backend.hybrid_video_router import get_quota_guardrail_status
 
         _q_st = get_quota_guardrail_status(db, query_flow_live=False)
+        _sync_lbl = "☁️ GCS Sync" if cloud_sync_active else "💾 Local Mode"
         st.caption(
-            f"🛡️ **Monthly Guardrails:** Vertex video `${_q_st['vertex_video_usd_month']:.2f} / ${_q_st['vertex_video_cap_usd']:.0f}` "
-            f"(keeps `$10` TTS buffer) · Flow floor `{_q_st['flow_floor']:,} cr`"
+            f"{_sync_lbl} · Vertex `${_q_st['vertex_video_usd_month']:.0f}/${_q_st['vertex_video_cap_usd']:.0f}` · Flow floor `{_q_st['flow_floor']:,} cr`"
         )
     except Exception:
-        pass
-
-    st.markdown("---")
+        st.caption("☁️ GCS Auto-Save: Active" if cloud_sync_active else "💾 Local Workspace Mode")
     if cloud_sync_active:
         if st.button("☁️ Refresh Cloud Projects", use_container_width=True):
             with st.status("Syncing projects from Google Cloud...", expanded=False):
                 n_restored = restore_projects_from_gcs_once(db, force=True)
             st.toast(f"Cloud sync complete ({n_restored} project(s) updated).", icon="☁️")
             st.rerun()
-        st.caption("☁️ GCS Auto-Save: Active")
-    else:
-        st.caption("💾 Local Workspace Mode")
 
     # ------------------------------------------------------------------
     # 📁 GOOGLE DRIVE BACKUP & LOCAL DISK CLEANUP
@@ -1918,16 +1991,30 @@ with st.sidebar:
             include_meta=bool(include_meta_on or meta_only_mode),
             meta_only=bool(meta_only_mode),
         )
+        failed_list = [f"{f.get('project_id')}: {f.get('error', '')[:120]}" for f in (res_pa.get("failed") or [])]
+        meta_failed_list = [f"{f.get('project_id')}: {(f.get('error') or f.get('errors') or '')}"[:140] for f in (res_pa.get("meta_failed") or [])]
+        ag_fb_note = ""
+        if (failed_list or meta_failed_list or (res_pa.get("studio_pending") or [])) and db.get_setting("fallback_to_antigravity", "1") != "0":
+            fb_reason = "; ".join((failed_list + meta_failed_list)[:2]) or f"{len(res_pa.get('studio_pending') or [])} Studio multi-language upload(s) pending"
+            ag_res = dispatch_to_antigravity(
+                "publish_all",
+                {"meta_only": bool(meta_only_mode)},
+                reason=fb_reason,
+                open_app=False,
+                db=db,
+            )
+            ag_fb_note = str(ag_res.get("message") or "")
         slim = {
             "finished_at": datetime.datetime.now().strftime("%d %b %H:%M"),
             "meta_only": bool(meta_only_mode),
             "published": len(res_pa.get("published") or []),
-            "failed": [f"{f.get('project_id')}: {f.get('error', '')[:120]}" for f in (res_pa.get("failed") or [])],
+            "failed": failed_list,
             "skipped": len(res_pa.get("skipped") or []),
             "stopped_for_quota": bool(res_pa.get("stopped_for_quota")),
             "studio_pending": len(res_pa.get("studio_pending") or []),
             "meta_published": len(res_pa.get("meta_published") or []),
-            "meta_failed": [f"{f.get('project_id')}: {(f.get('error') or f.get('errors') or '')}"[:140] for f in (res_pa.get("meta_failed") or [])],
+            "meta_failed": meta_failed_list,
+            "antigravity_fallback": ag_fb_note,
         }
         db.set_setting("publish_all_last_result", json.dumps(slim, ensure_ascii=False))
         return slim
@@ -1968,6 +2055,17 @@ with st.sidebar:
             )
             st.toast("Publish All started in the background.", icon="🚀")
             st.rerun()
+
+    if st.button(
+        "🤖 Publish via Antigravity (`/publish all`)",
+        key="btn_publish_via_antigravity",
+        use_container_width=True,
+        help="Routes full /publish all (Neon XHigh regional dubs + YouTube + Meta + verified Studio Chrome uploader) to Antigravity Workflow.",
+    ):
+        _res_pa_ag = dispatch_to_antigravity("publish_all", {"meta_only": False}, open_app=True, db=db)
+        st.session_state["last_antigravity_dispatch"] = _res_pa_ag
+        st.toast(_res_pa_ag["message"], icon="⚡")
+        st.rerun()
 
     if _sb_meta_dests:
         if st.button(
@@ -2020,6 +2118,8 @@ with st.sidebar:
                 st.caption(f"• {f_msg}")
             for mf_msg in (pa_last.get("meta_failed") or [])[:3]:
                 st.caption(f"• Meta: {mf_msg}")
+            if pa_last.get("antigravity_fallback"):
+                st.caption(f"⚡ {pa_last['antigravity_fallback']}")
         except Exception:
             pass
     try:
@@ -2988,6 +3088,12 @@ def _render_viral_reel_miner_youtube_ui(
                     )
                     st.session_state[f"openshorts_res_{pid}"] = clips_meta
                     st.success(f"✅ Extracted {len(clips_meta)} viral 9:16 Short(s) for $0!")
+            except ModelUnavailableError as model_err:
+                _handle_local_llm_unavailable(
+                    "mine_reels",
+                    {"source": yt_url_input if is_yt_mode else str(chosen_long_path or ""), "num_reels": int(os_num)},
+                    model_err,
+                )
             except Exception as os_exc:
                 st.error(f"Viral Reel Miner error: {os_exc}")
 
@@ -3338,19 +3444,27 @@ def _render_series_engine_hub() -> None:
                             s_niche_in,
                             s_lang_in,
                         )
-                        bible_obj = generate_series_bible_and_cast(
-                            title=s_title_in.strip(),
-                            premise=s_prem_in.strip(),
-                            sub_niche=s_niche_in,
-                            language_tone=s_lang_in,
-                            cinema_preset=s_cin_in,
-                            bgm_preset=s_bgm_in,
-                            num_characters=s_cast_cnt,
-                            series_id=new_sid,
-                            video_format=s_fmt_in,
-                            target_episodes=int(s_target_eps_in),
-                            config=cfg,
-                        )
+                        try:
+                            bible_obj = generate_series_bible_and_cast(
+                                title=s_title_in.strip(),
+                                premise=s_prem_in.strip(),
+                                sub_niche=s_niche_in,
+                                language_tone=s_lang_in,
+                                cinema_preset=s_cin_in,
+                                bgm_preset=s_bgm_in,
+                                num_characters=s_cast_cnt,
+                                series_id=new_sid,
+                                video_format=s_fmt_in,
+                                target_episodes=int(s_target_eps_in),
+                                config=cfg,
+                            )
+                        except ModelUnavailableError as model_err:
+                            _handle_local_llm_unavailable(
+                                "series",
+                                {"title": s_title_in.strip(), "premise": s_prem_in.strip(), "channel": str(st.session_state.get("omni_channel_title") or "")},
+                                model_err,
+                                status_box=ser_st,
+                            )
                         db.update_series_bible(new_sid, bible_obj.model_dump())
                         st.session_state["_pending_series_select_id"] = new_sid
                         st.session_state["omni_series_id"] = new_sid
@@ -3680,15 +3794,29 @@ def _render_series_engine_hub() -> None:
 
                 with st.status(f"🎞️ Scripting {bible.title} · Episode {int(ep_num_in):02d} ({'9:16 Short' if ep_fmt_in == 'short_only' else '16:9 Long-Form'})...", expanded=True) as ep_st:
                     st.write("🔍 Crafting curiosity cold-open hook, retention beats & cliffhanger with locked cast...")
-                    a1_ep = run_agent1_seo_and_storyboard(
-                        topic=ep_topic_in.strip(),
-                        niche=st.session_state["omni_niche"],
-                        language_tone=st.session_state["omni_language"],
-                        target_duration_minutes=float(ep_dur_in),
-                        video_format=ep_fmt_in,
-                        series_context=ser_ctx,
-                        config=cfg,
-                    )
+                    try:
+                        a1_ep = run_agent1_seo_and_storyboard(
+                            topic=ep_topic_in.strip(),
+                            niche=st.session_state["omni_niche"],
+                            language_tone=st.session_state["omni_language"],
+                            target_duration_minutes=float(ep_dur_in),
+                            video_format=ep_fmt_in,
+                            series_context=ser_ctx,
+                            config=cfg,
+                        )
+                    except ModelUnavailableError as model_err:
+                        _handle_local_llm_unavailable(
+                            "produce",
+                            {
+                                "channel": str(st.session_state.get("omni_channel_title") or ""),
+                                "topic": f"{bible.title} Ep {int(ep_num_in):02d}: {ep_topic_in.strip()}",
+                                "minutes": float(ep_dur_in),
+                                "video_format": ep_fmt_in,
+                                "series_id": picked_sid,
+                            },
+                            model_err,
+                            status_box=ep_st,
+                        )
                     new_ep_pid = db.create_project(
                         ep_topic_in.strip(),
                         st.session_state["omni_niche"],
@@ -4264,7 +4392,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
     sync_c1, sync_c2, sync_c3 = st.columns([1.4, 1.0, 1.0])
     with sync_c1:
         st.markdown(f"**Branding & SEO for {sel_title}** (`{sel_cid}`)")
-        st.caption("Frontier Copy: `gemini-4-hydrogen → 4-argon → 3.8-flash` · Visuals: `Flow 0-Cr Nano Banana 2K → Vertex Nano Banana`")
+        st.caption("Frontier Copy: `gemini-4-neon (xhigh · zero fallback)` · Visuals: `Flow 0-Cr Nano Banana 2K`")
     with sync_c2:
         if st.button(
             "✨ Auto-Generate Full Brand Kit",
@@ -4278,20 +4406,23 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
             cur_c = st.session_state.get(f"ch_ctry_in_{sel_cid}") or prof.get("country", "IN")
             mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
             mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-            with st.spinner("Generating Niche, Bio, SEO Keywords, Avatar & Banner using Gemini 4 Carbon + Nano Banana 3..."):
-                pack = generate_channel_branding_copy(
-                    sel_title,
-                    niche=cur_n,
-                    current_description=cur_d,
-                    current_keywords=cur_k,
-                    country=cur_c,
-                    weekly_long_goal=int(prof.get("weekly_long_goal") or 1),
-                    weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
-                    section="all",
-                    include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
-                    avatar_style=av_style_ch,
-                    config=cfg,
-                )
+            with st.spinner("Generating Niche, Bio, SEO Keywords, Avatar & Banner using Selected Frontier Model + Flow 2K..."):
+                try:
+                    pack = generate_channel_branding_copy(
+                        sel_title,
+                        niche=cur_n,
+                        current_description=cur_d,
+                        current_keywords=cur_k,
+                        country=cur_c,
+                        weekly_long_goal=int(prof.get("weekly_long_goal") or 1),
+                        weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
+                        section="all",
+                        include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
+                        avatar_style=av_style_ch,
+                        config=cfg,
+                    )
+                except ModelUnavailableError as model_err:
+                    _handle_local_llm_unavailable("branding", {"channel": sel_title}, model_err)
                 raw_pic, eng_pic = _call_ai_image_generation(
                     prompt=pack["profile_pic_prompt"],
                     reference_paths=active_avatar_refs,
@@ -4339,7 +4470,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                     f"ch_kw_in_{sel_cid}": pack["keywords"],
                 }
             vis_note = " + Avatar/Banner" if (raw_pic or raw_ban) else " (Text/SEO ready)"
-            st.toast(f"Generated Brand Kit via {pack.get('model_used', 'gemini-4-hydrogen')}{vis_note}!", icon="✨")
+            st.toast(f"Generated Brand Kit via {pack.get('model_used', 'gemini-4-neon (xhigh)')}{vis_note}!", icon="✨")
             st.rerun()
     with sync_c3:
         if st.button(
@@ -4400,16 +4531,19 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 pic_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
                 mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
                 mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-                pack_pic = generate_channel_branding_copy(
-                    sel_title,
-                    niche=pic_niche,
-                    current_description=pic_desc_hint,
-                    section="profile_pic",
-                    include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
-                    avatar_style=av_style_ch,
-                    custom_tweak=pic_tweak,
-                    config=cfg,
-                )
+                try:
+                    pack_pic = generate_channel_branding_copy(
+                        sel_title,
+                        niche=pic_niche,
+                        current_description=pic_desc_hint,
+                        section="profile_pic",
+                        include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
+                        avatar_style=av_style_ch,
+                        custom_tweak=pic_tweak,
+                        config=cfg,
+                    )
+                except ModelUnavailableError as model_err:
+                    _handle_local_llm_unavailable("branding", {"channel": sel_title}, model_err)
                 with st.spinner("Generating 800×800 avatar with highest Nano Banana tier (`3 → Pro → 2.1`)..."):
                     raw_p, eng_p = _call_ai_image_generation(
                         prompt=pack_pic["profile_pic_prompt"],
@@ -4483,16 +4617,19 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 ban_desc_hint = st.session_state.get(f"ch_desc_in_{sel_cid}") or prof.get("description") or sel_title
                 mcp_u_ch = st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL)
                 mcp_ok_ch = bool((probe_flow_mcp(mcp_u_ch, fetch_status=False) or {}).get("reachable"))
-                pack_ban = generate_channel_branding_copy(
-                    sel_title,
-                    niche=ban_niche,
-                    current_description=ban_desc_hint,
-                    section="banner",
-                    include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
-                    avatar_style=av_style_ch,
-                    custom_tweak=ban_tweak,
-                    config=cfg,
-                )
+                try:
+                    pack_ban = generate_channel_branding_copy(
+                        sel_title,
+                        niche=ban_niche,
+                        current_description=ban_desc_hint,
+                        section="banner",
+                        include_creator_avatar=bool(use_ch_avatar and active_avatar_refs),
+                        avatar_style=av_style_ch,
+                        custom_tweak=ban_tweak,
+                        config=cfg,
+                    )
+                except ModelUnavailableError as model_err:
+                    _handle_local_llm_unavailable("branding", {"channel": sel_title}, model_err)
                 with st.spinner("Generating 2560×1440 channel banner with highest Nano Banana tier..."):
                     raw_b, eng_b = _call_ai_image_generation(
                         prompt=pack_ban["banner_prompt"],
@@ -4580,13 +4717,14 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
         )
 
     vp_preview_ch = get_language_voice_profile(ed_lang_ch)
+    _ch_gem_voice = vp_preview_ch.get("gemini_voice") or "Orus"
     st.caption(
-        f"🎙️ Active Default Voice: `{vp_preview_ch.get('edge_voice')}` (Rate `{vp_preview_ch.get('edge_rate', '+4%')}`) · "
+        f"🎙️ Active Default Voice: `gemini-3.8-flash-tts ({_ch_gem_voice})` · "
         f"🎬 Default Visual Engine: `2D/3D Code Motion Graphics Studio ($0)`"
     )
 
     ed_dubs_ch = st.multiselect(
-        "🌐 Default Multi-Language Dubbing Targets (MrBeast MLA · $0 Neural Voices):",
+        "🌐 Default Multi-Language Dubbing Targets (MrBeast MLA · gemini-3.8-flash-tts):",
         options=list(GLOBAL_DUB_LANGUAGES.keys()),
         format_func=lambda c: f"{GLOBAL_DUB_LANGUAGES[c]['label']} · {GLOBAL_DUB_LANGUAGES[c]['region']}",
         help="Saved per channel so Step 4 Global Dubbing pre-selects your target Europe, LATAM & Indian languages automatically.",
@@ -4595,14 +4733,17 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
 
     meta_b1, meta_b2 = st.columns(2)
     with meta_b1:
-        if st.button("✨ Auto-Detect Niche (Gemini 4 Hydrogen)", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
-            pack_n = generate_channel_branding_copy(
-                sel_title,
-                current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
-                current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
-                section="niche",
-                config=cfg,
-            )
+        if st.button("✨ Auto-Detect Niche (Frontier AI)", use_container_width=True, key=f"ch_niche_gen_{sel_cid}"):
+            try:
+                pack_n = generate_channel_branding_copy(
+                    sel_title,
+                    current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
+                    current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
+                    section="niche",
+                    config=cfg,
+                )
+            except ModelUnavailableError as model_err:
+                _handle_local_llm_unavailable("branding", {"channel": sel_title}, model_err)
             db.upsert_channel_profile(sel_cid, channel_title=sel_title, default_niche=pack_n["recommended_niche"])
             st.session_state[pending_key] = {f"ch_niche_in_{sel_cid}": pack_n["recommended_niche"]}
             st.toast(f"Detected Niche: {pack_n['recommended_niche']} ({pack_n.get('model_used', 'ai')})", icon="🎯")
@@ -4619,8 +4760,8 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 default_niche=ed_niche_ch,
                 default_language=ed_lang_ch,
                 default_bgm_preset=ed_bgm_ch,
-                default_voice_id=str(vp_preview_ch.get("edge_voice") or ""),
-                default_voice_rate=str(vp_preview_ch.get("edge_rate") or "+4%"),
+                default_voice_id=str(vp_preview_ch.get("gemini_voice") or "Orus"),
+                default_voice_rate=str(vp_preview_ch.get("speed") or "1.07"),
                 default_sfx_profile=ed_sfx_ch,
                 default_dub_languages=list(ed_dubs_ch),
                 country=ed_country_ch,
@@ -4643,18 +4784,21 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
         st.markdown("**📝 Channel Description (About / Bio):**")
     with desc_hdr_c2:
         if st.button("✨ Generate Bio", use_container_width=True, key=f"ch_desc_gen_{sel_cid}"):
-            with st.spinner("Writing high-converting About/Bio with Gemini 4 Carbon..."):
-                pack_d = generate_channel_branding_copy(
-                    sel_title,
-                    niche=ed_niche_ch,
-                    current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
-                    current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
-                    country=ed_country_ch,
-                    weekly_long_goal=int(ed_wlong_ch),
-                    weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
-                    section="description",
-                    config=cfg,
-                )
+            with st.spinner("Writing high-converting About/Bio with Selected Frontier Model..."):
+                try:
+                    pack_d = generate_channel_branding_copy(
+                        sel_title,
+                        niche=ed_niche_ch,
+                        current_description=st.session_state.get(f"ch_desc_in_{sel_cid}", prof.get("description", "")),
+                        current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
+                        country=ed_country_ch,
+                        weekly_long_goal=int(ed_wlong_ch),
+                        weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
+                        section="description",
+                        config=cfg,
+                    )
+                except ModelUnavailableError as model_err:
+                    _handle_local_llm_unavailable("branding", {"channel": sel_title}, model_err)
             db.upsert_channel_profile(
                 sel_cid,
                 channel_title=sel_title,
@@ -4664,7 +4808,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 weekly_long_goal=int(ed_wlong_ch),
             )
             st.session_state[pending_key] = {f"ch_desc_in_{sel_cid}": pack_d["description"]}
-            st.toast(f"Generated Bio via {pack_d.get('model_used', 'gemini-4-hydrogen')}!", icon="📝")
+            st.toast(f"Generated Bio via {pack_d.get('model_used', 'gemini-4-neon (xhigh)')}!", icon="📝")
             st.rerun()
     with desc_hdr_c3:
         if st.button(
@@ -4697,18 +4841,21 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
         st.markdown("**🏷️ Channel Keywords / SEO Tags:**")
     with kw_hdr_c2:
         if st.button("✨ Generate Keywords", use_container_width=True, key=f"ch_kw_gen_{sel_cid}"):
-            with st.spinner("Generating searchable channel keywords with Gemini 4 Carbon..."):
-                pack_k = generate_channel_branding_copy(
-                    sel_title,
-                    niche=ed_niche_ch,
-                    current_description=ed_desc_ch,
-                    current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
-                    country=ed_country_ch,
-                    weekly_long_goal=int(ed_wlong_ch),
-                    weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
-                    section="keywords",
-                    config=cfg,
-                )
+            with st.spinner("Generating searchable channel keywords with Gemini 4 Neon (XHigh)..."):
+                try:
+                    pack_k = generate_channel_branding_copy(
+                        sel_title,
+                        niche=ed_niche_ch,
+                        current_description=ed_desc_ch,
+                        current_keywords=st.session_state.get(f"ch_kw_in_{sel_cid}", prof.get("keywords", "")),
+                        country=ed_country_ch,
+                        weekly_long_goal=int(ed_wlong_ch),
+                        weekly_shorts_goal=int(prof.get("weekly_shorts_goal") or 10),
+                        section="keywords",
+                        config=cfg,
+                    )
+                except ModelUnavailableError as model_err:
+                    _handle_local_llm_unavailable("branding", {"channel": sel_title}, model_err)
             db.upsert_channel_profile(
                 sel_cid,
                 channel_title=sel_title,
@@ -4718,7 +4865,7 @@ def _render_channel_branding_tab(sel_cid: str, sel_title: str, auth_ok: bool) ->
                 weekly_long_goal=int(ed_wlong_ch),
             )
             st.session_state[pending_key] = {f"ch_kw_in_{sel_cid}": pack_k["keywords"]}
-            st.toast(f"Generated SEO Keywords via {pack_k.get('model_used', 'gemini-4-hydrogen')}!", icon="🏷️")
+            st.toast(f"Generated SEO Keywords via {pack_k.get('model_used', 'gemini-4-neon (xhigh)')}!", icon="🏷️")
             st.rerun()
     with kw_hdr_c3:
         if st.button(
@@ -5380,15 +5527,8 @@ def _render_channel_todo_tab(sel_cid: str, sel_title: str, auth_ok: bool) -> Non
                 key=f"batch_pub_{sel_cid}",
             )
         with bc3:
-            b_tts_opts = ["gemini_tts", "edge_tts"] if cfg.has_valid_gemini_key else ["edge_tts"]
-            picked_b_tts = st.selectbox(
-                "Narration Voice:",
-                options=b_tts_opts,
-                index=0,
-                format_func=lambda v: "✨ Gemini 3.8 Expressive" if v == "gemini_tts" else "🗣️ Edge-TTS ($0 Fast)",
-                disabled=is_batch_running,
-                key=f"batch_tts_{sel_cid}",
-            )
+            picked_b_tts = "gemini_tts"
+            st.caption("🎙️ **Voice:** Gemini 3.8 Flash TTS (Locked)")
 
         b_act1, b_act2 = st.columns([2.2, 0.9])
         with b_act1:
@@ -5782,17 +5922,25 @@ def _render_channel_trend_researcher_tab(
             expanded=True,
         ) as tr_status:
             st.write("📋 Auditing existing projects & To-Do Queue to prevent duplicate topics...")
-            st.write("🌐 Pulling live US/India trend feeds + Gemini Google Search grounding...")
-            rep = research_trending_topics_for_channel(
-                sel_cid,
-                sel_title,
-                db=db,
-                config=cfg,
-                focus_hint=focus_hint,
-                num_long=3,
-                num_short=2,
-                save_to_cache=True,
-            )
+            st.write("🌐 Pulling live US/India trend feeds + Gemini 4 Neon (XHigh) Search grounding...")
+            try:
+                rep = research_trending_topics_for_channel(
+                    sel_cid,
+                    sel_title,
+                    db=db,
+                    config=cfg,
+                    focus_hint=focus_hint,
+                    num_long=3,
+                    num_short=2,
+                    save_to_cache=True,
+                )
+            except ModelUnavailableError as model_err:
+                _handle_local_llm_unavailable(
+                    "trends",
+                    {"channel": sel_title, "focus_hint": focus_hint},
+                    model_err,
+                    status_box=tr_status,
+                )
             st.session_state[f"trend_report_{sel_cid}"] = rep.model_dump()
             tr_status.update(
                 label=f"✅ Found {len(rep.recommendations)} fresh trending ideas for {sel_title}!",
@@ -6729,11 +6877,38 @@ elif step == 1:
                 )
             st.session_state["omni_bgm_preset"] = bgm_val_s1
 
-            run_a1 = st.button(
-                "📱 Create Short Video Plan, Titles & Storyboard" if is_short_mode_s1 else "✨ Create Video Plan, Titles & Storyboard",
-                type="primary",
-                use_container_width=True,
-            )
+            _s1_btn_c1, _s1_btn_c2 = st.columns([1.4, 1.0])
+            with _s1_btn_c1:
+                run_a1 = st.button(
+                    "📱 Create Short Video Plan, Titles & Storyboard" if is_short_mode_s1 else "✨ Create Video Plan, Titles & Storyboard",
+                    type="primary",
+                    use_container_width=True,
+                )
+            with _s1_btn_c2:
+                if st.button(
+                    "🤖 Produce Full Video in Antigravity",
+                    use_container_width=True,
+                    key="btn_s1_produce_antigravity",
+                    help="Send this topic directly to Antigravity Workflow (`Gemini Neon XHigh` + Flow 2K + cached BGM + 12-lang dubs).",
+                ):
+                    if not topic_val.strip():
+                        st.warning("Enter a video topic above first.")
+                    else:
+                        _s1_ag = dispatch_to_antigravity(
+                            "produce",
+                            {
+                                "channel": str(st.session_state.get("omni_channel_title") or ""),
+                                "topic": topic_val.strip(),
+                                "minutes": float(dur_val),
+                                "video_format": video_format_val,
+                                "playlist": str(st.session_state.get("omni_playlist_title") or ""),
+                            },
+                            open_app=True,
+                            db=db,
+                        )
+                        st.session_state["last_antigravity_dispatch"] = _s1_ag
+                        st.info(f"⚡ {_s1_ag['message']}")
+                        st.code(_s1_ag["prompt"], language="markdown")
 
         if run_a1:
             if not topic_val.strip():
@@ -6749,15 +6924,29 @@ elif step == 1:
 
                 fmt_plan_lbl = "Short video plan (9:16)" if is_short_mode_s1 else "video plan"
                 with st.status(f"✨ Creating {fmt_plan_lbl} for '{topic_val.strip()}'...", expanded=True) as plan_status:
-                    st.write("🔍 Researching trending titles, audience questions & keywords...")
-                    a1_obj = run_agent1_seo_and_storyboard(
-                        topic=topic_val.strip(),
-                        niche=niche_val,
-                        language_tone=lang_val,
-                        target_duration_minutes=float(dur_val),
-                        video_format=video_format_val,
-                        config=cfg,
-                    )
+                    st.write("🔍 Researching trending titles, audience questions & keywords via Gemini 4 Neon (XHigh)...")
+                    try:
+                        a1_obj = run_agent1_seo_and_storyboard(
+                            topic=topic_val.strip(),
+                            niche=niche_val,
+                            language_tone=lang_val,
+                            target_duration_minutes=float(dur_val),
+                            video_format=video_format_val,
+                            config=cfg,
+                        )
+                    except ModelUnavailableError as model_err:
+                        _handle_local_llm_unavailable(
+                            "produce",
+                            {
+                                "channel": str(st.session_state.get("omni_channel_title") or ""),
+                                "topic": topic_val.strip(),
+                                "minutes": float(dur_val),
+                                "video_format": video_format_val,
+                                "playlist": str(st.session_state.get("omni_playlist_title") or ""),
+                            },
+                            model_err,
+                            status_box=plan_status,
+                        )
                     st.write("📝 Saving titles, hooks & chapter storyboard to your workspace...")
                     pid = st.session_state.get("omni_project_id")
                     existing_proj_s1 = db.get_project(pid) if pid else None
@@ -7016,22 +7205,35 @@ elif step == 1:
                 )
 
             with st.status("🎬 Writing scene-by-scene narration & visual shots...", expanded=True) as sc_status:
-                st.write("✍️ Expanding your storyboard into paced cinema scenes...")
-                a2_obj = run_agent2_scene_scripting(
-                    committed_a1,
-                    cinema_preset=st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
-                    series_context=_get_active_series_context(committed_a1),
-                    enable_multi_speaker=bool(
-                        st.session_state.get("omni_multi_speaker", False)
-                        and is_character_cast_channel(
-                            str(st.session_state.get("selected_channel_title") or ""),
-                            committed_a1.niche,
-                            st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
-                        )
-                    ),
-                    channel_title=str(st.session_state.get("selected_channel_title") or ""),
-                    config=cfg,
-                )
+                st.write("✍️ Expanding your storyboard into paced cinema scenes via Gemini 4 Neon (XHigh)...")
+                try:
+                    a2_obj = run_agent2_scene_scripting(
+                        committed_a1,
+                        cinema_preset=st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
+                        series_context=_get_active_series_context(committed_a1),
+                        enable_multi_speaker=bool(
+                            st.session_state.get("omni_multi_speaker", False)
+                            and is_character_cast_channel(
+                                str(st.session_state.get("selected_channel_title") or ""),
+                                committed_a1.niche,
+                                st.session_state.get("omni_cinema_preset", DEFAULT_CINEMA_PRESET),
+                            )
+                        ),
+                        channel_title=str(st.session_state.get("selected_channel_title") or ""),
+                        config=cfg,
+                    )
+                except ModelUnavailableError as model_err:
+                    _handle_local_llm_unavailable(
+                        "produce",
+                        {
+                            "channel": str(st.session_state.get("selected_channel_title") or st.session_state.get("omni_channel_title") or ""),
+                            "topic": committed_a1.topic,
+                            "minutes": float(committed_a1.target_duration_minutes or 6.5),
+                            "video_format": str(committed_a1.video_format or "long_and_short"),
+                        },
+                        model_err,
+                        status_box=sc_status,
+                    )
                 st.write("☁️ Saving scenes to your Cloud Studio workspace...")
                 st.session_state["agent2_output"] = a2_obj.model_dump()
                 _bump_step2_widget_rev()
@@ -7102,12 +7304,24 @@ elif step == 2:
                 with st.status("✨ Upgrading all scene visuals to cinema grade...", expanded=True) as up_st:
                     st.write("🎥 Polishing camera framing, character lock, lighting & sound cues across all scenes...")
                     cur_char_bible = Agent1Output.model_validate(a1_data).character_bible
-                    boosted_a2 = enhance_all_scenes_to_cinema(
-                        a2,
-                        cinema_preset=sel_preset_s2,
-                        character_bible=cur_char_bible,
-                        config=cfg,
-                    )
+                    try:
+                        boosted_a2 = enhance_all_scenes_to_cinema(
+                            a2,
+                            cinema_preset=sel_preset_s2,
+                            character_bible=cur_char_bible,
+                            config=cfg,
+                        )
+                    except ModelUnavailableError as model_err:
+                        _handle_local_llm_unavailable(
+                            "produce",
+                            {
+                                "channel": str(st.session_state.get("omni_channel_title") or ""),
+                                "topic": str(st.session_state.get("omni_topic") or ""),
+                                "project_id": pid,
+                            },
+                            model_err,
+                            status_box=up_st,
+                        )
                     st.session_state["agent2_output"] = boosted_a2.model_dump()
                     db.update_project_stage(pid, agent2_data=boosted_a2.model_dump())
                     _bump_step2_widget_rev()
@@ -7131,19 +7345,32 @@ elif step == 2:
             st.markdown("<div style='height:26px'></div>", unsafe_allow_html=True)
             if st.button("🔄 Regenerate Scenes", use_container_width=True):
                 with st.status("🔄 Rebuilding scenes from your storyboard...", expanded=True) as rg_st:
-                    st.write("✍️ Drafting fresh narration and camera direction...")
+                    st.write("✍️ Drafting fresh narration and camera direction via Gemini 4 Neon (XHigh)...")
                     cur_a1_s2_rg = Agent1Output.model_validate(a1_data)
-                    fresh_a2 = run_agent2_scene_scripting(
-                        cur_a1_s2_rg,
-                        cinema_preset=sel_preset_s2,
-                        series_context=_get_active_series_context(cur_a1_s2_rg),
-                        enable_multi_speaker=bool(
-                            st.session_state.get("omni_multi_speaker", is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), cur_a1_s2_rg.niche, sel_preset_s2))
-                            and is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), cur_a1_s2_rg.niche, sel_preset_s2)
-                        ),
-                        channel_title=str(st.session_state.get("selected_channel_title") or ""),
-                        config=cfg,
-                    )
+                    try:
+                        fresh_a2 = run_agent2_scene_scripting(
+                            cur_a1_s2_rg,
+                            cinema_preset=sel_preset_s2,
+                            series_context=_get_active_series_context(cur_a1_s2_rg),
+                            enable_multi_speaker=bool(
+                                st.session_state.get("omni_multi_speaker", is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), cur_a1_s2_rg.niche, sel_preset_s2))
+                                and is_character_cast_channel(str(st.session_state.get("selected_channel_title") or ""), cur_a1_s2_rg.niche, sel_preset_s2)
+                            ),
+                            channel_title=str(st.session_state.get("selected_channel_title") or ""),
+                            config=cfg,
+                        )
+                    except ModelUnavailableError as model_err:
+                        _handle_local_llm_unavailable(
+                            "produce",
+                            {
+                                "channel": str(st.session_state.get("selected_channel_title") or st.session_state.get("omni_channel_title") or ""),
+                                "topic": cur_a1_s2_rg.topic,
+                                "minutes": float(cur_a1_s2_rg.target_duration_minutes or 6.5),
+                                "video_format": str(cur_a1_s2_rg.video_format or "long_and_short"),
+                            },
+                            model_err,
+                            status_box=rg_st,
+                        )
                     st.session_state["agent2_output"] = fresh_a2.model_dump()
                     db.update_project_stage(pid, agent2_data=fresh_a2.model_dump())
                     _bump_step2_widget_rev()
@@ -8325,27 +8552,11 @@ elif step == 3:
             )
 
             with st.container(border=True):
-                st.markdown("#### 🎞️ Animation FX, Nano Banana Thumbnail & Final Assembly")
-                zc_o1, zc_o2, zc_o3 = st.columns([1.2, 1.0, 1.0])
+                st.markdown("#### 🎞️ Animation FX & Final Assembly")
+                zc_o1, zc_o2 = st.columns([1.3, 1.0])
+                zc_tts_choice = "gemini_tts"
+                is_comic_s3 = is_comic_visual_preset(cinema_preset_s3) or is_dharmagatha_channel(active_ch_title_s3, a1.niche)
                 with zc_o1:
-                    zc_tts_opts = ["gemini_tts", "edge_tts", "kokoro_local"] if cfg.has_valid_gemini_key else ["edge_tts", "kokoro_local"]
-                    zc_tts_choice = st.selectbox(
-                        "🗣️ Voiceover Engine:",
-                        options=zc_tts_opts,
-                        index=0,
-                        format_func=lambda v: (
-                            "✨ Gemini 3.8 Expressive Human Voice (Natural Pauses & Emotion · Recommended)"
-                            if v == "gemini_tts"
-                            else (
-                                "🗣️ Pause-Aware Edge-TTS Neural (Hindi / Hinglish / English · $0 CPU)"
-                                if v == "edge_tts"
-                                else "🎙️ Kokoro-82M Local CPU (English via flow-mcp · $0)"
-                            )
-                        ),
-                        key=f"s3_zc_tts_{pid}",
-                    )
-                with zc_o2:
-                    is_comic_s3 = is_comic_visual_preset(cinema_preset_s3) or is_dharmagatha_channel(active_ch_title_s3, a1.niche)
                     anim_opts_s3 = ["cartoon_2d_full_bleed", "motion_comic_panel_fx", "cinematic_ken_burns_fx", "dramatic_zoom_fx", "gentle_pan"]
                     _def_anim_idx = (
                         anim_opts_s3.index(selected_dg_anim_style)
@@ -8375,37 +8586,18 @@ elif step == 3:
                         ),
                         key=f"s3_zc_anim_fx_{pid}",
                     )
-                with zc_o3:
+                with zc_o2:
                     zc_nb_tier = st.selectbox(
                         "🍌 Nano Banana Version:",
                         options=["highest", "workhorse"],
                         index=0,
-                        format_func=lambda t: "🏆 Highest Tier (Nano Banana 3 → Pro → 2.1)" if t == "highest" else "⚡ Fast Workhorse (Nano Banana 2.1)",
+                        format_func=lambda t: "🏆 Highest Tier (Nano Banana 3 → 2.1)" if t == "highest" else "⚡ Fast Workhorse (2.1)",
                         key=f"s3_zc_nb_tier_{pid}",
                     )
-                zc_o4, zc_o5, zc_o6 = st.columns(3)
-                with zc_o4:
-                    zc_use_ai_thumb = st.checkbox(
-                        "🖼️ Generate High-CTR Thumbnail via Nano Banana (0 Flow Credits · $0 Local Flow / ~$0.03 Cloud)",
-                        value=True,
-                        key=f"s3_zc_ai_thumb_{pid}",
-                    )
-                with zc_o5:
-                    zc_auto_fill = st.checkbox(
-                        "🎬 Auto-fetch free stock fallback for any still-missing scenes",
-                        value=False,
-                        key=f"s3_zc_autofill_{pid}",
-                    )
-                with zc_o6:
-                    zc_use_lyria = st.checkbox(
-                        "🎼 Google Lyria 2 AI Orchestral Score (Recommended · ~$0.05)",
-                        value=bool(cfg.has_valid_gemini_key and _default_bold_bgm),
-                        help=(
-                            "When ON, composes a real 48kHz orchestral film score via Google Vertex Lyria 2 (~$0.05) — best for epic war, mythology, horror & thriller. "
-                            "When OFF, builds a $0 script-synced procedural score."
-                        ),
-                        key=f"s3_zc_lyria_{pid}",
-                    )
+                zc_use_ai_thumb = True
+                zc_auto_fill = False
+                zc_use_lyria = True
+                st.caption("🎙️ **Voice:** `gemini-3.8-flash-tts` (Locked) · 🎼 **BGM:** Permanent Cached Channel Lyria Theme · 🖼️ **Thumbnail:** 2K Nano Banana")
 
                 px_k_s3, pb_k_s3 = get_free_stock_api_keys(db=db, config=cfg)
                 zc_missing_cnt = sum(
@@ -8467,9 +8659,9 @@ elif step == 3:
                             "avatar_thumbnail_mode": avatar_thumb_mode,
                             "include_avatar_in_video": include_avatar_video,
                             "creator_side": creator_side,
-                            "prefer_fast_local_tts": (zc_tts_choice != "gemini_tts"),
+                            "prefer_fast_local_tts": False,
                             "use_ai_thumbnail": bool(zc_use_ai_thumb),
-                            "tts_engine_preference": zc_tts_choice,
+                            "tts_engine_preference": "gemini_tts",
                             "use_lyria_bgm": bool(zc_use_lyria),
                             "zero_cost_auto_stock_missing": bool(zc_auto_fill),
                             "pexels_api_key": px_k_s3,
@@ -8595,129 +8787,67 @@ elif step == 3:
                         step=1,
                         key=f"s3_3js_end_{pid}",
                     )
-                with tj_r3:
-                    tj_fps = st.selectbox(
-                        "🎞️ Frame Rate:",
-                        options=[24, 30],
-                        index=0,
-                        key=f"s3_3js_fps_{pid}",
-                    )
-
-                tj_o1, tj_o2, tj_o_t1 = st.columns(3)
                 is_motion_style_s3 = sel_style_3js in ("topperslab_edu_3d", "motion_canvas_2d")
                 ch_th_s3 = infer_channel_visual_theme(a1)
-                default_nb_hybrid = True  # Enabled by default for ALL channels (including CoreArc Systems!) via 0-credit Flow MCP / Nano Banana
-                with tj_o1:
-                    tj_nb_bg = st.checkbox(
-                        "🍌 Nano Banana Images + Three.js Animations (0 Flow Credits)",
-                        value=default_nb_hybrid,
-                        help=(
-                            "Generates bespoke textless Nano Banana artwork per documentary/visual scene (0 Flow credits via local Flow MCP, "
-                            "or ~$0.03/scene via Vertex Nano Banana 3) and composites Three.js WebGL 3D depth + animated callouts, charts & arrows on top! "
-                            "Pure geographic map scenes automatically use our real Natural Earth vector maps."
-                        ),
-                        key=f"s3_3js_nb_bg_{pid}",
-                    )
-                with tj_o2:
-                    tj_skip = st.checkbox(
-                        "⏭️ Skip already attached scenes",
-                        value=False,
-                        help="Unchecked by default so re-rendering refreshes clips with the latest motion engine.",
-                        key=f"s3_3js_skip_{pid}",
-                    )
-                with tj_o_t1:
-                    tj_show_titles = st.checkbox(
-                        "🏷️ Show Scene Title Boxes",
-                        value=False,
-                        help="OFF by default for a clean broadcast look (no scene name stamped over every clip).",
-                        key=f"s3_3js_show_titles_{pid}",
-                    )
-
-                tj_bd_reuse = "pairs"
-                if tj_nb_bg:
-                    _bd_opts = list(BACKDROP_REUSE_MODES.keys())
-                    tj_bd_reuse = st.selectbox(
-                        "⚡ Render Speed · Nano Banana Artwork Variety:",
-                        options=_bd_opts,
-                        index=_bd_opts.index("pairs"),
-                        format_func=lambda m: BACKDROP_REUSE_MODES.get(m, m),
-                        help=(
-                            "All Nano Banana plates are generated in ONE batched Google Flow wave (4 at a time, 0 credits) while "
-                            "Gemini writes the motion code in parallel. Sharing a plate across consecutive scenes in the same chapter "
-                            "cuts image time further — every scene still gets its own unique animated overlay, map, chart & SFX."
-                        ),
-                        key=f"s3_3js_bd_reuse_{pid}",
-                    )
-
-                tj_a1, tj_a2, tj_a3 = st.columns(3)
-                with tj_a1:
-                    tj_ai_dir = st.checkbox(
-                        "🧠 AI Scene Choreographer (Gemini JSON)",
-                        value=bool(cfg.has_valid_gemini_key),
-                        disabled=not bool(cfg.has_valid_gemini_key),
-                        key=f"s3_3js_aidir_{pid}",
-                    )
-                with tj_a2:
-                    tj_custom_js = st.checkbox(
-                        "✨ AI Custom Motion Code per Scene (Auto-Verified)" if is_motion_style_s3 else "✨ AI Custom `.js` per Scene",
-                        value=bool(cfg.has_valid_gemini_key and is_motion_style_s3),
-                        disabled=not bool(cfg.has_valid_gemini_key),
-                        help=(
-                            "Generates bespoke animated 2D/3D Canvas motion graphics code per scene with automatic "
-                            "pixel-motion verification & ±1ms frame-synced SFX (falls back to built-in motion templates if static)."
-                            if is_motion_style_s3
-                            else "Optional Gemini-generated custom Three.js scene script per clip."
-                        ),
-                        key=f"s3_3js_customjs_{pid}",
-                    )
-                with tj_a3:
-                    tj_use_lyria = st.checkbox(
-                        "🎼 Google Lyria AI Score (off = $0 Hollywood Score)",
-                        value=False,
-                        help=(
-                            "When assembling the final video: ON uses Google Lyria AI film score (~$0.05) "
-                            "with Hollywood Bass/Treble mastering; OFF uses the $0 Script-Synced Hollywood Score."
-                        ),
-                        key=f"s3_3js_lyria_{pid}",
-                    )
-
-                tj_tts_opts = ["gemini_tts", "edge_tts", "kokoro_local"] if cfg.has_valid_gemini_key else ["edge_tts", "kokoro_local"]
-                tj_tts_choice = st.selectbox(
-                    "🎙️ Narration Voice Engine (Human Pauses & Reference Channel Cadence):",
-                    options=tj_tts_opts,
-                    index=0,
-                    format_func=lambda v: (
-                        "✨ Gemini 3.8 Expressive Human Voice (Natural Pauses & Emotion · Recommended)"
-                        if v == "gemini_tts"
-                        else (
-                            "🗣️ Pause-Aware Edge-TTS Neural (Hindi / Hinglish / English · $0 CPU)"
-                            if v == "edge_tts"
-                            else "🎙️ Kokoro-82M Local CPU (English via flow-mcp · $0)"
+                tj_tts_choice = "gemini_tts"
+                st.caption("🎙️ **Voice:** `gemini-3.8-flash-tts` (Locked) · 🎼 **BGM:** Permanent Cached Channel Lyria Theme · 🍌 **Backdrops:** 2K Flow (0 Credits)")
+                with st.expander("⚙️ Advanced Motion Render Settings", expanded=False):
+                    adv_c1, adv_c2 = st.columns(2)
+                    with adv_c1:
+                        tj_fps = st.selectbox("🎞️ Frame Rate:", options=[24, 30], index=0, key=f"s3_3js_fps_{pid}")
+                        _bd_opts = list(BACKDROP_REUSE_MODES.keys())
+                        tj_bd_reuse = st.selectbox(
+                            "⚡ Nano Banana Backdrop Sharing:",
+                            options=_bd_opts,
+                            index=_bd_opts.index("chapter") if "chapter" in _bd_opts else _bd_opts.index("pairs"),
+                            format_func=lambda m: BACKDROP_REUSE_MODES.get(m, m),
+                            key=f"s3_3js_bd_reuse_{pid}",
                         )
-                    ),
-                    help=(
-                        "Gemini 3.8 Expressive Voice natively performs human breath & visual-settle pauses (<short pause>/<long pause>) "
-                        "matching ByteByteGo / Plain Bagel / 3Blue1Brown / Wendover cadence. Pause-Aware Edge-TTS is $0 local with real spliced pauses."
-                    ),
-                    key=f"s3_3js_tts_{pid}",
-                )
+                    with adv_c2:
+                        tj_nb_bg = st.checkbox("🍌 2K Flow Backdrops + Motion Overlays", value=True, key=f"s3_3js_nb_bg_{pid}")
+                        tj_skip = st.checkbox("⏭️ Skip already attached scenes", value=False, key=f"s3_3js_skip_{pid}")
+                        tj_show_titles = st.checkbox("🏷️ Show Scene Title Boxes", value=False, key=f"s3_3js_show_titles_{pid}")
+                        tj_ai_dir = st.checkbox("🧠 AI Scene Choreographer", value=bool(cfg.has_valid_gemini_key), disabled=not bool(cfg.has_valid_gemini_key), key=f"s3_3js_aidir_{pid}")
+                        tj_custom_js = st.checkbox("✨ AI Custom Motion JS per Scene", value=bool(cfg.has_valid_gemini_key and is_motion_style_s3), disabled=not bool(cfg.has_valid_gemini_key), key=f"s3_3js_customjs_{pid}")
+                        tj_use_lyria = st.checkbox("🎼 Use Cached Channel Lyria BGM Pool", value=True, key=f"s3_3js_lyria_{pid}")
 
-                tb1, tb2 = st.columns(2)
+                tb1, tb2, tb3 = st.columns([1.0, 1.2, 1.1])
                 with tb1:
                     btn_3js_demo = st.button(
-                        f"⚡ Render 1-Scene Motion Demo (Scene {int(tj_start)} · $0)",
+                        f"⚡ 1-Scene Demo (Scene {int(tj_start)})",
                         use_container_width=True,
                         disabled=any_busy or not rt_3js.get("ready"),
                         key=f"s3_3js_btn_demo_{pid}",
                     )
                 with tb2:
                     btn_3js_all = st.button(
-                        f"✨ Render Scenes {int(tj_start)}–{int(tj_end)} in 2D/3D Code Motion ($0)",
+                        f"✨ Render Scenes {int(tj_start)}–{int(tj_end)} (Local)",
                         type="primary",
                         use_container_width=True,
                         disabled=any_busy or not rt_3js.get("ready"),
                         key=f"s3_3js_btn_all_{pid}",
                     )
+                with tb3:
+                    if st.button(
+                        "🤖 Produce via Antigravity (Neon XHigh)",
+                        use_container_width=True,
+                        key=f"s3_btn_ag_produce_{pid}",
+                        help="Hands full production directly to Antigravity Ultra (`Gemini Neon XHigh`) + Flow MCP + cached channel BGM.",
+                    ):
+                        _res_ag3 = dispatch_to_antigravity(
+                            "produce",
+                            {
+                                "channel": active_ch_title_s3,
+                                "topic": a1.topic,
+                                "minutes": float(a1.target_duration_minutes or 6.5),
+                                "video_format": str(a1.video_format or "long_and_short"),
+                            },
+                            open_app=True,
+                            db=db,
+                        )
+                        st.session_state["last_antigravity_dispatch"] = _res_ag3
+                        st.toast(_res_ag3["message"], icon="⚡")
+                        st.rerun()
 
                 if btn_3js_demo or btn_3js_all:
                     tgt_end = int(tj_start) if btn_3js_demo else int(tj_end)
@@ -8838,9 +8968,9 @@ elif step == 3:
                                 "avatar_thumbnail_mode": avatar_thumb_mode,
                                 "include_avatar_in_video": include_avatar_video,
                                 "creator_side": creator_side,
-                                "prefer_fast_local_tts": (tj_tts_choice != "gemini_tts"),
+                                "prefer_fast_local_tts": False,
                                 "use_ai_thumbnail": True,
-                                "tts_engine_preference": tj_tts_choice,
+                                "tts_engine_preference": "gemini_tts",
                                 "use_lyria_bgm": bool(tj_use_lyria),
                                 "zero_cost_auto_stock_missing": False,
                                 "flow_mcp_url": st.session_state.get("flow_mcp_url", DEFAULT_FLOW_MCP_URL),
@@ -9019,27 +9149,10 @@ elif step == 3:
                     if has_t9_ready:
                         st.image(str(t9_saved_p), caption="9:16 Shorts Thumbnail", use_container_width=True)
 
-                flow_enrich_mode = st.radio(
-                    "🔊 Audio & Thumbnail Enrichment Cost Mode:",
-                    options=["zero_cost", "vertex"],
-                    index=0,
-                    format_func=lambda m: (
-                        "🆓 $0 Cloud Enrichment (Edge-TTS + Built-in/Custom BGM — ₹0)"
-                        if m == "zero_cost"
-                        else "✨ Vertex Expressive Voice + Lyria Score (~₹15)"
-                    ),
-                    horizontal=True,
-                    key=f"s3_flow_enrich_mode_{pid}",
-                )
-
+                st.caption("🎙️ **Voice:** `gemini-3.8-flash-tts` (Locked) · 🎼 **BGM:** Permanent Cached Channel Lyria Theme")
                 if has_sewn_ready:
-                    is_flow_zc = (flow_enrich_mode == "zero_cost")
-                    enrich_est_inr = 0 if is_flow_zc else (15 if has_t16_ready else 19)
-                    enrich_lbl = (
-                        "🆓 Enrich Sewn Flow Video with Voiceover, BGM, Captions & Hook Short (₹0 Cloud Cost)"
-                        if is_flow_zc
-                        else f"✨ Enrich Sewn Flow Video with Voiceover, BGM, Captions & Hook Short (~₹{enrich_est_inr})"
-                    )
+                    is_flow_zc = True
+                    enrich_lbl = "✨ Enrich Sewn Flow Video with Gemini 3.8 Voice, Cached Channel BGM, Captions & Short"
                     enrich_btn = st.button(
                         enrich_lbl,
                         type="primary",
@@ -9060,7 +9173,7 @@ elif step == 3:
                                     "project_id": pid,
                                     "agent1": a1,
                                     "agent2": a2,
-                                    "render_quality": "zero_cost_studio" if is_flow_zc else "hybrid_cinema",
+                                    "render_quality": "zero_cost_studio",
                                     "force_ai_cinema": True,
                                     "cinema_preset": cinema_preset_s3,
                                     "bgm_preset": selected_bgm_preset_s3,
@@ -9073,8 +9186,9 @@ elif step == 3:
                                     "avatar_thumbnail_mode": avatar_thumb_mode,
                                     "include_avatar_in_video": include_avatar_video,
                                     "creator_side": creator_side,
-                                    "prefer_fast_local_tts": is_flow_zc,
-                                    "use_lyria_bgm": not is_flow_zc,
+                                    "prefer_fast_local_tts": False,
+                                    "tts_engine_preference": "gemini_tts",
+                                    "use_lyria_bgm": True,
                                     "use_ai_thumbnail": True,
                                     "flow_mcp_url": mcp_url_s3,
                                     "nano_banana_tier": "highest",
@@ -10416,6 +10530,12 @@ elif step == 4:
                     lu_err = worker.get_task_error(long_pub_task_key)
                     if lu_err:
                         st.error(f"Step 1 upload paused: {lu_err}")
+                        if db.get_setting("fallback_to_antigravity", "1") != "0":
+                            if st.button("🤖 Complete Publish in Antigravity (`/publish all`)", key=f"btn_s4_lu_ag_fb_{pid}"):
+                                _ag_s4 = dispatch_to_antigravity("publish_all", {"meta_only": False}, reason=str(lu_err), open_app=True, db=db)
+                                st.session_state["last_antigravity_dispatch"] = _ag_s4
+                                st.info(f"⚡ {_ag_s4['message']}")
+                                st.code(_ag_s4["prompt"], language="markdown")
 
         # ======================================================================
         # PUBLISH STEP 2 OF 2 (OR STANDALONE SHORT) — YOUTUBE SHORTS (9:16)
@@ -11339,7 +11459,28 @@ elif step == 5:
                 "☁️ Staging Secrets (.toml)",
             ])
 
+            has_saved_meta_tok = bool((db.get_setting("meta_user_access_token", "") or "").strip())
+
             with m_tab_auto:
+                if has_saved_meta_tok:
+                    if st.button(
+                        "🔄 Re-Sync Saved Meta Account (Pull New FB Pages & Linked Instagram)",
+                        type="primary",
+                        use_container_width=True,
+                        key=f"meta_resync_saved_{key_sfx}",
+                    ):
+                        try:
+                            with st.spinner("Re-syncing Facebook Pages & linked Instagram Business accounts..."):
+                                d_res = discover_and_save_meta_pages(
+                                    "",
+                                    yt_channels=connected_chs_s5,
+                                    db=db,
+                                )
+                            st.success(f"✅ Synced **{d_res.get('pages_found', 0)}** Facebook Page(s) & linked Instagram accounts!")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Meta re-sync failed: {exc}")
+                    st.divider()
                 st.info(
                     "**3-Step Setup (One-Time for All 5 Channels):**\n"
                     "1. Link your Instagram Business account(s) to their respective Facebook Pages in **Meta Business Suite** (`business.facebook.com`).\n"
@@ -11413,6 +11554,19 @@ elif step == 5:
                         st.error(str(exc))
 
             with m_tab_map:
+                if has_saved_meta_tok:
+                    if st.button(
+                        "🔄 Re-Sync New Pages & Linked Instagram Accounts",
+                        use_container_width=True,
+                        key=f"meta_resync_map_{key_sfx}",
+                    ):
+                        try:
+                            with st.spinner("Syncing Facebook Pages & Instagram Business accounts..."):
+                                d_res = discover_and_save_meta_pages("", yt_channels=connected_chs_s5, db=db)
+                            st.toast(f"Synced {d_res.get('pages_found', 0)} Page(s)!", icon="✅")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Meta re-sync failed: {exc}")
                 if not meta_dests:
                     st.caption("No Meta Pages connected yet. Use Auto-Discover or Manual Entry above.")
                 else:
@@ -11512,8 +11666,14 @@ elif step == 5:
             _long_p_s5 = Path(a3.video_16x9_path) if getattr(a3, "video_16x9_path", "") else None
             _long_avail_s5, _long_src_s5 = has_local_or_cloud_media(_s5_proj_rec, _long_p_s5, "renders/OMNI_FINAL_16x9_1080p.mp4")
             _has_long_file = bool(_long_avail_s5)
+            _cb_s5 = (_s5_proj_rec.get("agent3_data") or {}).get("cloud_backup") or {}
+            _long_cloud_sz = (
+                ((_cb_s5.get("gcs") or {}).get("objects") or {}).get("renders/OMNI_FINAL_16x9_1080p.mp4", {}).get("size")
+                or ((_cb_s5.get("gdrive") or {}).get("files") or {}).get("renders/OMNI_FINAL_16x9_1080p.mp4", {}).get("size")
+                or 0
+            )
             _long_mb = (_safe_file_size(_long_p_s5) / (1024 * 1024)) if (_long_src_s5 == "local") else (
-                float(((((_s5_proj_rec.get("agent3_data") or {}).get("cloud_backup") or {}).get("gcs") or {}).get("objects") or {}).get("renders/OMNI_FINAL_16x9_1080p.mp4", {}).get("size") or 0) / (1024 * 1024)
+                float(_long_cloud_sz) / (1024 * 1024)
             )
             if _long_avail_s5 and _long_src_s5 != "local":
                 st.caption(f"☁️ 16:9 video stored in **{_long_src_s5.upper()}** — Meta will pull directly from cloud!")
@@ -11790,7 +11950,7 @@ elif step == 5:
                             ),
                             persist_job=True,
                         )
-                        st.toast("Started Facebook 16:9 Long Video chunked upload!", icon="🚀")
+                        st.toast("Started Facebook 16:9 Long Video upload (Google Drive → Meta)!", icon="🚀")
                         st.rerun()
 
             meta_pub_history = db.list_meta_publish_records(project_id=pid, limit=15)

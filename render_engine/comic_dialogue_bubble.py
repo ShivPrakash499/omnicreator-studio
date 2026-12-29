@@ -124,9 +124,12 @@ def locate_speaking_character_xy(
     config: Optional[OmniStudioConfig] = None,
 ) -> Dict[str, Any]:
     """
-    Uses Gemini Vision (`gemini-3.8-flash`) to locate the speaking character's face/mouth
-    normalized `(target_x, target_y)` in `[0..1]` and choose a non-overlapping bubble placement.
+    Uses Gemini 4 Neon (XHigh) Vision (`gemini-4-neon`, `thinking_level='xhigh'`) to locate the
+    speaking character's face/mouth normalized `(target_x, target_y)` in `[0..1]` and choose a
+    non-overlapping bubble placement. Zero fallback to lower models.
     """
+    from backend.config import FRONTIER_LLM_MODEL, FRONTIER_THINKING_LEVEL, ModelUnavailableError
+
     cfg = config or OmniStudioConfig()
     fallback = {"target_x": 0.50, "target_y": 0.28, "placement": "top_left", "source": "fallback"}
     if not cfg.has_valid_gemini_key or not Path(image_path).exists():
@@ -148,7 +151,7 @@ def locate_speaking_character_xy(
     try:
         client = get_genai_client(cfg.gemini_api_key)
         resp = client.models.generate_content(
-            model="gemini-3.8-flash",
+            model=FRONTIER_LLM_MODEL,
             contents=[
                 genai_types.Part.from_bytes(data=img_bytes, mime_type=mime),
                 prompt,
@@ -156,6 +159,7 @@ def locate_speaking_character_xy(
             config=genai_types.GenerateContentConfig(
                 response_mime_type="application/json",
                 temperature=0.0,
+                thinking_config=genai_types.ThinkingConfig(thinking_level=FRONTIER_THINKING_LEVEL),
             ),
         )
         raw = (getattr(resp, "text", None) or "").strip()
@@ -173,8 +177,14 @@ def locate_speaking_character_xy(
             placement = "top_center"
         elif placement == "top_left" and tx < 0.38 and ty < 0.38:
             placement = "top_center"
-        return {"target_x": round(tx, 3), "target_y": round(ty, 3), "placement": placement, "source": "gemini_vision"}
+        return {"target_x": round(tx, 3), "target_y": round(ty, 3), "placement": placement, "source": "gemini_4_neon_xhigh_vision"}
     except Exception as exc:
+        err_low = str(exc).lower()
+        if any(tok in err_low for tok in ("429", "403", "402", "404", "limit: 0", "quota", "permission_denied", "unavailable")):
+            raise ModelUnavailableError(
+                f"Required frontier vision model '{FRONTIER_LLM_MODEL}' (thinking_level='{FRONTIER_THINKING_LEVEL}') "
+                f"is unavailable for comic speaker targeting (fallback disabled): {str(exc)[:300]}"
+            ) from exc
         logger.warning("Vision character locator failed for %s (%s); using fallback.", speaker_name, exc)
         return fallback
 

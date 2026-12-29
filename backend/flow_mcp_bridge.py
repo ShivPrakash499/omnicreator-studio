@@ -295,6 +295,23 @@ class FlowMCPClient:
             body["voice"] = voice
         return self.call("character", body, timeout=240.0)
 
+    def character_edit(
+        self,
+        *,
+        name: str,
+        change: Optional[str] = None,
+        look: Optional[str] = None,
+        auto_open_project: bool = True,
+    ) -> Dict[str, Any]:
+        if auto_open_project:
+            self.ensure_project_open()
+        body: Dict[str, Any] = {"name": name[:60]}
+        if change:
+            body["change"] = change[:600]
+        if look:
+            body["look"] = look[:1500]
+        return self.call("character_edit", body, timeout=240.0)
+
     def generate(
         self,
         *,
@@ -612,14 +629,11 @@ def _build_clean_scene_prompt(
     ambient_cue = _clean_flow_ambient_sound_cue(sfx_c)
     is_comic_mode = is_comic_visual_preset(cinema_preset)
     style_guard = (
-        "STYLE GUARD: Clean full-bleed edge-to-edge 2D Amar Chitra Katha Indian comic book watercolor cartoon illustration, "
-        "crisp dark hand-inked outlines, luminous watercolor & gouache shading, expressive warm stylized faces, "
-        "rich timeless Vedic colors, ZERO comic panel borders, ZERO white margins, ZERO speech bubbles, ZERO text, "
-        "ZERO 3D Pixar/CGI render, ZERO live-action photo, PG-13, no film camera, no modern gear, no watermarks."
+        "Full-bleed edge-to-edge 2D hand-inked Amar Chitra Katha Indian watercolor graphic-novel illustration, "
+        "crisp dark ink outlines, luminous gouache shading, expressive warm stylized faces, rich timeless Vedic colors, PG-13."
         if is_comic_mode
         else (
-            "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, no video or film camera, "
-            "no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+            "PG-13 theatrical 35mm cinema composition, natural lifelike proportions, rich atmospheric lighting, clean unobstructed frame."
         )
     )
     lipsync_info = _extract_scene_character_lipsync_line(sc)
@@ -726,7 +740,7 @@ def _apply_channel_cast_locks_to_parsed_chars(
                     ch_copy["portrait_prompt"] = (
                         f"{ch_copy['portrait_prompt'].split(':')[0]}: "
                         f"{matched_series.get('name') or ch_copy.get('name')}, {s_desc}. "
-                        "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
+                        "Clean neutral studio portrait backdrop, crisp unobstructed lighting."
                     )
                 out.append(ch_copy)
                 continue
@@ -741,7 +755,7 @@ def _apply_channel_cast_locks_to_parsed_chars(
                     ch_copy["portrait_prompt"] = (
                         f"{ch_copy['portrait_prompt'].split(':')[0]}: "
                         f"{locked['character_name']}, {ch_copy['description']}. "
-                        "ZERO speech bubbles, ZERO text, ZERO cameras, ZERO modern gear, ZERO watermarks."
+                        "Clean neutral studio portrait backdrop, crisp unobstructed lighting."
                     )
             out.append(ch_copy)
         return out
@@ -989,17 +1003,13 @@ def build_flow_mcp_zero_credit_image_payloads(
         visual_core = re.sub(r",?\s*no\s+dialogue", "", visual_core, flags=re.IGNORECASE).strip()
         if is_comic_visual_preset(cinema_preset):
             prompt_text = (
-                f"Single ultra-detailed {aspect_lbl} full-bleed 2D illustration. {visual_core} "
-                "STYLE GUARD: Clean full-bleed edge-to-edge 2D Amar Chitra Katha Indian comic book watercolor cartoon illustration, "
-                "crisp dark hand-inked outlines, luminous watercolor & gouache shading, expressive warm stylized faces, "
-                "rich timeless Vedic colors, ZERO comic panel borders, ZERO white margins, ZERO speech bubbles, ZERO text, "
-                "ZERO 3D Pixar/CGI render, ZERO live-action photo, PG-13, no film camera, no modern gear, no watermarks."
+                f"Full-bleed {aspect_lbl} 2D hand-inked Amar Chitra Katha Indian watercolor graphic-novel illustration. "
+                f"{visual_core} Crisp dark ink outlines, luminous gouache shading, expressive warm stylized faces, rich Vedic palette."
             )
         else:
             prompt_text = (
-                f"Single ultra-detailed {aspect_lbl} cinema still frame. {visual_core} "
-                "STYLE GUARD: PG-13 epic theatrical cinema, natural lifelike proportions, "
-                "no film camera, no tripod, no film crew, no modern gear, no on-screen text, no watermarks."
+                f"Theatrical {aspect_lbl} 35mm cinema still frame. {visual_core} "
+                "Natural lifelike proportions, rich volumetric lighting, clean unobstructed composition."
             )
 
         scene_chars = detect_scene_characters(
@@ -1057,7 +1067,8 @@ def build_flow_mcp_thumbnail_payloads(
     if video_reference_image_path is not None:
         vref_p = Path(video_reference_image_path)
         if vref_p.exists() and vref_p.stat().st_size > 4096:
-            refs.append(str(vref_p.resolve()))
+            refs = refs[:2] + [str(vref_p.resolve())]
+    refs = refs[:3]
     safe_concept = sanitize_policy_safe_visual_text(
         _scrub_camera_gear_and_anachronisms(
             agent1.thumbnail_graphic_concept or f"Dramatic epic cinematic key art representing {agent1.topic}"
@@ -1085,14 +1096,12 @@ def build_flow_mcp_thumbnail_payloads(
     )
 
     p16 = (
-        f"High-CTR theatrical movie-poster YouTube thumbnail (16:9 landscape). Visual scene: {safe_concept}. "
-        f"Visual style: {prof['visual_style']}. Dramatic high-contrast volumetric backlighting, glowing embers, "
-        f"razor-sharp subject separation, PG-13 theatrical cinema, zero cameras, zero watermarks. {hl_16}"
+        f"Theatrical 16:9 widescreen YouTube movie-poster key art: {safe_concept}. "
+        f"Style: {prof['visual_style']}. High-contrast volumetric rim lighting and sharp subject separation. {hl_16}"
     )
     p9 = (
-        f"Full-bleed high-CTR vertical YouTube Shorts cover (9:16 portrait) matching epic theatrical cinema lighting. "
-        f"Visual scene: {safe_concept}. Main subject powerfully framed in the center with radiant rim light. "
-        f"PG-13 theatrical cinema, zero cameras, zero watermarks. {hl_9}"
+        f"Full-bleed 9:16 vertical YouTube Shorts poster cover: {safe_concept}. "
+        f"Main subject framed cleanly in the center with radiant rim lighting. {hl_9}"
     )
 
     items: List[Dict[str, Any]] = []
@@ -1411,11 +1420,20 @@ def run_flow_mcp_pipeline(
                 f"Phase 1: Creating locked character '{c_name}' in Google Flow...",
             )
             try:
-                mcp.character(
-                    name=c_name,
-                    describe=ch["portrait_prompt"][:1200],
-                    aspect_ratio="16:9",
-                )
+                locked_img = str(ch.get("locked_portrait_path") or "").strip()
+                locked_p = (Path(locked_img) if Path(locked_img).is_absolute() else (Path(__file__).resolve().parent.parent / locked_img)) if locked_img else None
+                if locked_p and locked_p.is_file() and locked_p.stat().st_size > 4096:
+                    mcp.character(
+                        name=c_name,
+                        image=str(locked_p.resolve()),
+                        look=str(ch.get("description") or ch["portrait_prompt"])[:1200],
+                    )
+                else:
+                    mcp.character(
+                        name=c_name,
+                        describe=ch["portrait_prompt"][:1200],
+                        aspect_ratio="16:9",
+                    )
                 existing_char_names.append(c_name)
                 existing_low.add(c_name.lower())
                 summary["characters_created"].append(c_name)
@@ -1872,7 +1890,16 @@ def run_flow_zero_credit_images_pipeline(
                 continue
             _report(8 + int((c_i / max(1, len(parsed_chars))) * 6), f"Syncing 0-credit Character '{c_name}'...")
             try:
-                mcp.character(name=c_name, describe=ch["portrait_prompt"][:1200], aspect_ratio="16:9")
+                locked_img = str(ch.get("locked_portrait_path") or "").strip()
+                locked_p = (Path(locked_img) if Path(locked_img).is_absolute() else (Path(__file__).resolve().parent.parent / locked_img)) if locked_img else None
+                if locked_p and locked_p.is_file() and locked_p.stat().st_size > 4096:
+                    mcp.character(
+                        name=c_name,
+                        image=str(locked_p.resolve()),
+                        look=str(ch.get("description") or ch["portrait_prompt"])[:1200],
+                    )
+                else:
+                    mcp.character(name=c_name, describe=ch["portrait_prompt"][:1200], aspect_ratio="16:9")
                 existing_char_names.append(c_name)
                 existing_low.add(c_name.lower())
                 summary["characters_created"].append(c_name)
@@ -2207,12 +2234,22 @@ def run_flow_hybrid_cinema_pipeline(
                 continue
             _report(7 + int((c_i / max(1, len(parsed_chars[:6]))) * 7), f"Locking 0-credit Flow Character '{c_name}'...")
             try:
-                mcp.character(
-                    name=c_name,
-                    describe=ch["portrait_prompt"][:1200],
-                    aspect_ratio="3:4",
-                    auto_open_project=False,
-                )
+                locked_img = str(ch.get("locked_portrait_path") or "").strip()
+                locked_p = (Path(locked_img) if Path(locked_img).is_absolute() else (Path(__file__).resolve().parent.parent / locked_img)) if locked_img else None
+                if locked_p and locked_p.is_file() and locked_p.stat().st_size > 4096:
+                    mcp.character(
+                        name=c_name,
+                        image=str(locked_p.resolve()),
+                        look=str(ch.get("description") or ch["portrait_prompt"])[:1200],
+                        auto_open_project=False,
+                    )
+                else:
+                    mcp.character(
+                        name=c_name,
+                        describe=ch["portrait_prompt"][:1200],
+                        aspect_ratio="3:4",
+                        auto_open_project=False,
+                    )
                 existing_char_names.append(c_name)
                 existing_low.add(c_name.lower())
                 summary["characters_created"].append(c_name)
@@ -2416,47 +2453,118 @@ def run_flow_hybrid_cinema_pipeline(
             scene_indices=pending_imgs,
             available_character_names=existing_char_names,
         )
-        _report(45, f"Generating {len(img_payloads)} 0-credit 2K Nano Banana scenes (concurrency={concurrency})...")
-        i_res = mcp.generate(
-            project=f"{flow_proj_slug}_imgs",
-            scenes=img_payloads,
-            concurrency=max(1, min(4, int(concurrency))),
-            auto_open_project=False,
-        )
-        i_jobs = i_res.get("jobs") if isinstance(i_res, dict) else []
-        i_map = {str(j["id"]): s_idx for j, s_idx in zip(i_jobs, img_indices) if isinstance(j, dict) and j.get("id")}
+        _report(45, f"Generating {len(img_payloads)} 0-credit 2K Nano Banana scenes...")
+        rem_indices = list(img_indices)
+        rem_payloads = list(img_payloads)
 
-        def _on_img_done(job: Dict[str, Any]) -> None:
-            s_idx = i_map.get(str(job.get("id", "")))
-            if s_idx is None:
-                return
-            files = [Path(f) for f in (job.get("files") or []) if f]
-            img = next((f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()), None)
-            if not img:
-                return
-            dst_png = custom_dir / f"scene_{s_idx:03d}_flow_img.png"
-            _save_image_as_png(img, dst_png)
-            pos = scenes_by_idx.get(s_idx)
-            if pos is not None:
-                upd_a2["scenes"][pos]["custom_asset_path"] = str(dst_png)
-                upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
-                if db is not None:
-                    db.update_project_stage(project_id, agent2_data=upd_a2)
-            if s_idx not in summary["image_scenes"]:
-                summary["image_scenes"].append(s_idx)
-            if s_idx not in summary["scenes_attached"]:
-                summary["scenes_attached"].append(s_idx)
+        # Fast Batch Agent Path (`/api/agent`): attaches all locked character references ONCE,
+        # pastes all prompts instantly via `insertText` with 0 inter-scene pause, and downloads 1 Collection ZIP!
+        if len(rem_payloads) >= 2:
+            try:
+                ref_map_ag: Dict[str, Dict[str, str]] = {}
+                scene_refs_ag: List[List[str]] = []
+                batch_prompts_ag: List[str] = []
+                for p_item in rem_payloads:
+                    batch_prompts_ag.append(str(p_item.get("prompt") or ""))
+                    s_rnames: List[str] = []
+                    for r_str in (p_item.get("reference_images") or []):
+                        r_clean = str(r_str).strip()
+                        short_n = (r_clean[6:] if r_clean.lower().startswith("asset:") else Path(r_clean).stem)[:38].strip()
+                        if short_n:
+                            if short_n.lower() not in ref_map_ag and len(ref_map_ag) < 10:
+                                ref_map_ag[short_n.lower()] = {"image": r_clean, "name": short_n, "kind": "character"}
+                            if short_n.lower() in ref_map_ag:
+                                s_rnames.append(ref_map_ag[short_n.lower()]["name"])
+                    scene_refs_ag.append(s_rnames)
 
-        fin_i = _poll_jobs_until_done(
-            mcp,
-            list(i_map.keys()),
-            on_job_done=_on_img_done,
-            on_progress=lambda d, t, txt: _report(46 + int((d / max(1, t)) * 40), f"2K 0-Credit Panels ({d}/{t}): {txt}"),
-        )
-        for fj in fin_i:
-            s_idx = i_map.get(str(fj.get("id", "")))
-            if fj.get("status") != "done" and s_idx is not None:
-                summary["scenes_failed"].append({"scene_index": s_idx, "error": fj.get("error") or fj.get("note") or ""})
+                ag_res = mcp.agent_images(
+                    project=f"{flow_proj_slug}_ag_imgs",
+                    scenes=batch_prompts_ag,
+                    aspect_ratio=flow_ar,
+                    download_quality=download_quality,
+                    references=list(ref_map_ag.values()) if ref_map_ag else None,
+                    scene_references=scene_refs_ag if ref_map_ag else None,
+                    auto_open_project=False,
+                )
+                ag_jobs = [j for j in (ag_res.get("jobs") or []) if isinstance(j, dict) and j.get("id")]
+                if ag_jobs:
+                    fin_ag = _poll_jobs_until_done(
+                        mcp,
+                        [str(ag_jobs[0]["id"])],
+                        on_progress=lambda d, t, txt: _report(50 + int((d / max(1, t)) * 30), f"Flow Batch Agent: {txt}"),
+                    )
+                    ag_j = fin_ag[0] if fin_ag else {}
+                    ag_files = [Path(str(f)) for f in (ag_j.get("files") or []) if f]
+                    next_rem_i: List[int] = []
+                    next_rem_p: List[Dict[str, Any]] = []
+                    for pos_k, (s_idx, p_item) in enumerate(zip(rem_indices, rem_payloads)):
+                        stem_tag = f"scene-{pos_k + 1:02d}"
+                        matched_img = next(
+                            (fp for fp in ag_files if fp.exists() and fp.stem.lower().startswith(stem_tag)),
+                            ag_files[pos_k] if (pos_k < len(ag_files) and len(ag_files) == len(rem_indices) and ag_files[pos_k].exists()) else None,
+                        )
+                        if matched_img is not None and matched_img.exists():
+                            dst_png = custom_dir / f"scene_{s_idx:03d}_flow_img.png"
+                            _save_image_as_png(matched_img, dst_png)
+                            pos = scenes_by_idx.get(s_idx)
+                            if pos is not None:
+                                upd_a2["scenes"][pos]["custom_asset_path"] = str(dst_png)
+                                upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
+                                if db is not None:
+                                    db.update_project_stage(project_id, agent2_data=upd_a2)
+                            if s_idx not in summary["image_scenes"]:
+                                summary["image_scenes"].append(s_idx)
+                            if s_idx not in summary["scenes_attached"]:
+                                summary["scenes_attached"].append(s_idx)
+                        else:
+                            next_rem_i.append(s_idx)
+                            next_rem_p.append(p_item)
+                    rem_indices = next_rem_i
+                    rem_payloads = next_rem_p
+            except Exception as _ag_exc:
+                logger.info("Flow Batch Agent panels falling back to per-scene generate: %s", _ag_exc)
+
+        if rem_payloads:
+            i_res = mcp.generate(
+                project=f"{flow_proj_slug}_imgs",
+                scenes=rem_payloads,
+                concurrency=max(1, min(4, int(concurrency))),
+                auto_open_project=False,
+            )
+            i_jobs = i_res.get("jobs") if isinstance(i_res, dict) else []
+            i_map = {str(j["id"]): s_idx for j, s_idx in zip(i_jobs, rem_indices) if isinstance(j, dict) and j.get("id")}
+
+            def _on_img_done(job: Dict[str, Any]) -> None:
+                s_idx = i_map.get(str(job.get("id", "")))
+                if s_idx is None:
+                    return
+                files = [Path(f) for f in (job.get("files") or []) if f]
+                img = next((f for f in files if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and f.exists()), None)
+                if not img:
+                    return
+                dst_png = custom_dir / f"scene_{s_idx:03d}_flow_img.png"
+                _save_image_as_png(img, dst_png)
+                pos = scenes_by_idx.get(s_idx)
+                if pos is not None:
+                    upd_a2["scenes"][pos]["custom_asset_path"] = str(dst_png)
+                    upd_a2["scenes"][pos]["asset_mode"] = "custom_upload"
+                    if db is not None:
+                        db.update_project_stage(project_id, agent2_data=upd_a2)
+                if s_idx not in summary["image_scenes"]:
+                    summary["image_scenes"].append(s_idx)
+                if s_idx not in summary["scenes_attached"]:
+                    summary["scenes_attached"].append(s_idx)
+
+            fin_i = _poll_jobs_until_done(
+                mcp,
+                list(i_map.keys()),
+                on_job_done=_on_img_done,
+                on_progress=lambda d, t, txt: _report(76 + int((d / max(1, t)) * 10), f"2K 0-Credit Panels ({d}/{t}): {txt}"),
+            )
+            for fj in fin_i:
+                s_idx = i_map.get(str(fj.get("id", "")))
+                if fj.get("status") != "done" and s_idx is not None:
+                    summary["scenes_failed"].append({"scene_index": s_idx, "error": fj.get("error") or fj.get("note") or ""})
 
     # 4B. Full Hybrid Animation: Animate designated 2K Flow panels via Vertex AI Veo 3.1 Lite (720p silent I2V)
     if full_hybrid_anim and pending_veo_i2v:

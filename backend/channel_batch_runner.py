@@ -339,7 +339,7 @@ def run_channel_todo_batch(
         if use_lyria_bgm is None
         else bool(use_lyria_bgm)
     )
-    eff_tts = tts_engine_preference if (tts_engine_preference != "gemini_tts" or cfg.has_valid_gemini_key) else "edge_tts"
+    eff_tts = "gemini_tts"  # Strictly Gemini 3.8 Flash TTS (Edge-TTS permanently removed)
 
     _report(
         3,

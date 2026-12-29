@@ -29,6 +29,8 @@ from backend.config import (
     REASONING_FALLBACK_MODEL,
     SCRIPT_FRONTIER_MODEL,
     STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     build_cinematic_video_prompt,
     call_interaction_with_fallback,
@@ -512,6 +514,8 @@ def _repair_repeated_scenes_with_llm(
                     if (rep.on_screen_callout or "").strip():
                         orig.on_screen_callout = rep.on_screen_callout.strip()[:48]
             logger.info("Repaired %d repeated scene(s) cleanly via Continuity Editor.", len(parsed.scenes))
+    except ModelUnavailableError:
+        raise
     except Exception as rep_exc:
         logger.warning("Continuity repetition repair skipped cleanly: %s", rep_exc)
     return scenes
@@ -525,13 +529,12 @@ def _plan_master_micro_beat_outline(
     vo_lang_rule: str,
 ) -> Dict[int, str]:
     """
-    Lightweight (~$0.0008 via `gemini-3.8-flash`) global Continuity Beat Sheet planner matching
+    Global Continuity Beat Sheet planner (strictly locked to `gemini-4-neon`, xhigh) matching
     Antigravity `produce_video.py` Phase 3A: assigns every scene `1..N` ONE unique, non-repeating
     `micro_beat` before batch scripting so multi-batch scripts never repeat or spoil later beats.
     """
     if len(baseline_scenes) <= 10:
         return {}
-    from backend.config import get_fast_models_chain
     from pydantic import BaseModel as _PydOutlineBase
 
     class _MicroBeatRow(_PydOutlineBase):
@@ -574,7 +577,7 @@ def _plan_master_micro_beat_outline(
     try:
         inter = call_interaction_with_fallback(
             client,
-            models=get_fast_models_chain(),
+            models=[FRONTIER_LLM_MODEL],
             max_retries=1,
             input=outline_prompt,
             response_format={
@@ -591,6 +594,8 @@ def _plan_master_micro_beat_outline(
                 for r in parsed.plan
                 if (r.unique_micro_beat or "").strip()
             }
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.debug("Master micro-beat outline fallback to baseline scaffold: %s", exc)
     return {}
@@ -982,6 +987,8 @@ def run_agent2_scene_scripting(
             voice_cast=auto_voice_cast,
             scenes=enriched_scenes,
         )
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.info("Agent 2 LLM scripting fell back to structured baseline scenes: %s", exc)
         return baseline
@@ -1095,6 +1102,8 @@ def enhance_all_scenes_to_cinema(
                                 s.sfx_cue = by_idx[s.scene_index].sfx_cue.strip()
                             if by_idx[s.scene_index].features_main_character is not None:
                                 s.features_main_character = bool(by_idx[s.scene_index].features_main_character)
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.info("LLM batch cinema prompt enhancer fell back to deterministic DP polish: %s", exc)
 

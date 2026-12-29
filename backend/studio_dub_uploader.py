@@ -17,14 +17,16 @@ Never bypasses Google sign-in, 2FA, or CAPTCHAs: if the external Chrome profile 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from backend.config import OmniStudioConfig
 from backend.global_localization import resolve_channel_localization_plan
@@ -49,6 +51,105 @@ logger = logging.getLogger("omni_studio.studio_dub_uploader")
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _UPLOADER_MJS = _REPO_ROOT / "threejs_studio" / "studio_dub_uploader.mjs"
 _DEFAULT_CHROME_PROFILE = Path.home() / ".omni-studio-chrome" / "chrome-profile"
+
+
+_SRT_TS_RE = re.compile(r"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}")
+_SCRIPT_RANGES_BY_LANG: Dict[str, Tuple[str, str]] = {
+    "ta-IN": (r"[\u0B80-\u0BFF]", "Tamil"),
+    "te-IN": (r"[\u0C00-\u0C7F]", "Telugu"),
+    "bn-IN": (r"[\u0980-\u09FF]", "Bengali"),
+    "kn-IN": (r"[\u0C80-\u0CFF]", "Kannada"),
+    "hi-IN": (r"[\u0900-\u097F]", "Devanagari (Hindi)"),
+    "mr-IN": (r"[\u0900-\u097F]", "Devanagari (Marathi)"),
+}
+# Same-language regional pairs where identical short poster text is legitimately possible
+_SAME_BASE_LANG_PAIRS = {frozenset({"es-ES", "es-MX"}), frozenset({"pt-PT", "pt-BR"})}
+
+
+def validate_studio_srt_file(srt_path: Path, lang_code: str, role: str) -> Tuple[bool, str]:
+    """
+    Strictly validates a `.srt` file before uploading to YouTube Studio:
+      - File exists, non-empty, contains valid SRT timestamps.
+      - Directory/filename matches `lang_code` AND matches video `role` (prevents uploading a long SRT onto a Short or vice versa!).
+      - For Indic languages, verifies the expected native script actually appears in the cues (blocks English passthrough / swapped files!).
+    """
+    if not srt_path.is_file() or srt_path.stat().st_size < 20:
+        return False, f"SRT missing or empty ({srt_path.name})"
+    fname = srt_path.name
+    parent_name = srt_path.parent.name
+    if lang_code not in fname and parent_name != lang_code:
+        return False, f"SRT language mismatch: '{fname}' (dir '{parent_name}') does not belong to {lang_code}"
+    if role == "long" and (fname.startswith("short_hook_") or fname.startswith("detail_")):
+        return False, f"Role mismatch: refusing to upload Short SRT '{fname}' onto Long video"
+    if role == "hook" and not fname.startswith("short_hook_"):
+        return False, f"Role mismatch: expected 'short_hook_*.srt' for Hook Short, got '{fname}'"
+    if role.startswith("detail_") and not fname.startswith(f"{role}_"):
+        return False, f"Role mismatch: expected '{role}_*.srt' for {role}, got '{fname}'"
+
+    txt = srt_path.read_text(encoding="utf-8", errors="ignore")
+    if not _SRT_TS_RE.search(txt):
+        return False, f"Invalid SRT format (no timestamp cues found in '{fname}')"
+    if lang_code in _SCRIPT_RANGES_BY_LANG:
+        pat, script_name = _SCRIPT_RANGES_BY_LANG[lang_code]
+        hits = re.findall(pat, txt)
+        if len(hits) < 6:
+            return False, f"Wrong-script SRT blocked for {lang_code}: expected {script_name} characters in '{fname}' (found {len(hits)})"
+    return True, "ok"
+
+
+def validate_studio_audio_file(audio_path: Path, lang_code: str, role: str) -> Tuple[bool, str]:
+    """Strictly validates a dubbed `.m4a` file matches `lang_code` and `role` before uploading."""
+    if not audio_path.is_file() or audio_path.stat().st_size < 4096:
+        return False, f"Audio file missing or too small ({audio_path.name})"
+    fname = audio_path.name
+    parent_name = audio_path.parent.name
+    if lang_code not in fname and parent_name != lang_code:
+        return False, f"Audio language mismatch: '{fname}' (dir '{parent_name}') does not belong to {lang_code}"
+    if role == "long" and (fname.startswith("short_hook_") or fname.startswith("detail_")):
+        return False, f"Role mismatch: refusing to upload Short audio '{fname}' onto Long video"
+    if role == "hook" and not fname.startswith("short_hook_"):
+        return False, f"Role mismatch: expected 'short_hook_*.m4a' for Hook Short, got '{fname}'"
+    if role.startswith("detail_") and not fname.startswith(f"{role}_"):
+        return False, f"Role mismatch: expected '{role}_*.m4a' for {role}, got '{fname}'"
+    return True, "ok"
+
+
+def validate_studio_thumbnail_file(
+    thumb_path: Path,
+    lang_code: str,
+    role: str,
+    *,
+    is_short: bool,
+    sibling_md5_by_lang: Dict[str, str],
+) -> Tuple[bool, str]:
+    """
+    Strictly validates a localized thumbnail before uploading:
+      - Valid JPEG/PNG image bytes > 4KB.
+      - Belongs to `lang_code` folder/filename and matches `long` (never uploads `thumb_short_*` onto a 16:9 Long video).
+      - Rejects cross-script duplicate thumbnails (e.g. `bn-IN` byte-identical to `mr-IN` / `hi-IN`).
+    """
+    if is_short:
+        return False, "Localized thumbnails are not supported on Shorts in YouTube Studio"
+    if not thumb_path.is_file() or thumb_path.stat().st_size < 4096:
+        return False, f"Thumbnail missing or too small ({thumb_path.name})"
+    fname = thumb_path.name
+    parent_name = thumb_path.parent.name
+    if lang_code not in fname and parent_name != lang_code:
+        return False, f"Thumbnail language mismatch: '{fname}' (dir '{parent_name}') does not belong to {lang_code}"
+    if role == "long" and fname.startswith("thumb_short_"):
+        return False, f"Role mismatch: refusing to upload portrait '{fname}' onto 16:9 Long video"
+    raw_head = thumb_path.read_bytes()[:12]
+    if not (raw_head.startswith(b"\xff\xd8\xff") or raw_head.startswith(b"\x89PNG")):
+        return False, f"Corrupt thumbnail image header in '{fname}'"
+    cur_md5 = hashlib.md5(thumb_path.read_bytes()).hexdigest()
+    for other_lc, other_md5 in sibling_md5_by_lang.items():
+        if other_lc != lang_code and other_md5 == cur_md5:
+            if frozenset({lang_code, other_lc}) not in _SAME_BASE_LANG_PAIRS:
+                return (
+                    False,
+                    f"Blocked duplicate thumbnail for {lang_code}: byte-identical to {other_lc} ('{fname}') — regenerate localized thumbnails first",
+                )
+    return True, "ok"
 
 
 def _resolve_abs_file(raw_path: Any) -> Optional[Path]:
@@ -347,13 +448,19 @@ def upload_pending_studio_dubs(
 
             # Optional / Fallback API Captions pass (uses `youtube.force-ssl` when authorized)
             if run_api_captions and not quota_stopped_api and "subtitle" in allowed_items:
-                pending_sub_langs = [
-                    lc
-                    for lc, t in st_tasks.items()
-                    if not t.get("is_primary")
-                    and (force or t.get("subtitle") in ("pending", "failed"))
-                    and _resolve_abs_file(t.get("srt_path")) is not None
-                ]
+                pending_sub_langs: List[str] = []
+                for lc, t in st_tasks.items():
+                    if t.get("is_primary") or not (force or t.get("subtitle") in ("pending", "failed")):
+                        continue
+                    srt_cand = _resolve_abs_file(t.get("srt_path"))
+                    if srt_cand is None:
+                        continue
+                    s_ok, s_reason = validate_studio_srt_file(srt_cand, lc, role)
+                    if not s_ok:
+                        logger.error("[StudioPreCheck-API] %s %s %s SRT blocked: %s", pid, role, lc, s_reason)
+                        mark_studio_task(pid, role, lc, "subtitle", "failed", note=s_reason, db=database)
+                        continue
+                    pending_sub_langs.append(lc)
                 if pending_sub_langs:
                     _report(10, f"Pushing {len(pending_sub_langs)} .srt caption(s) via YouTube Data API for {vid} ({role})...")
                     sub_plan = dict(plan)
@@ -385,11 +492,20 @@ def upload_pending_studio_dubs(
             if not chrome_ok:
                 continue
 
-            # Collect remaining pending browser tasks for this video
+            # Collect remaining pending browser tasks for this video WITH STRICT PRE-UPLOAD VALIDATION!
+            is_short_v = bool(v_entry.get("is_short"))
+            sibling_thumb_md5: Dict[str, str] = {}
+            if not is_short_v:
+                for _lc_m, _t_m in st_tasks.items():
+                    if _t_m.get("is_primary"):
+                        continue
+                    _th_p = _resolve_abs_file(_t_m.get("thumb_path"))
+                    if _th_p is not None and _th_p.is_file() and _th_p.stat().st_size >= 4096:
+                        sibling_thumb_md5[_lc_m] = hashlib.md5(_th_p.read_bytes()).hexdigest()
+
             lang_jobs: List[Dict[str, Any]] = []
             for lc, t in st_tasks.items():
                 if t.get("is_primary"):
-                    # Ensure legacy manifests that marked primary subtitle "pending" are upgraded cleanly
                     if t.get("subtitle") == "pending":
                         mark_studio_task(pid, role, lc, "subtitle", "auto_default", note="Auto-generated default video language", db=database)
                     continue
@@ -407,10 +523,35 @@ def upload_pending_studio_dubs(
                     and srt_abs is not None
                 )
                 up_th = bool(
-                    "thumbnail" in allowed_items
+                    not is_short_v
+                    and "thumbnail" in allowed_items
                     and (force or t.get("thumbnail") in ("pending", "failed"))
                     and th_abs is not None
                 )
+                if is_short_v and t.get("thumbnail") == "pending":
+                    mark_studio_task(pid, role, lc, "thumbnail", "unavailable", note="Localized Thumbnail not supported on Shorts", db=database)
+
+                if up_aud and aud_abs is not None:
+                    a_ok, a_reason = validate_studio_audio_file(aud_abs, lc, role)
+                    if not a_ok:
+                        logger.error("[StudioPreCheck] %s %s %s audio blocked: %s", pid, role, lc, a_reason)
+                        mark_studio_task(pid, role, lc, "audio", "failed", note=a_reason, db=database)
+                        up_aud = False
+                if up_sub and srt_abs is not None:
+                    s_ok, s_reason = validate_studio_srt_file(srt_abs, lc, role)
+                    if not s_ok:
+                        logger.error("[StudioPreCheck] %s %s %s SRT blocked: %s", pid, role, lc, s_reason)
+                        mark_studio_task(pid, role, lc, "subtitle", "failed", note=s_reason, db=database)
+                        up_sub = False
+                if up_th and th_abs is not None:
+                    t_ok, t_reason = validate_studio_thumbnail_file(
+                        th_abs, lc, role, is_short=is_short_v, sibling_md5_by_lang=sibling_thumb_md5
+                    )
+                    if not t_ok:
+                        logger.error("[StudioPreCheck] %s %s %s thumbnail blocked: %s", pid, role, lc, t_reason)
+                        mark_studio_task(pid, role, lc, "thumbnail", "failed", note=t_reason, db=database)
+                        up_th = False
+
                 if not (up_aud or up_sub or up_th):
                     continue
                 lang_jobs.append(
@@ -427,7 +568,6 @@ def upload_pending_studio_dubs(
                     }
                 )
 
-            is_short_v = bool(v_entry.get("is_short"))
             long_vid_for_short = ""
             long_title_for_short = str(a1_raw.get("selected_title") or rec.get("topic") or "").strip()
             want_rel_link = False

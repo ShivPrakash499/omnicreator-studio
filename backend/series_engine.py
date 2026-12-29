@@ -32,6 +32,8 @@ from backend.config import (
     REASONING_FALLBACK_MODEL,
     SCRIPT_FRONTIER_MODEL,
     STRICT_ENGLISH_NO_FOREIGN_TEXT_RULE,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_flow_nano_banana_models,
@@ -447,6 +449,8 @@ def generate_series_bible_and_cast(
                 characters=locked_chars,
                 episode_summaries=[],
             )
+    except ModelUnavailableError:
+        raise
     except Exception as exc:
         logger.info("Series Bible LLM generation fell back to genre baseline: %s", exc)
 

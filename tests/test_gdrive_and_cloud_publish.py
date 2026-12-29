@@ -174,10 +174,14 @@ class GDriveAndCloudPublishTests(unittest.TestCase):
         r_init = MagicMock(status_code=200, headers={"Location": "https://upload.example/session"})
         r_put = MagicMock(status_code=200)
         r_put.json.return_value = {"id": "new_fid", "size": str(f.stat().st_size), "webViewLink": "https://drive/new"}
+        fake_sess = MagicMock()
+        fake_sess.__enter__.return_value = fake_sess
+        fake_sess.__exit__.return_value = False
+        fake_sess.request.return_value = r_init
+        fake_sess.put.return_value = r_put
         with (
             patch.object(gd, "_find_existing_drive_file", return_value=None),
-            patch.object(gd.requests, "request", return_value=r_init),
-            patch.object(gd.requests, "put", return_value=r_put),
+            patch.object(gd.requests, "Session", return_value=fake_sess),
         ):
             res_up = gd.upload_file_to_gdrive("tok", f, f.name, "parent_1")
         self.assertFalse(res_up["skipped"])
@@ -274,13 +278,139 @@ class GDriveAndCloudPublishTests(unittest.TestCase):
         self.assertIn("dubs/dub_manifest.json", rel_keys)
         self.assertIn("publish/publish_manifest.json", rel_keys)
 
-    def test_meta_cloud_pull_and_fallback(self) -> None:
+    def test_gdrive_credentials_refresh_when_expiry_missing_and_persists_expiry(self) -> None:
+        import datetime as _dt
+
+        self.db.save_oauth_token(
+            gd.GDRIVE_OAUTH_PROVIDER,
+            {
+                "token": "stale_tok",
+                "access_token": "stale_tok",
+                "refresh_token": "valid_rt",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "client_id": "cid",
+                "client_secret": "csec",
+                "scopes": gd.GDRIVE_SCOPES,
+            },
+            account_email="shiv@example.com",
+            channel_id="gdrive_root",
+            channel_title="Shiv",
+            scopes=gd.GDRIVE_SCOPES,
+        )
+
+        def _fake_refresh(self_creds, _req):
+            self_creds.token = "fresh_tok_123"
+            self_creds.expiry = _dt.datetime(2030, 1, 1, 12, 0, 0)
+
+        with patch.object(gd.Credentials, "refresh", autospec=True, side_effect=_fake_refresh) as m_ref:
+            creds = gd.get_gdrive_credentials(self.db)
+
+        self.assertEqual(m_ref.call_count, 1)
+        self.assertIsNotNone(creds)
+        self.assertEqual(creds.token, "fresh_tok_123")
+        saved = self.db.get_oauth_token(gd.GDRIVE_OAUTH_PROVIDER) or {}
+        self.assertEqual(saved["token_dict"]["token"], "fresh_tok_123")
+        self.assertEqual(saved["token_dict"]["expiry"], "2030-01-01T12:00:00")
+
+    def test_ensure_media_file_on_gdrive_on_demand_and_parallel_merge(self) -> None:
+        rec = _seed_project(self.db, self.tmp_path, with_backup=False)
+        pid = rec["id"]
+        v16 = Path(rec["agent3_data"]["video_16x9_path"])
+        v9 = Path(rec["agent3_data"]["video_9x16_shorts_path"])
+        fake_creds = MagicMock(token="tok_live")
+
+        def _fake_up(_tok, lp, fn, _pid, mime_type=None, progress_cb=None):
+            time.sleep(0.05)
+            return {
+                "file_id": f"fid_{fn}",
+                "name": fn,
+                "size": Path(lp).stat().st_size,
+                "web_view_link": f"https://drive/{fn}",
+                "skipped": False,
+            }
+
+        with (
+            patch.object(gd, "get_gdrive_credentials", return_value=fake_creds),
+            patch.object(gd, "ensure_gdrive_root_folder", return_value=("root_1", "https://drive/root_1")),
+            patch.object(gd, "_find_or_create_drive_folder", side_effect=lambda _t, name, parent_id=None: f"fld_{name}"),
+            patch.object(gd, "upload_file_to_gdrive", side_effect=_fake_up) as m_up,
+        ):
+            t1 = threading.Thread(target=gd.ensure_media_file_on_gdrive, args=(pid, v16, rec), kwargs={"db": self.db})
+            t2 = threading.Thread(target=gd.ensure_media_file_on_gdrive, args=(pid, v9, rec), kwargs={"db": self.db})
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+
+            self.assertEqual(m_up.call_count, 2)
+            # Second call with valid remote metadata skips re-uploading
+            r_meta = MagicMock(status_code=200)
+            r_meta.json.return_value = {"id": f"fid_{v9.name}", "size": str(v9.stat().st_size), "trashed": False, "webViewLink": "https://drive/v9"}
+            with patch.object(gd.requests, "get", return_value=r_meta):
+                res_skip = gd.ensure_media_file_on_gdrive(pid, v9, rec, db=self.db)
+            self.assertTrue(res_skip["skipped"])
+            self.assertEqual(m_up.call_count, 2)
+
+        updated = self.db.get_project(pid) or {}
+        gd_files = (((updated.get("agent3_data") or {}).get("cloud_backup") or {}).get("gdrive") or {}).get("files") or {}
+        self.assertIn("renders/OMNI_FINAL_16x9_1080p.mp4", gd_files)
+        self.assertIn("renders/OMNI_SHORTS_9x16.mp4", gd_files)
+
+    def test_temporary_gdrive_public_url_uuid_fallback_and_revoke(self) -> None:
+        self.assertGreaterEqual(gd.GDRIVE_MAX_DIRECT_PULL_BYTES, 1000 * 1024 * 1024)
+        fake_creds = MagicMock(token="tok_g")
+        r_perm = MagicMock(status_code=200)
+        r_perm.json.return_value = {"id": "perm_any"}
+        r_del = MagicMock(status_code=204)
+
+        html_page = b'<form action="https://drive.usercontent.google.com/download"><input name="confirm" value="t"><input name="uuid" value="abc-uuid-123"></form>'
+
+        def _make_probe(status_code: int, ctype: str, body: bytes = b"") -> MagicMock:
+            cm = MagicMock()
+            cm.__enter__.return_value = cm
+            cm.__exit__.return_value = False
+            cm.status_code = status_code
+            cm.headers = {"Content-Type": ctype}
+            cm.iter_content.return_value = [body] if body else []
+            return cm
+
+        with (
+            patch.object(gd, "get_gdrive_credentials", return_value=fake_creds),
+            patch.object(gd.requests, "post", return_value=r_perm),
+            patch.object(
+                gd.requests,
+                "get",
+                side_effect=[_make_probe(200, "text/html; charset=utf-8", html_page), _make_probe(206, "video/mp4")],
+            ),
+            patch.object(gd.requests, "delete", return_value=r_del) as m_del,
+        ):
+            with gd.temporary_gdrive_public_url("fid_550mb", db=self.db) as url:
+                self.assertIn("uuid=abc-uuid-123", url)
+                self.assertIn("confirm=t", url)
+
+        self.assertEqual(m_del.call_count, 1)
+        self.assertIn("/files/fid_550mb/permissions/perm_any", m_del.call_args.args[0])
+
+    def test_meta_cloud_pull_only_no_binary_fallback(self) -> None:
         vpath = self.tmp_path / "reel.mp4"
         vpath.write_bytes(b"X" * 16384)
 
+        # Calling without cloud_video_url must fail immediately on all 3 formats
+        with self.assertRaises(mp.MetaPublishError):
+            mp.publish_facebook_long_video(page_id="pg1", page_access_token="tok1", video_path=vpath, title="No URL")
+        with self.assertRaises(mp.MetaPublishError):
+            mp.publish_facebook_reel(page_id="pg1", page_access_token="tok1", video_path=vpath, description="No URL")
+        with self.assertRaises(mp.MetaPublishError):
+            mp.publish_instagram_reel(ig_user_id="ig1", access_token="tok1", video_path=vpath, caption="No URL")
+
         ok_pull = MagicMock(status_code=200)
         ok_pull.json.return_value = {"id": "fb_vid_1"}
-        with patch.object(mp.requests, "post", return_value=ok_pull) as m_post:
+        ok_stat = MagicMock(status_code=200)
+        ok_stat.json.return_value = {"status": {"uploading_phase": {"status": "complete"}, "video_status": "processing"}}
+        with (
+            patch.object(mp.requests, "post", return_value=ok_pull) as m_post,
+            patch.object(mp.requests, "get", return_value=ok_stat),
+        ):
             r_long = mp.publish_facebook_long_video(
                 page_id="pg1",
                 page_access_token="tok1",
@@ -311,10 +441,18 @@ class GDriveAndCloudPublishTests(unittest.TestCase):
 
         r_ig_fail = MagicMock(status_code=400, text='{"error":{"message":"bad url"}}')
         r_ig_fail.json.return_value = {"error": {"message": "bad url"}}
+        with patch.object(mp.requests, "post", return_value=r_ig_fail):
+            with self.assertRaises(mp.MetaPublishError):
+                mp.publish_instagram_reel(
+                    ig_user_id="ig1",
+                    access_token="tok1",
+                    video_path=vpath,
+                    caption="Test IG",
+                    cloud_video_url="https://bad.url/x.mp4",
+                )
+
         r_ig_create = MagicMock(status_code=200)
-        r_ig_create.json.return_value = {"id": "c1", "uri": "https://rupload.facebook.com/ig1"}
-        r_ig_up = MagicMock(status_code=200)
-        r_ig_up.json.return_value = {"success": True}
+        r_ig_create.json.return_value = {"id": "c1"}
         r_ig_stat = MagicMock(status_code=200)
         r_ig_stat.json.return_value = {"status_code": "FINISHED"}
         r_ig_pub = MagicMock(status_code=200)
@@ -322,17 +460,17 @@ class GDriveAndCloudPublishTests(unittest.TestCase):
         r_ig_perm = MagicMock(status_code=200)
         r_ig_perm.json.return_value = {"permalink": "https://instagram.com/reel/ig_m1/"}
         with (
-            patch.object(mp.requests, "post", side_effect=[r_ig_fail, r_ig_create, r_ig_up, r_ig_pub]),
+            patch.object(mp.requests, "post", side_effect=[r_ig_create, r_ig_pub]),
             patch.object(mp.requests, "get", side_effect=[r_ig_stat, r_ig_perm]),
         ):
             r_ig = mp.publish_instagram_reel(
                 ig_user_id="ig1",
                 access_token="tok1",
-                video_path=vpath,
+                video_path=None,
                 caption="Test IG",
-                cloud_video_url="https://bad.url/x.mp4",
+                cloud_video_url="https://drive.usercontent.google.com/download?id=fid1&export=download&confirm=t",
             )
-        self.assertEqual(r_ig["upload_method"], "binary")
+        self.assertEqual(r_ig["upload_method"], "cloud_pull")
         self.assertEqual(r_ig["media_id"], "ig_m1")
 
     def test_youtube_chunk_size_and_cloud_stream_upload(self) -> None:

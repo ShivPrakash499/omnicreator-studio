@@ -28,6 +28,8 @@ import imageio_ffmpeg
 
 from backend.config import (
     FAST_AGENT_MODEL,
+    FRONTIER_LLM_MODEL,
+    ModelUnavailableError,
     OmniStudioConfig,
     call_interaction_with_fallback,
     get_fast_models_chain,
@@ -660,29 +662,17 @@ def build_progressive_blueprint_edit_prompt(
 
     if step_index <= 0:
         return (
-            f"Ultra-clean {ar_lbl} photorealistic 3D engineering explainer frame. "
-            f"Elevated three-quarter hero view of a single crisp {domain_lbl} representing '{agent1.topic}' "
-            f"(scene detail: {subject_desc}), resting centered on a vivid royal-cobalt architectural blueprint mat (#1B4F91) "
-            f"with fine white millimeter grid lines and delicate CAD schematic line drawings printed on the mat. "
-            f"Clean neutral light slate-gray studio horizon backdrop above the blueprint mat, soft crisp overhead studio lighting, "
-            f"sharp metallic bevels. STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO arrows, ZERO dark UI panels, ZERO people."
+            f"Photorealistic {ar_lbl} 3D engineering close-up of a {domain_lbl} representing '{agent1.topic}' "
+            f"({subject_desc}) in its authentic industrial environment, crisp studio rim lighting, sharp metallic detail, shallow depth of field."
         )
     if step_index == 1:
         return (
-            f"EDIT THIS EXACT IMAGE — keep the exact same camera angle, exact same hero object footprint, studio horizon backdrop, "
-            f"and royal-cobalt CAD blueprint grid mat pixel-locked! "
-            f"Make the outer metallic housing/shell semi-transparent frosted glass so the internal moving mechanism is clearly visible "
-            f"({subject_desc}). Highlight the core bottleneck, friction, heat, or stress zone in vivid glowing orange-red "
-            f"with delicate directional orange energy/heat arrows drifting outward. "
-            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO UI boxes."
+            f"Keep the exact same camera angle and hero mechanism pixel-locked, making the outer shell translucent frosted glass "
+            f"to expose the internal mechanism ({subject_desc}) with warm amber-orange glow highlighting the active stress zone."
         )
     return (
-        f"EDIT THIS EXACT IMAGE — keep the exact same camera angle, exact same hero object footprint, studio horizon backdrop, "
-        f"and royal-cobalt CAD blueprint grid mat pixel-locked! "
-        f"Keep the translucent frosted cutaway open and transform the congested orange-red area into sleek parallel "
-        f"luminous electric-cyan (#00D8FF) cooling, energy, or high-speed data flow pathways moving smoothly through the mechanism "
-        f"({subject_desc}). Replace the harsh orange bottleneck glow with cool crisp cyan highlights. "
-        f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO UI boxes."
+        f"Keep the exact same camera angle and translucent cutaway pixel-locked, transforming the internal mechanism "
+        f"into smooth luminous electric-cyan (#00D8FF) cooling and high-speed flow pathways ({subject_desc})."
     )
 
 
@@ -755,6 +745,18 @@ def generate_progressive_blueprint_chain(
     return results
 
 
+def _clean_positive_visual_subject(raw_text: str, fallback: str, max_words: int = 30) -> str:
+    """Strips negative clauses ('zero...', 'no...', 'never...') and trims to a crisp positive photographic subject."""
+    txt = re.sub(r"\s+", " ", str(raw_text or fallback or "").strip())
+    # Remove trailing negative clauses like "Zero people, zero hands." or "STRICTLY ZERO ..."
+    txt = re.split(r"(?i)\b(?:strictly\s+zero|zero\s+(?:text|people|hands|letters|words|boxes|blue|logos|watermarks)|never\s+show|no\s+on-screen\s+text)\b", txt)[0]
+    txt = txt.strip(" ,;:-.")
+    words = txt.split()
+    if len(words) > max_words:
+        txt = " ".join(words[:max_words]).rstrip(" ,;:-.")
+    return txt or fallback
+
+
 def _build_scenic_backdrop_prompt(
     scene: SceneClipSpec,
     agent1: Agent1Output,
@@ -762,81 +764,58 @@ def _build_scenic_backdrop_prompt(
     *,
     aspect_ratio: str = "16:9",
 ) -> str:
-    """Builds the strictly textless Nano Banana backdrop prompt for a scene (shared by single & batched Flow paths)."""
-    ar_lbl = "9:16 vertical portrait" if (aspect_ratio or "").strip() == "9:16" else "16:9"
+    """Builds a concise 30–45 word purely positive Nano Banana photographic/artistic backdrop prompt."""
+    ar_lbl = "Vertical 9:16" if (aspect_ratio or "").strip() == "9:16" else "Widescreen 16:9"
     ch_theme = str(blueprint.get("channel_visual_theme") or infer_channel_visual_theme(agent1))
     niche_low = f"{agent1.niche or ''} {agent1.topic or ''}".lower()
     is_mythic_devotional = any(
         k in niche_low
         for k in ("religious", "devotional", "mytholog", "mahabharat", "ramayan", "ekadashi", "vaikuntha", "vishnu", "shiva", "krishna", "hanuman", "dharm")
     )
-    title_ref = (getattr(agent1, "selected_title", "") or agent1.topic or "").strip()
-    scene_vis = (scene.visual_prompt_veo_omni or scene.voiceover_text or agent1.topic)[:320]
-    topic_sync = (
-        f"TOPIC & TITLE SYNC (CRITICAL): Video Title: '{title_ref}'. Core Topic: '{agent1.topic}'. "
-        f"Directly and literally depict THIS exact subject in frame: {scene_vis}. "
-        f"NEVER show unrelated generic stock rooms, washed-out bright beige living rooms, or off-topic props. "
+    scene_vis = _clean_positive_visual_subject(
+        scene.visual_prompt_veo_omni or scene.on_screen_callout or agent1.topic,
+        fallback=str(agent1.topic or "cinematic documentary subject"),
+        max_words=28,
     )
     mood = blueprint.get("lighting_mood", "daylight_clear")
     mood_desc = {
-        "daylight_clear": "rich high-contrast cinematic twilight/studio lighting with deep atmospheric shadows",
-        "tropical_overcast": "moody dramatic documentary atmosphere with crisp rim light",
-        "golden_sunset": "rich golden-hour twilight cinema lighting with deep shadow contrast",
-        "indoor_bright": "sleek dark-studio architectural lighting with crisp volumetric rim glow",
-        "tense_night": "cinematic night lighting with glowing architectural highlights",
-    }.get(mood, "sleek dark-cinematic documentary studio lighting with glowing rim highlights")
+        "daylight_clear": "high-contrast twilight cinema lighting, deep atmospheric shadows",
+        "tropical_overcast": "moody documentary atmosphere, crisp rim lighting",
+        "golden_sunset": "warm golden-hour twilight lighting, deep shadow contrast",
+        "indoor_bright": "dark-cinema architectural lighting, crisp volumetric rim glow",
+        "tense_night": "cinematic night lighting, warm glowing highlights",
+    }.get(mood, "dark-cinema documentary lighting, crisp rim highlights")
 
     if is_mythic_devotional:
-        prompt = (
-            f"Rich painterly {ar_lbl} Indian mythic graphic-novel comic artwork (Amar Chitra Katha / epic temple cinema aesthetic) "
-            f"for '{title_ref}'. Scene subject: {scene_vis}. Lighting: divine golden temple glow and volumetric cosmic rays. "
-            f"STRICTLY ZERO text, ZERO speech bubbles, ZERO watermarks, ZERO modern objects."
+        return (
+            f"{ar_lbl} full-bleed 2D hand-inked Amar Chitra Katha watercolor graphic-novel illustration of {scene_vis}, "
+            f"crisp dark ink outlines, luminous gouache shading, divine golden temple light and rich Vedic colors."
         )
-    elif ch_theme == "bytebytego_tech":
-        prompt = (
-            f"Cinematic {ar_lbl} natural real-world & architectural visual scene (ByteByteGo / Fireship / Netflix tech-documentary aesthetic). "
-            f"{topic_sync}"
-            f"Place the subject in its authentic, natural physical or architectural environment and true scale matching THIS exact scene "
-            f"(e.g., real retail payment terminal, subsea fiber-optic ocean floor, dark glass server hall, glowing silicon wafer, satellite link, or urban transit network — "
-            f"NEVER on a blue blueprint mat, cutting pad, gray tabletop, or fixed pedestal!). "
-            f"Lighting: {mood_desc}, with rich dark-cinematic contrast and natural uncluttered negative space so borderless animated overlays pop cleanly. "
-            f"STRICTLY ZERO text, ZERO code letters, ZERO numbers, ZERO people, ZERO faces, ZERO blue blueprint mats, ZERO logos, ZERO watermarks."
+    if ch_theme == "bytebytego_tech":
+        return (
+            f"{ar_lbl} dark-cinema macro documentary photograph of {scene_vis} in its authentic physical setting, "
+            f"{mood_desc}, shallow depth of field, clean atmospheric negative space."
         )
-    elif ch_theme == "wendover_geo":
-        prompt = (
-            f"Cinematic dark-editorial {ar_lbl} documentary visual plate (Wendover Productions / Vox / Netflix documentary aesthetic, "
-            f"rich contrast and deep atmospheric shadows so bold white/amber overlays pop — NEVER washed-out bright daytime haze). "
-            f"{topic_sync}Lighting: {mood_desc}. "
-            f"Compose with clean dark atmospheric negative space along one side for animated map/data overlays. "
-            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO fake map text, ZERO watermarks, ZERO UI boxes."
+    if ch_theme == "wendover_geo":
+        return (
+            f"{ar_lbl} dark-editorial aerial and geographic documentary photograph of {scene_vis}, "
+            f"{mood_desc}, rich natural textures and clean dark negative space."
         )
-    elif ch_theme == "blue3brown_science":
-        prompt = (
-            f"Cinematic {ar_lbl} natural real-world physics & 3D engineering visual scene (Veritasium / Real Engineering / Branch Education documentary aesthetic). "
-            f"{topic_sync}"
-            f"Depict the subject in its true, natural real-world setting, scale, and organic color palette dictated purely by the topic "
-            f"(e.g., real aircraft wing slicing through twilight sky airflow, spacecraft in orbital vacuum above Earth, macro view inside real silicon/copper, ocean wave mechanics, or industrial turbine — "
-            f"NEVER sitting on a blue blueprint mat, cutting pad, gray studio tabletop, or fixed pedestal!). "
-            f"Lighting: {mood_desc}, with rich dark-cinematic contrast and clean uncluttered space for borderless overlays and animated arrows. "
-            f"STRICTLY ZERO text, ZERO labels, ZERO numbers, ZERO blue blueprint mats, ZERO people, ZERO cartoon avatars, ZERO watermarks."
+    if ch_theme == "blue3brown_science":
+        return (
+            f"{ar_lbl} photorealistic physics and engineering documentary photograph of {scene_vis} in its natural environment, "
+            f"{mood_desc}, sharp 35mm optical clarity and shallow depth of field."
         )
-    elif ch_theme == "plain_bagel_finance":
+    if ch_theme == "plain_bagel_finance":
         fin_scene = _MACRO_FINANCE_BACKDROP_SCENES[int(getattr(scene, "scene_index", 1) or 1) % len(_MACRO_FINANCE_BACKDROP_SCENES)]
-        prompt = (
-            f"Editorial cinematic {ar_lbl} financial documentary photograph (The Plain Bagel / Money & Macro aesthetic). "
-            f"Feature real-world tangible financial scenery: {fin_scene}. {topic_sync}"
-            f"Rich deep midnight-slate architectural shadows with crisp emerald and warm gold rim light, "
-            f"shallow depth of field leaving clean negative space for borderless animated charts and figures. "
-            f"Show real money, banks, vaults, and government finance offices — NEVER plain abstract number walls! "
-            f"STRICTLY ZERO text, ZERO readable ticker symbols, ZERO logos, ZERO watermarks."
+        return (
+            f"{ar_lbl} editorial financial documentary photograph of {scene_vis} ({fin_scene}), "
+            f"deep midnight-slate shadows, warm gold and emerald rim lighting, shallow depth of field."
         )
-    else:
-        prompt = (
-            f"Sleek dark-cinematic {ar_lbl} architectural studio visual plate. {topic_sync}"
-            f"Deep studio shadow contrast with crisp volumetric rim light and generous uncluttered space for animated diagrams. "
-            f"STRICTLY ZERO people, ZERO faces, ZERO text, ZERO letters, ZERO watermarks."
-        )
-    return prompt
+    return (
+        f"{ar_lbl} dark-cinema architectural documentary photograph of {scene_vis}, "
+        f"{mood_desc}, shallow depth of field and clean atmospheric negative space."
+    )
 
 
 def generate_threejs_scenic_backdrop(
@@ -1038,17 +1017,67 @@ class FlowBackdropBatchPrefetcher:
             if not pending:
                 return
 
-            from backend.flow_mcp_bridge import DEFAULT_FLOW_MCP_URL, FlowMCPClient, _poll_jobs_until_done
+            from backend.flow_mcp_bridge import (
+                DEFAULT_FLOW_MCP_URL,
+                FlowMCPClient,
+                _poll_jobs_until_done,
+                _save_image_as_png,
+            )
             from backend.config import get_flow_nano_banana_models
 
             client = FlowMCPClient(base_url=(self.flow_mcp_url or "").strip() or DEFAULT_FLOW_MCP_URL)
             if not client.health(timeout=2.0):
                 return  # planners fall back to parallel Vertex/Gemini image calls
 
+            self.flow_used = True
+            remaining_pending = list(pending)
+
+            # Fast Path: Use Flow's built-in Batch Agent (`/api/agent` — instant `insertText` paste,
+            # zero inter-scene pauses, and single Collection ZIP download) when >= 2 plates are needed.
+            if len(remaining_pending) >= 2:
+                try:
+                    batch_prompts = [pr for _g, _p, pr in remaining_pending]
+                    ag_res = client.agent_images(
+                        project=f"{self.project_slug}_ag",
+                        scenes=batch_prompts,
+                        aspect_ratio=self.aspect_ratio,
+                        download_quality="upscaled",
+                        auto_open_project=False,
+                    )
+                    ag_jobs = [j for j in (ag_res.get("jobs") or []) if isinstance(j, dict) and j.get("id")]
+                    if ag_jobs:
+                        fin_ag = _poll_jobs_until_done(
+                            client,
+                            [str(ag_jobs[0]["id"])],
+                            timeout_sec=float(self.max_wait_s),
+                        )
+                        ag_j = fin_ag[0] if fin_ag else {}
+                        ag_files = [Path(str(f)) for f in (ag_j.get("files") or []) if f]
+                        still_missing: List[Tuple[List[SceneClipSpec], Path, str]] = []
+                        for idx_p, (grp, rep_png, pr) in enumerate(remaining_pending):
+                            # `agent_images` names outputs `scene-01.<ext>`, `scene-02.<ext>`, ... in exact 1-based scene order
+                            stem_tag = f"scene-{idx_p + 1:02d}"
+                            matched_fp = next(
+                                (fp for fp in ag_files if fp.exists() and fp.stem.lower().startswith(stem_tag)),
+                                ag_files[idx_p] if (idx_p < len(ag_files) and len(ag_files) == len(remaining_pending) and ag_files[idx_p].exists()) else None,
+                            )
+                            if matched_fp is not None and matched_fp.exists():
+                                _save_image_as_png(matched_fp, rep_png)
+                                self.generated_count += 1
+                                self._fan_out_group(grp, rep_png)
+                            else:
+                                still_missing.append((grp, rep_png, pr))
+                        remaining_pending = still_missing
+                except Exception as ag_exc:
+                    logger.info("Flow Batch Agent prefetch falling back to direct generate: %s", ag_exc)
+
+            if not remaining_pending:
+                return
+
             flow_models = list(get_flow_nano_banana_models(self.nano_banana_tier) or [])
             model_lbl = flow_models[0] if flow_models else ""
             scene_payloads: List[Dict[str, Any]] = []
-            for _grp, _png, prompt in pending:
+            for _grp, _png, prompt in remaining_pending:
                 payload: Dict[str, Any] = {
                     "prompt": prompt,
                     "type": "image",
@@ -1068,29 +1097,27 @@ class FlowBackdropBatchPrefetcher:
             jobs = [j for j in (jobs or []) if isinstance(j, dict) and j.get("id")]
             if not jobs:
                 return
-            self.flow_used = True
             job_to_pending: Dict[str, int] = {}
             for pos, j in enumerate(jobs):
                 p_idx = pos
                 for k in ("scene_index", "index", "scene"):
                     v = j.get(k)
-                    if isinstance(v, int) and 0 <= v < len(pending) and len(jobs) != len(pending):
+                    if isinstance(v, int) and 0 <= v < len(remaining_pending) and len(jobs) != len(remaining_pending):
                         p_idx = v
                         break
-                if p_idx < len(pending):
+                if p_idx < len(remaining_pending):
                     job_to_pending[str(j["id"])] = p_idx
 
             def _on_done(job: Dict[str, Any]) -> None:
                 p_idx = job_to_pending.get(str(job.get("id")))
                 if p_idx is None:
                     return
-                grp, rep_png, _ = pending[p_idx]
+                grp, rep_png, _ = remaining_pending[p_idx]
                 for f_raw in job.get("files") or []:
                     fp = Path(str(f_raw))
                     if fp.exists() and fp.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
                         try:
-                            rep_png.parent.mkdir(parents=True, exist_ok=True)
-                            rep_png.write_bytes(fp.read_bytes())
+                            _save_image_as_png(fp, rep_png)
                             self.generated_count += 1
                         except Exception as exc:
                             logger.debug("Could not save batched backdrop: %s", exc)
@@ -1101,7 +1128,7 @@ class FlowBackdropBatchPrefetcher:
                 client,
                 list(job_to_pending.keys()),
                 on_job_done=_on_done,
-                max_wait_s=self.max_wait_s,
+                timeout_sec=float(self.max_wait_s),
             )
         except Exception as exc:
             logger.warning("Batched Flow backdrop prefetch failed (planners will fall back): %s", exc)
@@ -1209,7 +1236,7 @@ def plan_threejs_scene_blueprint(
                 )
             inter = call_interaction_with_fallback(
                 client,
-                models=get_fast_models_chain(),
+                models=[FRONTIER_LLM_MODEL],
                 max_retries=1,
                 input=prompt,
             )
@@ -1236,6 +1263,8 @@ def plan_threejs_scene_blueprint(
                     if isinstance(parsed.get("tutorial_steps"), list) and len(parsed["tutorial_steps"]) >= 2:
                         bp["tutorial_steps"] = [str(s).strip().upper()[:18] for s in parsed["tutorial_steps"][:3] if str(s).strip()]
                     bp["characters"] = []
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.debug("AI 3D blueprint enrichment fell back to heuristic: %s", exc)
 
@@ -1257,23 +1286,22 @@ def plan_threejs_scene_blueprint(
                     "bytebytego_tech": (
                         "CHANNEL VISUAL IDENTITY: **CoreArc System (Photorealistic 2K Flow Tech Cinema + Borderless Pointer HUD)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.20, vignette: 0.28 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'bytebytego_tech', u); }` — letting the realistic 2K topic-aligned Flow photograph shine vividly!\n"
-                        "- **ULTRA-SIMPLE & RELATABLE (ZERO OPAQUE DARK BOXES OVER PHOTOGRAPHY):** Keep the center realistic 2K Flow subject unobstructed — overlay borderless outlined typography (`helpers.drawCinemaStat`, `helpers.drawMetricPill`, `helpers.drawNaturalText`), glowing pointer lines/targeting rings, or translucent frosted HUD pills (`alpha <= 0.55`). NEVER draw unanchored dotted/crossed-out lines into empty sky or opaque dark boxes hiding the photograph!"
+                        "- **HEADER-FREE DOCUMENTARY FRAME (NO TOP-LEFT `drawCinemaStat` SLIDE BANNERS):** Leave the top-left corner clean and header-free — overlay ONLY 2–3 physically anchored labels (`helpers.drawNaturalText`, `helpers.drawLabeledArrow`, targeting rings, or translucent frosted HUD pills `alpha <= 0.55`) directly on the photographed subject. Only use `drawCinemaStat` if spotlighting one dramatic numeric figure (never for text titles)!"
                     ),
                     "plain_bagel_finance": (
                         "CHANNEL VISUAL IDENTITY: **MacroCurve Finance (The Plain Bagel / Humphrey Yang / Money & Macro)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.22, vignette: 0.28 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'plain_bagel_finance', u); }` — showcasing realistic 2K Flow money, banks, vaults, and architecture clearly behind the curves.\n"
-                        "- Draw glowing animated compound curves, clean axis lines, side-by-side dollar bars, and **background-free** bold dollar counters (`helpers.drawMetricPill` / `helpers.drawCinemaStat` / `helpers.drawNaturalText`) directly over the realistic photograph with ZERO opaque dark boxes."
+                        "- **HEADER-FREE CHARTS & COUNTERS:** Do NOT stamp a top-left `drawCinemaStat` slide header on every frame! Draw glowing animated compound curves, clean axis lines, side-by-side dollar bars, and background-free dollar labels (`helpers.drawNaturalText` / `helpers.drawMetricPill`) directly over the realistic photograph."
                     ),
                     "blue3brown_science": (
                         "CHANNEL VISUAL IDENTITY: **VectorLab 3D (Veritasium / Real Engineering Photorealistic 2K Flow Cinema)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.20, vignette: 0.26 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'blue3brown_science', u); }` — letting the realistic 2K physics/engineering photograph fill the screen vividly!\n"
-                        "- **ULTRA-SIMPLE & RELATABLE (ZERO OPAQUE DARK BOXES):** Anchor pulsing targeting reticles, pointer lines, and borderless/translucent frosted HUD labels (`alpha <= 0.55`) directly to the real object on screen (max 2–3 short everyday labels; NEVER cover the realistic Flow photograph with opaque boxes)."
+                        "- **HEADER-FREE PHYSICAL CUTAWAYS:** Keep the top-left corner clean (no `drawCinemaStat` slide titles!) and anchor pulsing targeting reticles, pointer lines, and 2–3 short labels (`helpers.drawNaturalText` or translucent pills `alpha <= 0.55`) directly onto the real machine or phenomenon."
                     ),
                     "wendover_geo": (
                         "CHANNEL VISUAL IDENTITY: **Meridian Brief (Wendover Productions / RealLifeLore / Vox)**.\n"
                         "- ALWAYS start with `if (helpers.hasBackdrop) { helpers.drawNanoBananaBackdrop(ctx, 1920, 1080, t, u, { scrim: 0.22, vignette: 0.28 }); helpers.drawThreeParallaxLayer(ctx, 1920, 1080, t, u); } else { helpers.drawChannelBackdrop(ctx, 1920, 1080, t, 'wendover_geo', u); }`.\n"
-                        "- **NO OPAQUE BOXES / NO FORMULAS / NO `KEY FACTS` CARDS!** Meridian Brief is a cinematic documentary channel, NOT a bullet-point tutorial! NEVER call `helpers.drawBulletPanel`, `helpers.drawFormulaCard`, or dark boxed containers.\n"
-                        "- Let the **FULL-BLEED Real Natural Earth Vector Map** (`helpers.drawWorldMapStage(ctx, 44, 36, 1832, 948, routes, pins, progress, t, 'wendover_geo', { region, highlightCountries, highlightStates, zoomFrom: 1.0, zoomTo: 1.16 })`) OR the **FULL-BLEED 2K Flow/Nano Banana photograph** fill 85–95% of the frame, and overlay **BIG, BOLD, BACKGROUND-FREE documentary typography** with `helpers.drawCinemaStat(ctx, x, y, '14 DAYS FASTER', 'ASIA TO EUROPE SHORTCUT', '#f59e0b', progress, 'left')` + `helpers.drawNaturalText(...)` + sleek glowing animated arrows/bars!"
+                        "- **NO OPAQUE BOXES / NO FORMULAS / NO PER-SCENE TOP-LEFT SLIDE HEADERS!** Let the FULL-BLEED Real Natural Earth Vector Map (`helpers.drawWorldMapStage(...)`) OR the FULL-BLEED 2K Flow photograph fill 85–95% of the frame, with 2–3 physically anchored labels (`helpers.drawNaturalText`, `helpers.drawLabeledArrow`) directly on the map/scene. Reserve `helpers.drawCinemaStat` strictly for at most 1–2 genuine numeric shocks (like `'2,950 FT DEEP'`), NEVER as a text title like `'MOVING SEABED'` on every frame!"
                     ),
                 }
                 js_prompt = (
@@ -1360,7 +1388,7 @@ def plan_threejs_scene_blueprint(
                         try:
                             inter_fix = call_interaction_with_fallback(
                                 client,
-                                models=get_fast_models_chain(),
+                                models=[FRONTIER_LLM_MODEL],
                                 max_retries=1,
                                 input=fix_prompt,
                             )
@@ -1372,12 +1400,16 @@ def plan_threejs_scene_blueprint(
                             if fixed_code and _validate_canvas_js_syntax(fixed_code)[0]:
                                 js_code = fixed_code
                                 syn_ok = True
+                        except ModelUnavailableError:
+                            raise
                         except Exception:
                             pass
                     if syn_ok:
                         bp["custom_canvas_js"] = js_code
                 else:
                     bp["custom_scene_js"] = js_code
+        except ModelUnavailableError:
+            raise
         except Exception as exc:
             logger.debug("Optional custom scene JS generation skipped: %s", exc)
 
@@ -1724,6 +1756,21 @@ def run_threejs_batch_pipeline(
                 spec["backdrop_image_path"] = str(gen_bd)
                 with state_lock:
                     summary["backdrops_generated"].append(s_idx)
+        # Guaranteed 2K Backdrop Inheritance: if any scene lacks its own plate (e.g. chapter reuse gap
+        # or transient timeout), inherit the closest generated `scene_XXX_backdrop.png` so no frame
+        # ever falls back to `drawChannelBackdrop`'s flat dark dot-grid!
+        if use_nanobanana_backdrops and not spec.get("backdrop_image_path"):
+            existing_bds = sorted(
+                p for p in custom_dir.glob("scene_*_backdrop.png")
+                if p.exists() and p.stat().st_size > 12000
+            )
+            if existing_bds:
+                def _bd_dist(p: Path) -> int:
+                    m_i = re.search(r"scene_(\d+)_backdrop", p.name)
+                    return abs(int(m_i.group(1)) - s_idx) if m_i else 9999
+
+                nearest_bd = min(existing_bds, key=_bd_dist)
+                spec["backdrop_image_path"] = str(nearest_bd)
         return sc, spec
 
     def _render_one(sc: SceneClipSpec, spec: Dict[str, Any]) -> Tuple[int, Path, Path]:

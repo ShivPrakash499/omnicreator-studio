@@ -309,7 +309,10 @@ def _build_studio_tasks(dub_man: Dict[str, Any], role: str, plan: Dict[str, Any]
             "thumb_path": str(thumb_p or ""),
         }
         for item, key in (("audio", "audio_path"), ("subtitle", "srt_path"), ("thumbnail", "thumb_path")):
-            t[item] = "pending" if (t[key] and Path(t[key]).is_file()) else "missing"
+            if item == "thumbnail" and role != "long":
+                t[item] = "unavailable"
+            else:
+                t[item] = "pending" if (t[key] and Path(t[key]).is_file()) else "missing"
         tasks[code] = t
     primary = plan.get("primary_code") or ""
     prim_caps = dub_man.get("primary_captions") or {}
@@ -560,7 +563,25 @@ def publish_project_everywhere(
             raise
         return {"ok": False, "project_id": project_id, "error": str(exc)[:500], "videos": videos}
 
-    database.update_project_stage(project_id, status="Published", current_step=4)
+    primary_vid = next((v for v in videos if v.get("role") in ("long", SHORT_ROLE_MAIN)), videos[0] if videos else {})
+    database.update_project_stage(
+        project_id,
+        status="Published",
+        current_step=4,
+        youtube_video_id=str(rec.get("youtube_video_id") or primary_vid.get("video_id") or "") or None,
+        youtube_url=str(rec.get("youtube_url") or primary_vid.get("watch_url") or "") or None,
+    )
+    if ch_id:
+        try:
+            topic_low = str(rec.get("topic") or "").strip().lower()
+            for td in database.list_channel_todos(ch_id):
+                if td.get("status") != "done" and (
+                    td.get("project_id") == project_id
+                    or (topic_low and str(td.get("title") or "").strip().lower() == topic_low)
+                ):
+                    database.update_channel_todo_status(td["id"], "done", project_id=project_id)
+        except Exception:
+            pass
     pub_man.pop("last_error", None)
     save_publish_manifest(proj_dir, pub_man)
     return {"ok": True, "project_id": project_id, "videos": videos}

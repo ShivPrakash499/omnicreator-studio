@@ -139,7 +139,8 @@ class ChannelPolicyTests(unittest.TestCase):
         self.assertEqual(ind["region"], "IN")
         self.assertEqual(ind["primary_code"], "hi-IN")
         self.assertEqual(ind["targets"], ["ta-IN", "te-IN", "bn-IN", "mr-IN", "kn-IN"])
-        self.assertEqual(GLOBAL_DUB_LANGUAGES["kn-IN"]["edge_voice"], "kn-IN-GaganNeural")
+        self.assertEqual(GLOBAL_DUB_LANGUAGES["kn-IN"]["gemini_voice"], "Orus")
+        self.assertNotIn("edge_voice", GLOBAL_DUB_LANGUAGES["kn-IN"])
 
 
 class LongAndShortsDubTests(unittest.TestCase):
@@ -155,26 +156,33 @@ class LongAndShortsDubTests(unittest.TestCase):
         a1, a2, a3 = _models(self.root, intro=1.0)
         pre = {"de-DE": {"title": "Wie Batterien funktionieren", "description": "00:00 Intro", "short_hook": "Dein Akku hat ein Geheimnis!",
                          "thumbnail_headline": "AKKU GEHEIMNIS", "thumbnail_badge": "", "scene_texts": {"1": "Szene eins.", "2": "Szene zwei.", "3": "Szene drei."}}}
-        man = generate_multilang_dub_pack("p1", a1, a2, a3, ["de-DE"], generate_thumbnails=False, offline_tts_only=True,
-                                          pretranslated_by_lang=pre, config=self.cfg)
-        ent = man["languages"]["de-DE"]
-        self.assertTrue(ent["intro_synced"])
-        self.assertAlmostEqual(_probe_sec(Path(ent["m4a_path"])), 10.0, delta=0.15)
-        cues = parse_srt_cues(Path(ent["srt_path"]))
-        self.assertEqual(cues[0][2], "Szene eins.")
-        self.assertAlmostEqual(cues[1][0], 4.0, delta=0.05)  # scene 2 starts after 3s scene + 1s intro
-        self.assertAlmostEqual(cues[2][0], 7.0, delta=0.05)
-        self.assertEqual(ent["short_hook"], "Dein Akku hat ein Geheimnis!")
 
-        tl = compute_long_scene_timeline(a2, a3, fps=24)
-        self.assertAlmostEqual(tl[1][1], 4.0, delta=0.01)
+        def _fake_gem_tts(text, out_wav, **kw):
+            _wav(Path(out_wav), 2.8, freq=260.0)
+            return 2.8, "gemini_tts(gemini-3.8-flash-tts:Charon)"
 
-        shorts = generate_shorts_dub_pack(a1, a3, man, ["de-DE"], offline_tts_only=True)
-        hook = shorts["hook"]["de-DE"]
-        self.assertAlmostEqual(_probe_sec(Path(hook["m4a_path"])), 4.0, delta=0.15)
-        det = shorts["detail_1"]["de-DE"]
-        self.assertAlmostEqual(_probe_sec(Path(det["m4a_path"])), 2.5, delta=0.15)
-        self.assertTrue(Path(det["srt_path"]).is_file())
+        with patch("backend.multilang_dubbing.synthesize_gemini_tts_wav", side_effect=_fake_gem_tts):
+            man = generate_multilang_dub_pack("p1", a1, a2, a3, ["de-DE"], generate_thumbnails=False,
+                                              pretranslated_by_lang=pre, config=self.cfg)
+            ent = man["languages"]["de-DE"]
+            self.assertTrue(ent["intro_synced"])
+            self.assertTrue(ent["voice_engine"].startswith("gemini_tts(gemini-3.8-flash-tts"))
+            self.assertAlmostEqual(_probe_sec(Path(ent["m4a_path"])), 10.0, delta=0.15)
+            cues = parse_srt_cues(Path(ent["srt_path"]))
+            self.assertEqual(cues[0][2], "Szene eins.")
+            self.assertAlmostEqual(cues[1][0], 4.0, delta=0.05)  # scene 2 starts after 3s scene + 1s intro
+            self.assertAlmostEqual(cues[2][0], 7.0, delta=0.05)
+            self.assertEqual(ent["short_hook"], "Dein Akku hat ein Geheimnis!")
+
+            tl = compute_long_scene_timeline(a2, a3, fps=24)
+            self.assertAlmostEqual(tl[1][1], 4.0, delta=0.01)
+
+            shorts = generate_shorts_dub_pack(a1, a3, man, ["de-DE"], config=self.cfg)
+            hook = shorts["hook"]["de-DE"]
+            self.assertAlmostEqual(_probe_sec(Path(hook["m4a_path"])), 4.0, delta=0.15)
+            det = shorts["detail_1"]["de-DE"]
+            self.assertAlmostEqual(_probe_sec(Path(det["m4a_path"])), 2.5, delta=0.15)
+            self.assertTrue(Path(det["srt_path"]).is_file())
 
     def test_slice_srt_window_retimes_cues(self) -> None:
         src = write_dub_srt_file([(0.0, 3.0, "one"), (4.0, 7.0, "two")], self.root / "a.srt")
@@ -324,7 +332,10 @@ class PublishAllTests(unittest.TestCase):
             calls.append(("ig_reel", kw["caption"][:20]))
             return {"ok": True, "media_id": f"igr_{len(calls)}", "permalink": f"https://ig.com/reel/{len(calls)}"}
 
+        from contextlib import nullcontext
+
         with (
+            patch("storage.gdrive_sync.resolve_cloud_pull_url_for_media", side_effect=lambda *a, **kw: nullcontext("https://drive.usercontent.google.com/download?id=dummy&export=download&confirm=t")),
             patch("backend.meta_publisher.publish_facebook_long_video", side_effect=_fake_fb_long),
             patch("backend.meta_publisher.publish_facebook_reel", side_effect=_fake_fb_reel),
             patch("backend.meta_publisher.publish_instagram_reel", side_effect=_fake_ig_reel),
