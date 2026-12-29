@@ -3,25 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OmniCreator Studio — Locked Agent &amp; Model Map (Produce + Publish)</title>
+<title>OmniCreator Studio — Full Agent, Model, Fallback &amp; Audio Architecture Map</title>
 <style>
   :root{
     --bg:#0b0f17; --panel:#121826; --panel2:#182033; --line:#26314a; --txt:#e6ebf5; --mut:#93a0b8;
     --neon:#3b82f6; --flash:#22d3ee; --flow:#f59e0b; --audio:#ec4899;
-    --none:#64748b; --dorm:#ef4444; --ok:#22c55e;
+    --bridge:#a855f7; --none:#64748b; --dorm:#ef4444; --ok:#22c55e;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--txt);font:14.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
   a{color:#93c5fd}
-  header{padding:28px 32px 18px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#121a2c,#0b0f17)}
-  header h1{margin:0 0 6px;font-size:26px}
-  header p{margin:0;color:var(--mut)}
-  nav{position:sticky;top:0;z-index:10;background:#0b0f17ee;backdrop-filter:blur(6px);border-bottom:1px solid var(--line);padding:10px 32px;display:flex;gap:8px;flex-wrap:wrap}
+  header{padding:28px 32px 20px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#121c30,#0b0f17)}
+  header h1{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}
+  header p{margin:0;color:var(--mut);max-width:1100px}
+  nav{position:sticky;top:0;z-index:10;background:#0b0f17ee;backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:10px 32px;display:flex;gap:8px;flex-wrap:wrap}
   nav a{padding:6px 12px;border:1px solid var(--line);border-radius:999px;text-decoration:none;color:var(--txt);font-size:13px}
-  nav a:hover{background:var(--panel2)}
-  main{padding:24px 32px 80px;max-width:1500px;margin:0 auto}
-  section{margin:0 0 44px}
-  h2{font-size:21px;margin:0 0 6px;padding-top:8px}
+  nav a:hover{background:var(--panel2);border-color:#3b4d74}
+  main{padding:24px 32px 80px;max-width:1520px;margin:0 auto}
+  section{margin:0 0 46px;scroll-margin-top:64px}
+  h2{font-size:21px;margin:0 0 6px;padding-top:6px}
   h3{font-size:16px;margin:18px 0 8px}
   .sub{color:var(--mut);margin:0 0 16px}
   .chip{display:inline-block;padding:2px 9px;margin:2px 3px 2px 0;border-radius:999px;font-size:12px;font-weight:600;border:1px solid;white-space:nowrap}
@@ -29,144 +29,235 @@
   .c-flash{color:var(--flash);border-color:var(--flash);background:#22d3ee17}
   .c-flow{color:#fcd34d;border-color:var(--flow);background:#f59e0b1a}
   .c-audio{color:#f9a8d4;border-color:var(--audio);background:#ec48991a}
+  .c-bridge{color:#d8b4fe;border-color:var(--bridge);background:#a855f724}
   .c-none{color:#cbd5e1;border-color:var(--none);background:#64748b22}
   .c-ok{color:#86efac;border-color:var(--ok);background:#22c55e1a}
   .c-dorm{color:#fca5a5;border-color:var(--dorm);background:#ef44441a;border-style:dashed}
   .legend{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
   .arch{display:flex;flex-direction:column;gap:0}
-  .layer{display:grid;grid-template-columns:190px 1fr;gap:14px;align-items:stretch}
+  .layer{display:grid;grid-template-columns:205px 1fr;gap:14px;align-items:stretch}
+  @media(max-width:860px){.layer{grid-template-columns:1fr}.down{margin-left:0!important}}
   .layer .lbl{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;font-weight:700;display:flex;flex-direction:column;justify-content:center}
-  .layer .lbl small{font-weight:400;color:var(--mut)}
+  .layer .lbl small{font-weight:400;color:var(--mut);margin-top:2px}
   .boxes{display:flex;flex-wrap:wrap;gap:10px}
-  .box{flex:1 1 210px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--none);border-radius:12px;padding:10px 12px}
+  .box{flex:1 1 220px;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--none);border-radius:12px;padding:11px 13px}
   .box b{display:block;margin-bottom:4px}
   .box .d{color:var(--mut);font-size:12.5px;margin-bottom:6px}
   .b-neon{border-left-color:var(--neon)} .b-flash{border-left-color:var(--flash)}
   .b-flow{border-left-color:var(--flow)} .b-audio{border-left-color:var(--audio)}
-  .b-none{border-left-color:var(--none)} .b-ok{border-left-color:var(--ok)}
-  .b-dorm{border-left-color:var(--dorm);border-style:dashed;opacity:.85}
-  .down{text-align:center;color:var(--mut);font-size:20px;line-height:1;margin:6px 0 6px 190px}
+  .b-bridge{border-left-color:var(--bridge)} .b-none{border-left-color:var(--none)}
+  .b-ok{border-left-color:var(--ok)} .b-dorm{border-left-color:var(--dorm);border-style:dashed}
+  .down{text-align:center;color:var(--mut);font-size:18px;line-height:1.1;margin:7px 0 7px 205px}
   .pipe{position:relative;margin-left:14px;border-left:3px solid var(--line);padding-left:26px}
   .step{position:relative;margin:0 0 14px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
-  .step:before{content:attr(data-n);position:absolute;left:-46px;top:12px;width:34px;height:34px;border-radius:50%;background:var(--panel2);border:2px solid var(--neon);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px}
+  .step:before{content:attr(data-n);position:absolute;left:-46px;top:12px;width:34px;height:34px;border-radius:50%;background:var(--panel2);border:2px solid var(--neon);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:11.5px}
   .step.s-flash:before{border-color:var(--flash)} .step.s-flow:before{border-color:var(--flow)}
-  .step.s-audio:before{border-color:var(--audio)} .step.s-none:before{border-color:var(--none)} .step.s-ok:before{border-color:var(--ok)}
+  .step.s-audio:before{border-color:var(--audio)} .step.s-none:before{border-color:var(--none)}
+  .step.s-ok:before{border-color:var(--ok)} .step.s-bridge:before{border-color:var(--bridge)}
   .step h4{margin:0 0 6px;font-size:15px}
-  .row{display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:13.5px}
+  .row{display:grid;grid-template-columns:150px 1fr;gap:6px 12px;font-size:13.5px}
   .row .k{color:var(--mut)}
-  .par{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
-  .par span{font-size:11.5px;background:#0e1422;border:1px dashed var(--line);border-radius:8px;padding:3px 8px;color:var(--mut)}
-  .fork{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px}
-  @media(max-width:900px){.fork{grid-template-columns:1fr}}
-  .fork .card{padding:12px 14px}
+  .fork{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:8px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  @media(max-width:960px){.fork,.grid3{grid-template-columns:1fr}}
+  .fork .card,.grid3 .card{padding:13px 15px}
   .chain{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:4px 0}
-  .chain .arr{color:var(--mut)}
   table{width:100%;border-collapse:collapse;font-size:13.3px}
   th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
-  th{background:var(--panel2);position:sticky;top:46px}
+  th{background:var(--panel2);position:sticky;top:46px;z-index:2}
   tr:hover td{background:#141c2c}
   .fixed{border-left:4px solid var(--ok)}
   .find{margin:0 0 10px}
   .find b{display:block;margin-bottom:3px}
-  code{background:#0e1422;border:1px solid var(--line);border-radius:6px;padding:1px 5px;font-size:12.5px}
-  .tabs{display:flex;gap:6px;margin:0 0 12px}
-  .tabs button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer}
-  .tabs button.on{background:var(--neon);border-color:var(--neon)}
+  code{background:#0e1422;border:1px solid var(--line);border-radius:6px;padding:1px 5px;font-size:12.3px}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+  .tabs button{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:6px 14px;cursor:pointer;font-size:13px}
+  .tabs button.on{background:var(--neon);border-color:var(--neon);color:#fff;font-weight:600}
+  .flow-svg{width:100%;max-width:1160px;height:auto;display:block;margin:8px auto 0}
   .muted{color:var(--mut)}
   footer{color:var(--mut);font-size:12px;padding:18px 32px;border-top:1px solid var(--line)}
 </style>
 </head>
 <body>
 <header>
-  <h1>OmniCreator Studio — Locked Agent &amp; Model Map</h1>
-  <p>Updated 29 Dec 2026: <b>Gemini Neon (XHigh)</b> default across ALL Antigravity &amp; App LLM agents (<b>ZERO silent fallback</b>), <b>Streamlit Vertex AI Model Dropdown + automatic Antigravity Workflow fallback</b>, <b>Edge-TTS permanently removed</b> (strict <code>gemini-3.8-flash-tts</code>), <b>permanent cached Lyria BGM themes for all 5 channels</b>, and hardened verified YouTube Studio multi-language uploader.</p>
+  <h1>OmniCreator Studio — Complete Agent, Model &amp; Workflow Map</h1>
+  <p>Snapshot <b>29 Dec 2026</b> (branch <code>staging</code>): <b>Gemini Neon (XHigh)</b> locked across all Antigravity agents &amp; workflows, <b>Streamlit top-of-sidebar Vertex AI / Gemini Model Selector</b> (default <code>gemini-4-neon xhigh</code>, zero silent downgrade), automatic <b>App → Antigravity Fallback Bridge</b> with full feature parity, <b>strict <code>gemini-3.8-flash-tts</code></b> (Edge-TTS permanently removed), <b>permanent $0 cached Lyria BGM themes for all 5 channels</b>, native <b>macOS <code>OmniCreator Studio.app</code></b>, and hardened verified YouTube Studio multi-language uploader.</p>
   <div class="legend">
-    <span class="chip c-neon">Gemini Neon (XHigh) / gemini-4-neon (xhigh) — ZERO fallback</span>
-    <span class="chip c-flow">Google Flow MCP (image / hero video)</span>
-    <span class="chip c-audio">gemini-3.8-flash-tts ONLY (ZERO Edge-TTS) · lyria-3.5</span>
+    <span class="chip c-neon">Gemini Neon (XHigh) — Antigravity Locked &amp; App Default</span>
+    <span class="chip c-bridge">App → Antigravity Workflow Fallback Bridge</span>
+    <span class="chip c-flow">Google Flow MCP (0-cr 2K Images / Character Lock / Hero Video)</span>
+    <span class="chip c-audio">gemini-3.8-flash-tts ONLY · 5-Channel Permanent Cached Lyria BGM</span>
     <span class="chip c-flash">browser subagent (Flash)</span>
     <span class="chip c-none">Deterministic (Python · FFmpeg · Chrome CDP · APIs)</span>
-    <span class="chip c-dorm">Disabled / Removed (Vertex off · Edge-TTS removed)</span>
+    <span class="chip c-dorm">Permanently Removed / Guardrail Off</span>
   </div>
 </header>
 
 <nav>
-  <a href="#arch">1 · Big picture</a>
-  <a href="#agents">2 · Antigravity agents</a>
-  <a href="#produce">3 · Produce (Antigravity)</a>
-  <a href="#publish">4 · Publish (/publish all)</a>
-  <a href="#app">5 · App (Streamlit)</a>
-  <a href="#inventory">6 · Model inventory</a>
-  <a href="#fixes">7 · All 7 audit fixes</a>
+  <a href="#arch">1 · Big Picture</a>
+  <a href="#fallback">2 · App → Antigravity Fallback</a>
+  <a href="#agents">3 · Antigravity Agents &amp; Workflows</a>
+  <a href="#produce">4 · Produce Pipeline</a>
+  <a href="#publish">5 · Publish &amp; Studio Uploader</a>
+  <a href="#channels">6 · 5-Channel Audio &amp; BGM Matrix</a>
+  <a href="#app">7 · Streamlit App &amp; Mac Launcher</a>
+  <a href="#inventory">8 · Complete Model Inventory</a>
+  <a href="#fixes">9 · Audit Fixes</a>
 </nav>
 
 <main>
 
 <section id="arch">
-  <h2>1 · Big picture — strict zero-fallback architecture</h2>
-  <p class="sub">Every reasoning, scripting, Motion JS, vision, and localization step uses <b>Gemini Neon (XHigh)</b> (<code>gemini-4-neon</code> with <code>thinking_level="xhigh"</code>) with zero fallback. Every primary narration AND regional dub uses <b><code>gemini-3.8-flash-tts</code></b> with zero Edge-TTS fallback. If either required model is unavailable, the engine throws <code>ModelUnavailableError</code> or <code>VoiceModelUnavailableError</code> and displays a clear error to you.</p>
+  <h2>1 · Big picture — dual entrypoints, unified frontier brain &amp; zero silent downgrades</h2>
+  <p class="sub">Both Antigravity chat and the local macOS Streamlit app share the same SQLite workspace (<code>storage/omni_studio.db</code>), local Flow MCP server (<code>:8787</code>), permanent 5-channel BGM cache (<code>storage/channel_bgm/</code>), and local CLI engine (<code>backend/omni_cli.py</code>). Neither side ever silently downgrades LLMs or falls back to robotic Edge-TTS.</p>
 
   <div class="arch">
     <div class="layer">
-      <div class="lbl">① Entry points<small>chat / app UI</small></div>
+      <div class="lbl">① Entry points<small>Desktop &amp; Chat</small></div>
       <div class="boxes">
-        <div class="box b-neon"><b>Antigravity chat</b><div class="d">Produce videos, research trends, <code>/publish all</code></div><span class="chip c-neon">Gemini Neon (XHigh)</span></div>
-        <div class="box b-neon"><b>Streamlit app (localhost:8501 · Mac App)</b><div class="d">Top-of-sidebar Vertex AI / Gemini Model Dropdown + automatic <b>Fallback to Antigravity Workflow</b> for Produce, Publish, Branding, Series, Trends &amp; Reels</div><span class="chip c-neon">Default: gemini-4-neon (xhigh)</span></div>
+        <div class="box b-neon"><b>Antigravity Chat / Skills</b><div class="d">Produce long/Shorts, dubs, branding, series, trends, reels, <code>/publish all</code></div><span class="chip c-neon">Gemini Neon (XHigh) — Locked</span></div>
+        <div class="box b-neon"><b>OmniCreator Studio.app (macOS) → Streamlit :8501</b><div class="d">Launches Flow MCP + Streamlit with <code>certifi</code> CA bundle. Top-of-sidebar <b>Vertex AI / Gemini Model Dropdown</b> (7 choices, zero silent fallback) + streamlined UI.</div><span class="chip c-neon">Default: gemini-4-neon (xhigh)</span></div>
       </div>
     </div>
-    <div class="down">▼</div>
+
+    <div class="down">▼ <span class="muted" style="font-size:12px">If local model/publish hits quota or error &amp; toggle is ON</span></div>
+
     <div class="layer">
-      <div class="lbl">② Antigravity agents<small>skills + subagents</small></div>
+      <div class="lbl">② Fallback Bridge<small>backend/antigravity_bridge.py</small></div>
       <div class="boxes">
-        <div class="box b-neon"><b>omni-studio-producer</b><div class="d">Launches <code>produce_video.py</code> / <code>produce_dubs.py</code>, inspects proof frames</div><span class="chip c-neon">model: Gemini Neon (XHigh)</span></div>
-        <div class="box b-neon"><b>omni-trend-researcher</b><div class="d">Live trend research, DB dedup, queue push</div><span class="chip c-neon">model: Gemini Neon (XHigh)</span></div>
-        <div class="box b-neon"><b>omni-global-publisher</b> skill<div class="d">Dry run → missing dubs → YouTube &amp; Meta upload → Verified Studio upload</div><span class="chip c-neon">Gemini Neon (XHigh)</span></div>
-        <div class="box b-flash"><b>browser</b> subagent<div class="d">Optional manual YouTube Studio End Screens / i-cards</div><span class="chip c-flash">Flash (default)</span></div>
+        <div class="box b-bridge"><b>⚡ Automatic &amp; One-Click Antigravity Handoff</b><div class="d">Catches <code>ModelUnavailableError</code> (Step 1, Step 2, Enhance, Branding, Series, Trends, Reels) &amp; local Publish/Studio gaps → dispatches directly via documented <code>ConversationService</code> HTTP+JSON API when configured, or copies the exact <code>Gemini Neon (XHigh)</code> workflow prompt + opens Antigravity.</div><span class="chip c-bridge">Produce · Publish · Branding · Series · Trends · Reels</span></div>
       </div>
     </div>
-    <div class="down">▼ <span class="muted" style="font-size:12px">run_workflow</span></div>
+
+    <div class="down">▼ <span class="muted" style="font-size:12px">run_workflow / skills</span></div>
+
     <div class="layer">
-      <div class="lbl">③ Workflow agents<small>parallel frontier</small></div>
+      <div class="lbl">③ Antigravity Layer<small>Subagents &amp; Workflows</small></div>
       <div class="boxes">
-        <div class="box b-neon"><b>produce_video.py</b><div class="d">Director · Outliner · Scene Scripters · Repetition Editor · Motion JS · JS Repair · Short Director · Translators</div><span class="chip c-neon">Gemini Neon (XHigh) — ALL agents locked</span></div>
-        <div class="box b-neon"><b>produce_dubs.py · produce_branding.py</b><div class="d">Parallel "Localize &lt;lang&gt;" agents for long + Shorts + thumbnail copy, plus Channel Brand Kit copy + art prompt author</div><span class="chip c-neon">Gemini Neon (XHigh) — locked</span></div>
+        <div class="box b-neon"><b>produce_video.py</b><div class="d">Director · Outliner · Parallel Scripters · Continuity Editor · Motion JS · JS Repair · Short Director · Phase 6B Translators</div><span class="chip c-neon">Gemini Neon (XHigh)</span></div>
+        <div class="box b-neon"><b>produce_dubs.py</b><div class="d">Parallel regional localization across 13 US regions / 6 India regions (long + Shorts + thumbnail copy)</div><span class="chip c-neon">Gemini Neon (XHigh)</span></div>
+        <div class="box b-neon"><b>produce_branding.py</b><div class="d">Channel Bio, SEO Keywords, 1:1 Avatar &amp; 16:9 Banner prompts → Flow 2K → SQLite / YouTube</div><span class="chip c-neon">Gemini Neon (XHigh)</span></div>
+        <div class="box b-neon"><b>omni-trend-researcher</b><div class="d">Live US/India trend discovery, SQLite deduplication, To-Do Queue pushing</div><span class="chip c-neon">Gemini Neon (XHigh)</span></div>
+        <div class="box b-flash"><b>browser subagent</b><div class="d">Optional manual YouTube Studio End Screens &amp; i-cards</div><span class="chip c-flash">Flash (default)</span></div>
       </div>
     </div>
-    <div class="down">▼ <span class="muted" style="font-size:12px">subprocess → JSON</span></div>
+
+    <div class="down">▼ <span class="muted" style="font-size:12px">backend/omni_cli.py (JSON stdout)</span></div>
+
     <div class="layer">
-      <div class="lbl">④ Local engine<small>backend/omni_cli.py</small></div>
+      <div class="lbl">④ Local Engine<small>Deterministic + Media AI</small></div>
       <div class="boxes">
-        <div class="box b-flow"><b>flow-hybrid · render-motion</b><div class="d">0-credit Flow 2K Nano Banana + Character Lock + Omni 1.2 Flash / Veo 3.1 Lite + Chrome Canvas / Three.js / Natural Earth</div><span class="chip c-flow">Flow MCP</span> <span class="chip c-none">Chrome</span></div>
-        <div class="box b-audio"><b>assemble · localize · dub</b><div class="d">Paced <code>gemini-3.8-flash-tts</code> for BOTH master narration AND all regional dubs · lyria-3.5 / cached pool · FFmpeg</div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span></div>
-        <div class="box b-ok"><b>studio-upload (rewritten)</b><div class="d">Pre-validates role/lang/script/unique-thumbs → exact language match + modal header assertion + isolated row-verified uploads</div><span class="chip c-ok">Hardened Playwright CDP :9334</span></div>
-        <div class="box b-none"><b>verify · publish-all · meta-publish</b><div class="d">QA frames/loudness, YouTube Data API v3, Meta Graph API</div><span class="chip c-none">No AI</span></div>
+        <div class="box b-flow"><b>flow-hybrid · render-motion</b><div class="d">0-cr Flow Character Lock + Nano Banana 3/2.1 2K + Omni 1.2 Flash (lip-sync) / Veo 3.1 Lite + Chrome Canvas / Three.js / Natural Earth</div><span class="chip c-flow">Flow MCP :8787</span> <span class="chip c-none">Chrome</span></div>
+        <div class="box b-audio"><b>assemble · localize · dub</b><div class="d">Paced <code>gemini-3.8-flash-tts</code> ONLY (zero Edge-TTS) + <b>5-Channel Permanent Cached Lyria BGM Pool ($0)</b> + FFmpeg mastering</div><span class="chip c-audio">gemini-3.8-flash-tts</span> <span class="chip c-audio">$0 BGM Pool</span></div>
+        <div class="box b-ok"><b>studio-upload · studio-link-shorts</b><div class="d">Hardened pre-validation (script/role/unique-thumb) + exact language match + modal header assertion + isolated Subtitle/Thumb/Audio saves + CDP :9334 teardown</div><span class="chip c-ok">Hardened Playwright CDP</span></div>
+        <div class="box b-none"><b>Parity &amp; Ops Commands</b><div class="d"><code>verify</code> · <code>publish-all</code> · <code>meta-publish</code> · <code>save-branding</code> · <code>series-list/save</code> · <code>mine-reels</code> · <code>queue-list</code> · <code>gdrive-sync</code></div><span class="chip c-none">YouTube / Meta / GDrive / FFmpeg</span></div>
       </div>
     </div>
   </div>
 </section>
 
+<section id="fallback">
+  <h2>2 · Pictorial flow — Streamlit App → Antigravity Workflow Fallback Bridge</h2>
+  <p class="sub">When the top-of-sidebar <b>⚡ Fallback to Antigravity Workflow</b> toggle is ON (default), local Vertex/API failures never trap you at a dead end — and you can also invoke Antigravity directly on demand from Step 1, Step 3, or the Publish sidebar.</p>
+  <div class="card">
+    <svg class="flow-svg" viewBox="0 0 1120 265" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="App to Antigravity fallback architecture">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#93a0b8"/>
+        </marker>
+        <marker id="arr-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+        </marker>
+        <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/>
+        </marker>
+      </defs>
+
+      <!-- Node 1: User action in Streamlit -->
+      <rect x="14" y="42" width="215" height="92" rx="12" fill="#182033" stroke="#3b82f6" stroke-width="2"/>
+      <text x="28" y="68" fill="#e6ebf5" font-size="13.5" font-weight="700">1. Streamlit App Action</text>
+      <text x="28" y="88" fill="#93a0b8" font-size="11.5">Produce · Enhance · Branding</text>
+      <text x="28" y="104" fill="#93a0b8" font-size="11.5">Series · Trends · Reels · Publish</text>
+      <text x="28" y="123" fill="#93c5fd" font-size="11">Dropdown: selected model (strict)</text>
+
+      <!-- Arrow 1 -> 2 -->
+      <line x1="229" y1="88" x2="278" y2="88" stroke="#93a0b8" stroke-width="2" marker-end="url(#arr)"/>
+
+      <!-- Node 2: Local Vertex/Gemini attempt -->
+      <rect x="284" y="42" width="210" height="92" rx="12" fill="#182033" stroke="#26314a" stroke-width="2"/>
+      <text x="298" y="68" fill="#e6ebf5" font-size="13.5" font-weight="700">2. Strict Local API Call</text>
+      <text x="298" y="88" fill="#93a0b8" font-size="11.5">Calls exact selected model</text>
+      <text x="298" y="104" fill="#93a0b8" font-size="11.5">(zero silent model downgrade)</text>
+      <text x="298" y="123" fill="#86efac" font-size="11">OK → completes locally</text>
+
+      <!-- Success branch -->
+      <line x1="389" y1="42" x2="389" y2="18" stroke="#4ade80" stroke-width="2"/>
+      <line x1="389" y1="18" x2="965" y2="18" stroke="#4ade80" stroke-width="2"/>
+      <line x1="965" y1="18" x2="965" y2="40" stroke="#4ade80" stroke-width="2" marker-end="url(#arr-g)"/>
+      <text x="615" y="13" fill="#86efac" font-size="11.5" font-weight="600">API Available → Completes in Local Engine</text>
+
+      <!-- Failure branch -> Bridge -->
+      <line x1="494" y1="88" x2="555" y2="88" stroke="#c084fc" stroke-width="2" marker-end="url(#arr-p)"/>
+      <text x="502" y="79" fill="#d8b4fe" font-size="10.5">429 / Error</text>
+
+      <!-- Direct button bypass -->
+      <path d="M 121 134 L 121 218 L 555 218" fill="none" stroke="#c084fc" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr-p)"/>
+      <text x="155" y="210" fill="#d8b4fe" font-size="11.5">Or click "🤖 Produce / Publish via Antigravity" directly (Step 1, Step 3, Sidebar, Step 4)</text>
+
+      <!-- Node 3: Bridge -->
+      <rect x="562" y="42" width="248" height="196" rx="12" fill="#1b142c" stroke="#a855f7" stroke-width="2"/>
+      <text x="576" y="68" fill="#e6ebf5" font-size="13.5" font-weight="700">3. antigravity_bridge.py</text>
+      <text x="576" y="88" fill="#d8b4fe" font-size="11.5">Fallback Toggle ON (default):</text>
+      <text x="576" y="108" fill="#cbd5e1" font-size="11">A) Live API (if env/settings set):</text>
+      <text x="586" y="124" fill="#93a0b8" font-size="10.5">POST ConversationService/</text>
+      <text x="586" y="138" fill="#93a0b8" font-size="10.5">CreateConversation</text>
+      <text x="576" y="160" fill="#cbd5e1" font-size="11">B) Standalone Handoff:</text>
+      <text x="586" y="176" fill="#93a0b8" font-size="10.5">• Saves dispatch queue JSON</text>
+      <text x="586" y="191" fill="#93a0b8" font-size="10.5">• Copies prompt via pbcopy</text>
+      <text x="586" y="206" fill="#93a0b8" font-size="10.5">• Opens Antigravity Desktop</text>
+      <text x="576" y="226" fill="#fca5a5" font-size="10.5">Toggle OFF → st.error() &amp; stop</text>
+
+      <!-- Arrow 3 -> 4 -->
+      <line x1="810" y1="115" x2="862" y2="115" stroke="#c084fc" stroke-width="2" marker-end="url(#arr-p)"/>
+
+      <!-- Node 4: Antigravity Frontier Execution -->
+      <rect x="868" y="42" width="236" height="196" rx="12" fill="#121e33" stroke="#3b82f6" stroke-width="2"/>
+      <text x="882" y="68" fill="#e6ebf5" font-size="13.5" font-weight="700">4. Antigravity Ultra Engine</text>
+      <text x="882" y="88" fill="#93c5fd" font-size="11.5" font-weight="600">Gemini Neon (XHigh) Locked</text>
+      <text x="882" y="110" fill="#cbd5e1" font-size="11">• produce_video.py</text>
+      <text x="882" y="126" fill="#cbd5e1" font-size="11">• produce_dubs.py</text>
+      <text x="882" y="142" fill="#cbd5e1" font-size="11">• produce_branding.py</text>
+      <text x="882" y="158" fill="#cbd5e1" font-size="11">• omni-global-publisher</text>
+      <text x="882" y="174" fill="#cbd5e1" font-size="11">• omni-trend-researcher</text>
+      <text x="882" y="198" fill="#86efac" font-size="11">Writes back to shared SQLite</text>
+      <text x="882" y="214" fill="#86efac" font-size="11">&amp; storage/projects/ immediately</text>
+    </svg>
+  </div>
+</section>
+
 <section id="agents">
-  <h2>2 · Antigravity agents and pinned models</h2>
+  <h2>3 · Antigravity agents, skills &amp; workflow scripts</h2>
   <table>
-    <thead><tr><th>Agent</th><th>Type</th><th>Role / responsibility</th><th>Locked Model</th><th>Source</th></tr></thead>
+    <thead><tr><th>Agent / Workflow</th><th>Type</th><th>Role &amp; Responsibilities</th><th>Locked Model</th><th>Source</th></tr></thead>
     <tbody>
-      <tr><td><b>omni-studio-producer</b></td><td>Subagent + skill</td><td>Orchestrates production workflows, DharmaGatha Omni 1.2 Flash lip-sync, QA proof verification</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>omni-studio-producer/agents/omni-studio-producer.md</code></td></tr>
-      <tr><td><b>omni-trend-researcher</b></td><td>Subagent + skill</td><td>Live US/India trend discovery, DB deduplication, To-Do queue pushing</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>omni-trend-researcher/agents/omni-trend-researcher.md</code></td></tr>
-      <tr><td><b>omni-global-publisher</b></td><td>Skill</td><td>Dry run, regional pack build, YouTube/Meta upload, verified Studio dub/SRT/thumbnail upload</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>skills/omni-global-publisher/SKILL.md</code></td></tr>
-      <tr><td><b>browser</b></td><td>Built-in subagent</td><td>Manual YouTube Studio End Screens / i-button cards</td><td><span class="chip c-flash">Flash</span></td><td>Antigravity system</td></tr>
-      <tr><td>Executive Director / Outliner / Scripters / Continuity Editor / Motion JS / JS Repair / Short Director / Localize (6B)</td><td>Workflow agents</td><td>All creative, coding, repair, and translation stages in <code>produce_video.py</code></td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>produce_video.py</code> · <code>LOCKED_WORKFLOW_MODEL</code></td></tr>
-      <tr><td>Localize &lt;lang&gt; (regional rebuild)</td><td>Workflow agents</td><td>Parallel localization in <code>produce_dubs.py</code></td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>produce_dubs.py</code> · <code>DUB_MODEL</code></td></tr>
+      <tr><td><b>omni-studio-producer</b></td><td>Subagent + Skill</td><td>Orchestrates end-to-end Long/Shorts production, DharmaGatha Omni 1.2 Flash lip-sync, Series Bibles, Viral Reel Mining, Queue &amp; GDrive parity, visual QA inspection</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>omni-studio-producer/agents/omni-studio-producer.md</code></td></tr>
+      <tr><td><b>omni-trend-researcher</b></td><td>Subagent + Skill</td><td>Real-time US/India YouTube trend &amp; breaking-news research, SQLite deduplication, To-Do queue push</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>omni-trend-researcher/agents/omni-trend-researcher.md</code></td></tr>
+      <tr><td><b>omni-global-publisher</b></td><td>Skill (<code>/publish all</code>)</td><td>Dry run → missing regional pack build → YouTube &amp; Meta upload → Hardened Chrome CDP Studio dub/SRT/thumbnail upload → Shorts Related Video linking → GDrive sync/cleanup</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>skills/omni-global-publisher/SKILL.md</code></td></tr>
+      <tr><td><b>browser</b></td><td>Built-in subagent</td><td>Optional manual YouTube Studio End Screens &amp; i-button cards</td><td><span class="chip c-flash">Flash</span></td><td>Antigravity built-in</td></tr>
+      <tr><td><b>produce_video.py</b></td><td><code>run_workflow</code> (8 agents)</td><td>Executive Director, Story Outliner, Parallel Scene Scripters, Repetition Editor, Motion Canvas JS Author, JS Repair, Native 9:16 Short Director, Phase 6B Regional Translators</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>workflows/produce_video.py</code> · <code>LOCKED_WORKFLOW_MODEL</code></td></tr>
+      <tr><td><b>produce_dubs.py</b></td><td><code>run_workflow</code> (parallel)</td><td>Parallel regional localization (<code>Localize &lt;lang&gt;</code>) for long video, all Shorts, and native thumbnail headlines</td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>workflows/produce_dubs.py</code> · <code>DUB_MODEL</code></td></tr>
+      <tr><td><b>produce_branding.py</b></td><td><code>run_workflow</code></td><td>Authors Channel Bio, SEO Keywords, 1:1 Avatar prompt &amp; 16:9 Banner prompt → renders 0-cr Flow 2K art → saves via <code>omni_cli save-branding</code></td><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td><code>workflows/produce_branding.py</code> · <code>LOCKED_MODEL</code></td></tr>
     </tbody>
   </table>
 </section>
 
 <section id="produce">
-  <h2>3 · Produce workflow (Antigravity) — <code>produce_video.py</code></h2>
+  <h2>4 · Produce pipeline — <code>produce_video.py</code></h2>
   <div class="pipe">
-    <div class="step s-none" data-n="1"><h4>Channel context &amp; project setup</h4><div class="row"><div class="k">Model</div><div><span class="chip c-none">No AI</span> — loads blueprint, series, playlist, localization plan into SQLite</div></div></div>
-    <div class="step" data-n="2"><h4>Executive Director (Agent 1)</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> — SEO, hooks, beats, Character Bible, Short hook</div></div></div>
-    <div class="step" data-n="3A-C"><h4>Outliner → Parallel Scene Scripting → Repetition Editor</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> across all 3 passes (gravity/scale-locked visual prompts, zero repetition)</div></div></div>
+    <div class="step s-none" data-n="1"><h4>Channel context &amp; project setup</h4><div class="row"><div class="k">Engine</div><div><span class="chip c-none">No AI</span> — resolves blueprint, series continuity, playlist, To-Do item &amp; localization plan in SQLite</div></div></div>
+    <div class="step" data-n="2"><h4>Executive Director (Agent 1)</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> — high-CTR titles, curiosity thumbnail line, SEO description/tags, Character Bible, Short hook</div></div></div>
+    <div class="step" data-n="3A-C"><h4>Outliner → Parallel Scene Scripting → Repetition Editor</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> — enforces Grade 6–8 accessible prose, reverent deity honorifics, physical gravity &amp; anatomical scale lock (30–45 word positive-only Flow prompts), zero repetition</div></div></div>
     <div class="step s-flow" data-n="4">
       <h4>Visual production</h4>
       <div class="fork">
@@ -174,93 +265,122 @@
           <div class="chain"><span class="chip c-flow">Flow Character Lock (0 cr)</span> <span class="chip c-flow">Nano Banana 3 → 2.1 (2K, 0 cr)</span> <span class="chip c-flow">Omni 1.2 Flash (hook,dialogue,climax lip-sync)</span></div>
         </div>
         <div class="card"><b>US channels → Motion JS + <code>render-motion</code></b>
-          <div class="chain"><span class="chip c-neon">Gemini Neon (XHigh)</span> Motion JS + Repair · <span class="chip c-flow">Nano Banana 3/2.1 2K backdrops</span> · <span class="chip c-none">Chrome Canvas/Three.js + Natural Earth</span></div>
+          <div class="chain"><span class="chip c-neon">Gemini Neon (XHigh)</span> Motion JS + Repair · <span class="chip c-flow">Nano Banana 3/2.1 2K backdrops</span> · <span class="chip c-none">Chrome Canvas / Three.js / Natural Earth</span></div>
         </div>
       </div>
     </div>
     <div class="step s-audio" data-n="5">
       <h4>Audio &amp; Video Mastering — <code>omni_cli assemble</code></h4>
       <div class="row">
-        <div class="k">Narration</div><div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span> (paced RPM queue, 5 retries, raises <code>VoiceModelUnavailableError</code> on failure — <span class="chip c-dorm">Edge-TTS / Kokoro / say / buzzer REMOVED</span>)</div>
-        <div class="k">Voices</div><div>DharmaGatha <b>Orus</b> (1.10×) · CoreArc <b>Algenib</b> · MacroCurve <b>Charon</b> · VectorLab <b>Orus</b> · Meridian <b>Alnilam</b> (US 1.07×)</div>
-        <div class="k">BGM / Mix</div><div><span class="chip c-audio">Permanent Cached Lyria Pool (all 5 channels · $0)</span> · <span class="chip c-none">FFmpeg</span></div>
+        <div class="k">Narration</div><div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span> (paced RPM queue, 5 retries, fail-loud <code>VoiceModelUnavailableError</code> — <span class="chip c-dorm">Edge-TTS / Kokoro / say / buzzer REMOVED</span>)</div>
+        <div class="k">Channel BGM</div><div><span class="chip c-audio">Permanent Cached Lyria Pool ($0 · all 5 channels)</span> — auto-reused even with <code>use_lyria_api=False</code> or <code>"Auto-Match"</code></div>
+        <div class="k">Mastering</div><div><span class="chip c-none">FFmpeg</span> — broadcast loudness, voice ducking, ASS subtitles, zero <code>00:08</code> commercial bumper on US channels (DharmaGatha intro kept)</div>
       </div>
     </div>
-    <div class="step" data-n="5B"><h4>Native 9:16 Bridge Short</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-flow">Flow 9:16 2K</span> + <span class="chip c-none">Node / FFmpeg</span></div></div></div>
-    <div class="step s-ok" data-n="6"><h4>Automated QA + Visual Proof Inspection</h4><div class="row"><div class="k">Model</div><div><span class="chip c-none">omni_cli verify</span> + <span class="chip c-neon">Gemini Neon (XHigh)</span> inspects proof frames &amp; thumbnails</div></div></div>
-    <div class="step" data-n="6B"><h4>Global Regional Pack (automatic)</h4><div class="row"><div class="k">Translation</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> (preserves native <code>thumbnail_headline</code>/<code>badge</code> — overwrite bug fixed!)</div><div class="k">Dub Voices</div><div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span> across ALL 13+ languages (<span class="chip c-dorm">Edge-TTS REMOVED</span>)</div></div></div>
+    <div class="step" data-n="5B"><h4>Native 9:16 "80%-Payoff" Bridge Short</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-flow">Flow 9:16 2K</span> + <span class="chip c-none">Node / FFmpeg</span> (38–52s vertical Short with <code>TAP FULL VIDEO ABOVE TITLE ↑</code>)</div></div></div>
+    <div class="step s-ok" data-n="6"><h4>Automated QA + Visual Proof Inspection</h4><div class="row"><div class="k">Model</div><div><span class="chip c-none">omni_cli verify</span> (loudness/duration/black-frame check) + <span class="chip c-neon">Gemini Neon (XHigh)</span> inspects proof sheet &amp; thumbnails</div></div></div>
+    <div class="step" data-n="6B"><h4>Global Regional Pack (automatic)</h4><div class="row"><div class="k">Translation</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> — preserves native <code>thumbnail_headline</code> &amp; <code>badge</code> from <code>frontier_translations.json</code> (overwrite bug fixed)</div><div class="k">Dub Voices</div><div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span> across all 13 US regions / 6 India languages (<span class="chip c-dorm">Edge-TTS REMOVED</span>)</div></div></div>
   </div>
 </section>
 
 <section id="publish">
-  <h2>4 · Publish workflow — <code>/publish all</code> &amp; Hardened Studio Uploader</h2>
+  <h2>5 · Publish pipeline — <code>/publish all</code> &amp; Hardened Studio Uploader</h2>
   <div class="pipe">
-    <div class="step s-none" data-n="1"><h4>Dry run</h4><div class="row"><div class="k">Command</div><div><code>omni_cli publish-all --dry-run</code> · <code>meta-pending</code></div></div></div>
-    <div class="step" data-n="2"><h4>Fill missing regional packs</h4><div class="row"><div class="k">Model</div><div><code>produce_dubs.py</code> → <span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-audio">gemini-3.8-flash-tts ONLY</span></div></div></div>
-    <div class="step s-none" data-n="3"><h4>YouTube + Meta uploads</h4><div class="row"><div class="k">Model</div><div><span class="chip c-none">YouTube Data API v3 + Meta Graph API (no AI)</span></div></div></div>
+    <div class="step s-none" data-n="1"><h4>Dry Run &amp; Discovery</h4><div class="row"><div class="k">Commands</div><div><code>omni_cli publish-all --dry-run</code> · <code>meta-pending</code> (scans local renders + Google Drive / GCS backups)</div></div></div>
+    <div class="step" data-n="2"><h4>Fill Missing Regional Packs</h4><div class="row"><div class="k">Model</div><div><code>produce_dubs.py</code> → <span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-audio">gemini-3.8-flash-tts ONLY</span></div></div></div>
+    <div class="step s-none" data-n="3"><h4>YouTube + Meta (FB &amp; IG) Uploads</h4><div class="row"><div class="k">APIs</div><div><span class="chip c-none">YouTube Data API v3</span> (region-optimal schedule + playlists) + <span class="chip c-none">Meta Graph API</span> (FB Long, FB Reels, IG Reels via cloud pull)</div></div></div>
     <div class="step s-ok" data-n="4">
       <h4>Hardened Studio Dub / SRT / Thumbnail Uploader (REWRITTEN)</h4>
       <div class="row">
-        <div class="k">Pre-check (Python)</div><div>Role/filename lock (`dub_` vs `short_hook_` vs `detail_`), native Unicode script validation for Indic `.srt` files, JPEG/PNG header check, cross-script duplicate thumbnail blocker, Shorts thumbnail skip.</div>
-        <div class="k">Chrome CDP :9334</div><div>Exact language match with exclusion rules (`es-ES` ≠ `Spanish (Latin America)`, `pt-PT` ≠ `Portuguese (Brazil)`), wait-until-closed dialog barrier, mandatory active-modal header assertion before every upload, explicit `"With timing"` radio selection for `.srt`, cue-load check, isolated Subtitle → Thumbnail → Audio saves with post-upload table row verification, guaranteed Chrome/port teardown in `finally`.</div>
+        <div class="k">Pre-check (Python)</div><div>Role/filename guard (<code>dub_</code> vs <code>short_hook_</code> vs <code>detail_</code>), native Unicode script validation for Indic <code>.srt</code> files, JPEG/PNG magic-byte check, cross-script duplicate thumbnail blocker, Shorts thumbnail skip.</div>
+        <div class="k">Chrome CDP :9334</div><div>Exact canonical language matching with exclusion guards (<code>es-ES</code> ≠ <code>Spanish (Latin America)</code>, <code>pt-PT</code> ≠ <code>Portuguese (Brazil)</code>), dialog close barrier, mandatory active-modal header verification before every upload, explicit <code>"With timing"</code> radio click for <code>.srt</code>, cue-load verification, isolated Subtitle → Thumbnail → Audio saves with post-upload row checks, guaranteed Chrome &amp; port 9334 cleanup in <code>finally</code>.</div>
       </div>
     </div>
-    <div class="step s-none" data-n="4B-C"><h4>Shorts Related Video + End Screens</h4><div class="row"><div class="k">Model</div><div><code>studio-link-shorts</code> (<span class="chip c-none">Chrome CDP</span>) · End Screens via <span class="chip c-flash">browser subagent</span></div></div></div>
+    <div class="step s-none" data-n="4B-C"><h4>Shorts Related Video + End Screens + Cloud Cleanup</h4><div class="row"><div class="k">Tools</div><div><code>studio-link-shorts</code> (<span class="chip c-none">Chrome CDP</span>) · End Screens via <span class="chip c-flash">browser subagent</span> · <code>omni_cli gdrive-sync</code></div></div></div>
   </div>
 </section>
 
-<section id="app">
-  <h2>5 · App (Streamlit) — Vertex AI Model Selector + Antigravity Workflow Fallback</h2>
-  <p class="sub">The top of the Streamlit sidebar provides a <b>Vertex AI / Gemini Model</b> dropdown (default: <code>gemini-4-neon (xhigh)</code>, zero silent downgrade) and an <b>⚡ Fallback to Antigravity Workflow</b> toggle (default ON). Whenever a local model or publish flow is unavailable, the App routes cleanly to Antigravity (`Gemini Neon XHigh`) via `backend/antigravity_bridge.py` (with full skill parity including branding, series, reels, queue &amp; GDrive sync). All local robotic TTS fallbacks (Edge-TTS, Kokoro, macOS say, PCM buzz) are permanently removed.</p>
+<section id="channels">
+  <h2>6 · 5-Channel Voice, BGM Cache &amp; Regional Dub Matrix</h2>
+  <p class="sub">Every channel now has a locked <code>gemini-3.8-flash-tts</code> narrator voice AND a permanent, zero-cost cached Lyria WAV theme stored in <code>storage/channel_bgm/</code>.</p>
   <table>
-    <thead><tr><th>App Agent / Engine</th><th>Selected Model (Sidebar Dropdown)</th><th>On Unavailability</th></tr></thead>
+    <thead><tr><th>Channel</th><th>Voice (<code>gemini-3.8-flash-tts</code>)</th><th>Speed &amp; Intro</th><th>Permanent Cached Lyria BGM Theme ($0)</th><th>Visual Engine</th><th>Regional Dub Policy</th></tr></thead>
     <tbody>
-      <tr><td>Agent 1 (SEO &amp; Storyboard) · Agent 2 (Scene Scripter, Beat Sheet, Continuity Repair, Cinema Enhancer) · Trend Researcher · Channel Branding · Series Bible · Three.js Blueprint/JS · Reel Miner · Dub Translator · Thumbnail Kicker · Comic Vision Locator · Lyria Prompt</td><td><span class="chip c-neon">Sidebar Dropdown (Default: gemini-4-neon xhigh)</span></td><td>Raises <code>ModelUnavailableError</code> → auto-routes to <b>Antigravity Workflow (`Gemini Neon XHigh`)</b> when Fallback is ON, else displays clear <code>st.error(...)</code></td></tr>
-      <tr><td>Primary Narration (`audio_mixer.py`) + Multi-Language Dubs (`multilang_dubbing.py`)</td><td><span class="chip c-audio">gemini-3.8-flash-tts</span> (paced RPM + 5 retries)</td><td>Raises <code>VoiceModelUnavailableError</code> → caught in Streamlit &amp; CLI JSON (ZERO Edge-TTS fallback)</td></tr>
-      <tr><td>Channel BGM (`audio_mixer.py`)</td><td><span class="chip c-audio">Permanent Cached Channel Lyria Pool (all 5 channels · $0)</span></td><td>Zero-cost deterministic per-channel stem in <code>storage/channel_bgm/</code></td></tr>
-      <tr><td>Visuals &amp; Hero Video</td><td><span class="chip c-flow">Flow MCP: Nano Banana 3/2.1 · Omni 1.2 Flash · Veo 3.1 Lite</span></td><td>Flow → Gemini Nano Banana API chain</td></tr>
-      <tr><td>Publishing / Meta / Studio Upload</td><td><span class="chip c-none">Deterministic APIs &amp; Hardened Chrome CDP</span></td><td>Pre-check blocks bad `.srt`/duplicate thumbnails; one-click or automatic fallback to Antigravity <code>/publish all</code></td></tr>
+      <tr><td><b>CoreArc System</b><br><span class="muted"><code>UCatnQJXRLzEub2ee_WeJuHw</code></span></td><td><span class="chip c-audio">Algenib</span></td><td><code>1.07×</code> · No <code>00:08</code> bumper</td><td>Crisp Tech System Design Lo-Fi Pulse (<code>track_01.wav</code>)</td><td>Motion JS + Flow 2K + Veo 3.1 Lite</td><td>13 regions (EN + 12 dubs)</td></tr>
+      <tr><td><b>MacroCurve Finance</b><br><span class="muted"><code>UCScMS_zhwD_MHYvmxJRcFMg</code></span></td><td><span class="chip c-audio">Charon</span></td><td><code>1.07×</code> · No <code>00:08</code> bumper</td><td>Executive Finance Documentary Piano + Strings (<code>track_01.wav</code>)</td><td>Motion JS + Flow 2K + Veo 3.1 Lite</td><td>13 regions (EN + 12 dubs)</td></tr>
+      <tr><td><b>VectorLab 3D</b><br><span class="muted"><code>UCuYzy1OoXmzIdjRP8cgUmRw</code></span></td><td><span class="chip c-audio">Orus</span></td><td><code>1.07×</code> · No <code>00:08</code> bumper</td><td>Curious Science Piano Wonder (<code>track_01.wav</code>)</td><td>Motion JS + Flow 2K + Veo 3.1 Lite</td><td>13 regions (EN + 12 dubs)</td></tr>
+      <tr><td><b>Meridian Brief</b><br><span class="muted"><code>UCnayJjtG-gXpnFKbXw7N03w</code></span></td><td><span class="chip c-audio">Alnilam</span></td><td><code>1.07×</code> · No <code>00:08</code> bumper</td><td>Geopolitics &amp; Business Editorial Pulse (<code>track_01.wav</code>)</td><td>Natural Earth Maps + Flow 2K + Veo 3.1 Lite</td><td>13 regions (EN + 12 dubs)</td></tr>
+      <tr><td><b>DharmaGatha</b><br><span class="muted">India Devotional</span></td><td><span class="chip c-audio">Orus</span></td><td><code>1.10×</code> · Musical Intro ON</td><td>Devotional Flute / Tabla / Sitar Pool (<code>2 cached tracks</code>)</td><td>2D Cartoon Full-Bleed · Flow Character Lock · Omni 1.2 Flash Lip-Sync</td><td>6 regions (HI + TA, TE, BN, MR, KN)</td></tr>
     </tbody>
   </table>
 </section>
 
+<section id="app">
+  <h2>7 · Streamlit App (<code>app.py</code>) &amp; macOS Desktop App</h2>
+  <div class="grid3">
+    <div class="card">
+      <h3>🧠 Top-of-Sidebar Model Dropdown</h3>
+      <p class="muted" style="margin:0 0 8px">Saved in SQLite (<code>app_selected_llm_model</code>). Thread-safe single-model selection with <b>zero silent downgrade</b>:</p>
+      <div>
+        <span class="chip c-neon">gemini-4-neon (xhigh · Default)</span>
+        <span class="chip c-neon">gemini-4-neon (high)</span>
+        <span class="chip c-none">gemini-4-carbon (high)</span>
+        <span class="chip c-none">gemini-4-hydrogen (xhigh)</span>
+        <span class="chip c-none">gemini-4-hydrogen (high)</span>
+        <span class="chip c-none">gemini-4-argon (high)</span>
+        <span class="chip c-none">gemini-3.8-flash (high)</span>
+      </div>
+    </div>
+    <div class="card">
+      <h3>🧹 Streamlined UI</h3>
+      <p class="muted" style="margin:0">Removed 3 single-option voice engine dropdowns, redundant Flow enrichment mode radio, and 3 redundant Nano Banana / Lyria checkboxes. Collapsed 8 low-level Three.js render knobs under <code>⚙️ Advanced Motion Render Settings</code>.</p>
+    </div>
+    <div class="card">
+      <h3>🍎 macOS Application</h3>
+      <p class="muted" style="margin:0"><code>/Applications/OmniCreator Studio.app</code> (built via <code>scripts/install_mac_app.sh</code> → <code>launch_studio_mac.sh</code>). Sets Python 3.14 <code>certifi</code> CA bundle, auto-starts local Flow MCP (<code>:8787</code>) + Streamlit (<code>:8501</code>), and opens <code>localhost:8501</code>.</p>
+    </div>
+  </div>
+</section>
+
 <section id="inventory">
-  <h2>6 · Active model inventory</h2>
+  <h2>8 · Complete model &amp; engine inventory</h2>
   <div class="tabs">
     <button class="on" data-f="all">All</button>
-    <button data-f="llm">Locked Frontier LLM</button>
-    <button data-f="media">Voice / Music / Image / Video</button>
-    <button data-f="off">Removed / Disabled</button>
+    <button data-f="llm">Frontier &amp; Dropdown LLMs</button>
+    <button data-f="media">Voice · BGM · Image · Video</button>
+    <button data-f="off">Removed / Guardrail Off</button>
   </div>
   <table id="inv">
-    <thead><tr><th>Model</th><th>Provider</th><th>Scope</th><th>Status</th></tr></thead>
+    <thead><tr><th>Model / Engine</th><th>Provider / Path</th><th>Scope</th><th>Status</th></tr></thead>
     <tbody>
-      <tr data-t="llm"><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td>Antigravity chat, subagents &amp; <code>run_workflow</code></td><td>ALL Antigravity orchestration, storyboarding, scripting, Motion JS, repair, Short directing, localization</td><td><span class="chip c-ok">Locked · Zero fallback</span></td></tr>
-      <tr data-t="llm"><td><span class="chip c-neon">gemini-4-neon</span> (<code>thinking_level="xhigh"</code>)</td><td>Gemini API (App)</td><td>ALL App LLM &amp; Vision calls across <code>backend/</code> &amp; <code>render_engine/</code></td><td><span class="chip c-ok">Locked · Zero fallback</span></td></tr>
-      <tr data-t="media"><td><span class="chip c-audio">gemini-3.8-flash-tts</span></td><td>Gemini API (`~/.flow-mcp/gemini-key` / Vertex)</td><td>ALL primary narration AND ALL 13+ regional dub tracks (paced queue)</td><td><span class="chip c-ok">Locked · Zero Edge-TTS</span></td></tr>
-      <tr data-t="media"><td><span class="chip c-flow">Nano Banana 3 / 2.1</span> · <span class="chip c-flow">Character Lock</span></td><td>Google Flow MCP (0 credit, 2K)</td><td>Backdrops, comic panels, character portraits, thumbnail bases</td><td><span class="chip c-ok">Active</span></td></tr>
-      <tr data-t="media"><td><span class="chip c-flow">Omni 1.2 Flash</span> · <span class="chip c-flow">Veo 3.1 – Lite</span></td><td>Google Flow MCP (capped 30 credits)</td><td>Hero clips (DharmaGatha: Omni 1.2 Flash lip-sync; US: Veo 3.1 Lite)</td><td><span class="chip c-ok">Active</span></td></tr>
-      <tr data-t="media"><td><span class="chip c-audio">lyria-3.5</span> / Cached channel BGM pool</td><td>Gemini API / local cache</td><td>Instrumental film scores</td><td><span class="chip c-ok">Active</span></td></tr>
-      <tr data-t="off"><td><span class="chip c-dorm">Edge-TTS · Kokoro · macOS say · PCM buzz · Flash-Lite TTS</span></td><td>Removed</td><td>Former robotic voice fallbacks</td><td><span class="chip c-dorm">Permanently removed</span></td></tr>
-      <tr data-t="off"><td><span class="chip c-dorm">gemini-4-carbon · 4-hydrogen · 4-argon · 3.8-flash · 3.5-flash-lite</span></td><td>Removed from LLM chains</td><td>Former fallback LLMs</td><td><span class="chip c-dorm">Disabled (zero fallback)</span></td></tr>
-      <tr data-t="off"><td><span class="chip c-dorm">Vertex lyria-002 · Vertex Veo · Imagen 3 · Chirp 3 HD</span></td><td>Vertex AI</td><td>Gated by <code>ZERO_GCP_MODE=true</code> (freeze until 2027-01-03)</td><td><span class="chip c-dorm">Off by guardrail</span></td></tr>
+      <tr data-t="llm"><td><span class="chip c-neon">Gemini Neon (XHigh)</span></td><td>Antigravity chat, subagents &amp; <code>run_workflow</code></td><td>ALL Antigravity workflows (<code>produce_video</code>, <code>produce_dubs</code>, <code>produce_branding</code>, trends, QA)</td><td><span class="chip c-ok">Locked · Zero fallback</span></td></tr>
+      <tr data-t="llm"><td><span class="chip c-neon">gemini-4-neon (xhigh)</span></td><td>Gemini API / Vertex (App default)</td><td>Default choice in Streamlit sidebar dropdown for all local App LLM &amp; Vision agents</td><td><span class="chip c-ok">Default · Zero silent fallback</span></td></tr>
+      <tr data-t="llm"><td><span class="chip c-none">gemini-4-neon (high) · 4-carbon · 4-hydrogen (xhigh/high) · 4-argon · 3.8-flash</span></td><td>Gemini API / Vertex (App dropdown)</td><td>Explicitly user-selectable in Streamlit sidebar dropdown; never used as silent fallback</td><td><span class="chip c-bridge">Dropdown Selectable</span></td></tr>
+      <tr data-t="llm"><td><span class="chip c-flash">Flash</span></td><td>Antigravity built-in <code>browser</code> subagent</td><td>Optional manual YouTube Studio End Screen / i-card clicks</td><td><span class="chip c-ok">Active</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">gemini-3.8-flash-tts</span></td><td>Gemini API (<code>~/.flow-mcp/gemini-key</code> / Vertex)</td><td>ALL primary narration AND ALL 13+ regional dub tracks (paced RPM queue + 5 retries)</td><td><span class="chip c-ok">Locked · Zero Edge-TTS</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">Permanent Channel Lyria BGM Pool</span></td><td>Local cache (<code>storage/channel_bgm/</code>)</td><td>Seamless 32s studio Lyria WAV themes for CoreArc, MacroCurve, VectorLab, Meridian Brief &amp; DharmaGatha</td><td><span class="chip c-ok">Active · $0 per video</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-flow">Nano Banana 3 / 2.1</span> · <span class="chip c-flow">Character Lock</span></td><td>Google Flow MCP (<code>:8787</code>, 0 credit, 2K)</td><td>Backdrops, comic panels, character portraits, thumbnails, channel avatars &amp; banners</td><td><span class="chip c-ok">Active</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-flow">Omni 1.2 Flash</span> · <span class="chip c-flow">Veo 3.1 – Lite</span></td><td>Google Flow MCP (capped 30 credits/clip)</td><td>Hero clips (DharmaGatha: Omni 1.2 Flash lip-sync; US channels: Veo 3.1 Lite)</td><td><span class="chip c-ok">Active</span></td></tr>
+      <tr data-t="off"><td><span class="chip c-dorm">Edge-TTS · Kokoro · macOS say · PCM buzz · Flash-Lite TTS</span></td><td>Removed from codebase</td><td>Former robotic voice fallbacks in <code>audio_mixer.py</code> &amp; <code>multilang_dubbing.py</code></td><td><span class="chip c-dorm">Permanently removed</span></td></tr>
+      <tr data-t="off"><td><span class="chip c-dorm">Silent LLM Fallback Chains</span></td><td>Removed from <code>backend/config.py</code></td><td>Former automatic downgrade to lower models on 429/timeout (replaced by explicit dropdown + Antigravity fallback bridge)</td><td><span class="chip c-dorm">Permanently removed</span></td></tr>
+      <tr data-t="off"><td><span class="chip c-dorm">Vertex lyria-002 · Vertex Veo · Imagen 3 · Chirp 3 HD</span></td><td>Vertex AI paid media endpoints</td><td>Gated by <code>ZERO_GCP_MODE=true</code> (billing freeze guardrail until 2027-01-03)</td><td><span class="chip c-dorm">Off by guardrail</span></td></tr>
     </tbody>
   </table>
 </section>
 
 <section id="fixes">
-  <h2>7 · All 7 audit problems — resolved ✅</h2>
-  <div class="card find fixed"><b>#1 · Workflow model verified &amp; locked to <code>Gemini Neon (XHigh)</code></b>Confirmed <code>"Gemini Neon (XHigh)"</code> is the canonical Antigravity model string; locked across <code>produce_video.py</code> and <code>produce_dubs.py</code> with zero fallback.</div>
-  <div class="card find fixed"><b>#2 · Regional pack translation unified</b><code>produce_dubs.py</code> now uses <code>"Gemini Neon (XHigh)"</code> (matching <code>produce_video.py</code> Phase 6B) instead of <code>flash</code>.</div>
+  <h2>9 · All 7 audit fixes &amp; upgrades — resolved ✅</h2>
+  <div class="card find fixed"><b>#1 · Workflow model verified &amp; locked to <code>Gemini Neon (XHigh)</code></b>Confirmed <code>"Gemini Neon (XHigh)"</code> is the canonical Antigravity model string; locked across <code>produce_video.py</code>, <code>produce_dubs.py</code>, and <code>produce_branding.py</code> with zero fallback.</div>
+  <div class="card find fixed"><b>#2 · Regional pack translation unified &amp; thumbnail overwrite bug fixed</b><code>produce_dubs.py</code> uses <code>"Gemini Neon (XHigh)"</code>, and <code>multilang_dubbing.py</code> preserves native <code>frontier_translations.json</code> headlines instead of overwriting them with English.</div>
   <div class="card find fixed"><b>#3 · DharmaGatha lip-sync example fixed</b>Updated <code>omni-studio-producer/SKILL.md</code> DharmaGatha example to <code>hero_model: "Omni 1.2 Flash"</code> and <code>hero_scenes: "hook,dialogue,climax"</code>.</div>
   <div class="card find fixed"><b>#4 · Subagents pinned explicitly</b>Added <code>model: Gemini Neon (XHigh)</code> frontmatter to both <code>omni-studio-producer.md</code> and <code>omni-trend-researcher.md</code>.</div>
-  <div class="card find fixed"><b>#5 · Zero-GCP / Vertex status made explicit &amp; transparent</b>Kept Zero-GCP protection while eliminating silent fallbacks — if Vertex/paid tier is needed for an App call, a clear <code>ModelUnavailableError</code> explains why.</div>
-  <div class="card find fixed"><b>#6 · Silent free-tier LLM downgrade eliminated</b>Removed all fallback chains in <code>backend/config.py</code> and every backend module; App calls lock to <code>gemini-4-neon (xhigh)</code> and raise <code>ModelUnavailableError</code> cleanly to Streamlit &amp; CLI.</div>
-  <div class="card find fixed"><b>#7 · Wrong <code>gemini-4-hydrogen</code> labels fixed everywhere</b>Cleaned up <code>trend_researcher.py</code>, <code>channel_calendar.py</code>, and <code>app.py</code> branding captions/toasts to report <code>gemini-4-neon (xhigh)</code>.</div>
+  <div class="card find fixed"><b>#5 · Zero-GCP guardrail + transparent Antigravity fallback</b>Preserved Zero-GCP billing protection while giving Streamlit users both a Vertex/Gemini model dropdown and automatic fallback to Antigravity Ultra (<code>Gemini Neon XHigh</code>).</div>
+  <div class="card find fixed"><b>#6 · Silent free-tier LLM &amp; Edge-TTS downgrades eliminated</b>Permanently removed all silent LLM fallback chains and all Edge-TTS / Kokoro / macOS <code>say</code> / PCM buzz fallbacks; errors raise <code>ModelUnavailableError</code> or <code>VoiceModelUnavailableError</code> cleanly.</div>
+  <div class="card find fixed"><b>#7 · Stale UI labels cleaned &amp; Hardened Studio Uploader deployed</b>Cleaned stale <code>gemini-4-hydrogen</code> / <code>Gemini 4 Carbon</code> / <code>edge_voice</code> UI labels across the repo, rewrote <code>studio_dub_uploader.mjs</code> (14/14 self-tests), and enforced CDP port <code>9334</code> cleanup in <code>finally</code>.</div>
 </section>
 
 </main>
-<footer>Updated 29 Dec 2026 — verified against <code>backend/config.py</code>, <code>render_engine/audio_mixer.py</code>, <code>backend/multilang_dubbing.py</code>, <code>backend/studio_dub_uploader.py</code>, <code>threejs_studio/studio_dub_uploader.mjs</code>, <code>app.py</code>, <code>AGENTS.md</code>, and plugin workflows/agents/skills.</footer>
+<footer>Regenerated 29 Dec 2026 — verified against <code>backend/config.py</code>, <code>backend/antigravity_bridge.py</code>, <code>backend/omni_cli.py</code>, <code>render_engine/audio_mixer.py</code>, <code>backend/multilang_dubbing.py</code>, <code>backend/studio_dub_uploader.py</code>, <code>threejs_studio/studio_dub_uploader.mjs</code>, <code>app.py</code>, <code>launch_studio_mac.sh</code>, <code>AGENTS.md</code>, and plugin workflows/agents/skills.</footer>
 
 <script>
   document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{
