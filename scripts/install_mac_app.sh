@@ -124,35 +124,62 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.0.1</string>
+    <key>CFBundleSignature</key>
+    <string>OMNI</string>
     <key>CFBundleVersion</key>
-    <string>20261229</string>
+    <string>20261230</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
-    <key>LSUIElement</key>
-    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
 </plist>
 EOF
 
-# 3. Write executable stub pointing to the repo launcher (remove any legacy stub)
-rm -f "${MACOS_DIR}/launch"
-cat > "${MACOS_DIR}/OmniCreatorStudio" <<EOF
+# 3. Compile a native Mach-O launcher binary (so macOS Apps/Launchpad/Spotlight recognize it cleanly & codesign passes)
+rm -f "${MACOS_DIR}/launch" "${MACOS_DIR}/OmniCreatorStudio"
+if command -v clang >/dev/null 2>&1; then
+  LAUNCHER_C="${TMP_ICON_DIR}/launcher.c"
+  cat > "${LAUNCHER_C}" <<EOF
+#include <stdlib.h>
+#include <unistd.h>
+
+int main(int argc, char *argv[]) {
+    setenv("OMNICREATOR_REPO_DIR", "${REPO_DIR}", 1);
+    char *args[] = { "/bin/bash", "${REPO_DIR}/launch_studio_mac.sh", NULL };
+    execv("/bin/bash", args);
+    return 1;
+}
+EOF
+  /usr/bin/clang -O2 -Wall -o "${MACOS_DIR}/OmniCreatorStudio" "${LAUNCHER_C}"
+else
+  cat > "${MACOS_DIR}/OmniCreatorStudio" <<EOF
 #!/usr/bin/env bash
 export OMNICREATOR_REPO_DIR="${REPO_DIR}"
 exec "${REPO_DIR}/launch_studio_mac.sh" "\$@"
 EOF
+fi
 chmod +x "${MACOS_DIR}/OmniCreatorStudio"
 
 /usr/bin/plutil -lint "${CONTENTS_DIR}/Info.plist"
+/usr/bin/xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
+
+# 4. Ad-hoc sign the bundle so macOS Gatekeeper & LaunchServices trust it cleanly
+if command -v codesign >/dev/null 2>&1; then
+  /usr/bin/codesign --force --deep --sign - "${APP_BUNDLE}"
+  /usr/bin/codesign --verify --deep --strict "${APP_BUNDLE}"
+fi
+
 touch "${APP_BUNDLE}"
 
-# Register bundle with macOS LaunchServices so Spotlight & Applications refresh icon immediately
+# 5. Register bundle with macOS LaunchServices & Spotlight so Apps drawer / Finder / Dock refresh immediately
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [[ -x "${LSREGISTER}" ]]; then
-  "${LSREGISTER}" -f "${APP_BUNDLE}" >/dev/null 2>&1 || true
+  "${LSREGISTER}" -f -R -trusted "${APP_BUNDLE}" >/dev/null 2>&1 || "${LSREGISTER}" -f "${APP_BUNDLE}" >/dev/null 2>&1 || true
 fi
+/usr/bin/mdimport "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
 echo "✅ Installed ${APP_BUNDLE} -> ${REPO_DIR}/launch_studio_mac.sh"
