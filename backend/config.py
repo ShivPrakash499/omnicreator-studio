@@ -2458,11 +2458,12 @@ def get_language_voice_profile(language_tone: str) -> Dict[str, str]:
     ]
     for tokens, lcode, yt_code, v_pri, v_fb, st_prompt in extra_map:
         if any(tok in low for tok in tokens):
+            g_voice = "Orus" if lcode.endswith("-IN") else "Charon"
             return {
                 "language_code": lcode,
                 "youtube_code": yt_code,
-                "gemini_voice": "Charon",
-                "chirp3_voice": "",
+                "gemini_voice": g_voice,
+                "chirp3_voice": f"{lcode}-Chirp3-HD-{g_voice}",
                 "edge_voice": v_pri,
                 "edge_fallback": v_fb,
                 "style_prompt": st_prompt,

@@ -661,10 +661,13 @@ def synthesize_dub_scene_wav(
     config: Optional[OmniStudioConfig] = None,
 ) -> Tuple[Path, str]:
     """
-    Synthesizes one scene's dubbed narration in `target_lang_code` strictly via
-    Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) and frame-locks it cleanly to
-    `exact_samples` (24kHz mono PCM). Edge-TTS and synthetic PCM fallbacks are permanently removed.
+    Synthesizes one scene's dubbed narration in `target_lang_code` through the 5-tier per-language
+    fallback chain (`gemini-3.8-flash-tts` -> `Chirp 3: HD` -> `Kokoro-82M` [EN] ->
+    `Kyutai Pocket TTS` [EN/FR/ES/PT/IT/DE] -> `Supertonic 3` [EN/EU/HI]) and frame-locks it cleanly
+    to `exact_samples` (24kHz mono PCM). Edge-TTS and synthetic PCM fallbacks are permanently removed.
     """
+    from render_engine.tts_fallback_chain import synthesize_single_with_fallback
+
     lang_info = GLOBAL_DUB_LANGUAGES[target_lang_code]
     clean_text = re.sub(r"<[^>]+>", " ", (text or "").strip())
     clean_text = re.sub(r"\s+", " ", clean_text).strip() or "..."
@@ -674,13 +677,14 @@ def synthesize_dub_scene_wav(
     voice_name = str(lang_info.get("gemini_voice") or "Orus")
     raw_wav = output_wav.with_suffix(".gem_raw.wav")
     try:
-        _dur, engine_used = synthesize_gemini_tts_wav(
+        _dur, engine_used = synthesize_single_with_fallback(
             clean_text,
             raw_wav,
+            language_hint=target_lang_code,
             voice_name=voice_name,
             style_prompt=f"warm expressive native {lang_info.get('prompt_name', target_lang_code)} narrator, natural conversational cadence",
             max_sane_dur=max(12.0, float(target_duration_sec) * 2.5 + 8.0),
-            language_label=target_lang_code,
+            gemini_synth_fn=synthesize_gemini_tts_wav,
             config=config,
         )
         pcm = _read_wav_pcm_int16(raw_wav)
@@ -712,42 +716,62 @@ def _batch_synthesize_language_voice_pcm(
     config: Optional[OmniStudioConfig] = None,
 ) -> Tuple[np.ndarray, str]:
     """
-    Synthesizes every scene in `target_lang_code` strictly via paced Gemini 3.8 Flash TTS
-    (`gemini-3.8-flash-tts`) with ZERO Edge-TTS or synthetic buzzer fallbacks, then trims &
-    time-fits every scene into ONE exact-length 24kHz mono float64 voice array.
+    Synthesizes every scene in `target_lang_code` through the 5-tier per-language fallback chain:
+      1. `gemini-3.8-flash-tts` (Chunk-Batched — cuts ~30-42 calls/lang down to ~4-5 calls)
+      2. Google Cloud TTS `Chirp 3: HD` (all 14 studio languages; 1M free chars/mo)
+      3. `Kokoro-82M` Local CPU (English ONLY)
+      4. `Kyutai Pocket TTS` Local CPU ONNX (EN, FR, ES, PT, IT, DE)
+      5. `Supertonic 3` Local CPU ONNX (31 languages incl. EN, DE, FR, ES, IT, PT, HI)
+    If a tier does not support `target_lang_code` (or is unavailable), ONLY `target_lang_code`
+    falls back to the next eligible tier. ZERO Edge-TTS or synthetic buzzer fallbacks.
     """
+    from render_engine.tts_fallback_chain import synthesize_batch_with_fallback
+
     lang_info = GLOBAL_DUB_LANGUAGES[target_lang_code]
     voice_name = str(lang_info.get("gemini_voice") or "Orus")
     style_prompt = f"warm expressive native {lang_info.get('prompt_name', target_lang_code)} narrator, natural conversational cadence"
     lang_dir.mkdir(parents=True, exist_ok=True)
 
-    fitted_map: Dict[int, np.ndarray] = {}
-    engines_seen: List[str] = []
-
+    batch_payload: List[Dict[str, Any]] = []
+    meta_map: Dict[int, Tuple[Path, float, int]] = {}
     for s_idx, raw_txt, tgt_dur, n_exact in scene_items:
         clean_txt = re.sub(r"<[^>]+>", " ", (raw_txt or "").strip())
         clean_txt = re.sub(r"\s+", " ", clean_txt).strip() or "..."
-        sc_wav = lang_dir / f"_sc_{s_idx:03d}.gem.wav"
-        try:
-            _dur, eng = synthesize_gemini_tts_wav(
-                clean_txt,
-                sc_wav,
-                voice_name=voice_name,
-                style_prompt=style_prompt,
-                max_sane_dur=max(12.0, float(tgt_dur) * 2.5 + 8.0),
-                language_label=f"{target_lang_code} scene {s_idx}",
-                config=config,
-            )
+        sc_wav = lang_dir / f"_sc_{s_idx:03d}.tts.wav"
+        batch_payload.append(
+            {
+                "id": int(s_idx),
+                "text": clean_txt,
+                "out": sc_wav,
+                "max_sane_dur": max(12.0, float(tgt_dur) * 2.5 + 8.0),
+            }
+        )
+        meta_map[int(s_idx)] = (sc_wav, float(tgt_dur), int(n_exact))
+
+    fitted_map: Dict[int, np.ndarray] = {}
+    engines_seen: List[str] = []
+    try:
+        _durs_map, engs_map = synthesize_batch_with_fallback(
+            batch_payload,
+            language_hint=target_lang_code,
+            voice_name=voice_name,
+            style_prompt=style_prompt,
+            gemini_synth_fn=synthesize_gemini_tts_wav,
+            config=config,
+            speaking_rate=1.05,
+        )
+        for s_idx, (sc_wav, tgt_dur, n_exact) in meta_map.items():
             pcm = _read_wav_pcm_int16(sc_wav)
             pcm = _trim_pcm_silence_numpy(pcm)
-        finally:
+            if pcm.size < _DUB_SR // 5:
+                raise VoiceModelUnavailableError(
+                    f"TTS fallback chain returned near-silent audio for {target_lang_code} scene {s_idx}."
+                )
+            fitted_map[s_idx] = _fit_pcm_to_exact_samples_numpy(pcm, target_duration_sec=tgt_dur, exact_samples=n_exact)
+            engines_seen.append(engs_map.get(s_idx, f"gemini_tts(gemini-3.8-flash-tts:{voice_name})"))
+    finally:
+        for sc_wav, _d, _n in meta_map.values():
             sc_wav.unlink(missing_ok=True)
-        if pcm.size < _DUB_SR // 5:
-            raise VoiceModelUnavailableError(
-                f"Gemini 3.8 Flash TTS returned near-silent audio for {target_lang_code} scene {s_idx}."
-            )
-        fitted_map[s_idx] = _fit_pcm_to_exact_samples_numpy(pcm, target_duration_sec=tgt_dur, exact_samples=n_exact)
-        engines_seen.append(eng)
 
     ordered = [fitted_map[idx] for idx, _t, _d, _n in scene_items]
     full_voice = np.concatenate(ordered).astype(np.float64) / 32768.0 if ordered else np.zeros(0, dtype=np.float64)

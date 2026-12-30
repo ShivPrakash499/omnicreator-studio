@@ -82,12 +82,12 @@
 <body>
 <header>
   <h1>OmniCreator Studio — Complete Agent, Model &amp; Workflow Map</h1>
-  <p>Snapshot <b>29 Dec 2026</b> (branch <code>staging</code>): <b>Gemini Neon (XHigh)</b> locked across all Antigravity agents &amp; workflows, <b>Streamlit top-of-sidebar Vertex AI / Gemini Model Selector</b> (default <code>gemini-4-neon xhigh</code>, zero silent downgrade), automatic <b>App → Antigravity Fallback Bridge</b> with full feature parity, <b>strict <code>gemini-3.8-flash-tts</code></b> (Edge-TTS permanently removed), <b>permanent $0 cached Lyria BGM themes for all 5 channels</b>, native <b>macOS <code>OmniCreator Studio.app</code></b>, and hardened verified YouTube Studio multi-language uploader.</p>
+  <p>Snapshot <b>30 Dec 2026</b> (branch <code>staging</code>): <b>Gemini Neon (XHigh)</b> locked across all Antigravity agents &amp; workflows, <b>Streamlit top-of-sidebar Vertex AI / Gemini Model Selector</b> (default <code>gemini-4-neon xhigh</code>, zero silent downgrade), automatic <b>App → Antigravity Fallback Bridge</b> with full feature parity, <b>5-Tier Per-Language Voiceover Fallback Chain</b> (<code>gemini-3.8-flash-tts</code> chunk-batched → <code>Chirp 3: HD</code> → <code>Kokoro-82M</code> [EN] → <code>Kyutai Pocket TTS</code> [EN/EU] → <code>Supertonic 3</code> [EN/EU/HI], Edge-TTS permanently removed), <b>permanent $0 cached Lyria BGM themes for all 5 channels</b>, native signed <b>macOS <code>OmniCreator Studio.app</code></b>, and hardened verified YouTube Studio multi-language uploader.</p>
   <div class="legend">
     <span class="chip c-neon">Gemini Neon (XHigh) — Antigravity Locked &amp; App Default</span>
     <span class="chip c-bridge">App → Antigravity Workflow Fallback Bridge</span>
     <span class="chip c-flow">Google Flow MCP (0-cr 2K Images / Character Lock / Hero Video)</span>
-    <span class="chip c-audio">gemini-3.8-flash-tts ONLY · 5-Channel Permanent Cached Lyria BGM</span>
+    <span class="chip c-audio">5-Tier Per-Language TTS (Gemini 3.8 Batched → Chirp 3 → Kokoro → Pocket → Supertonic 3) · $0 BGM</span>
     <span class="chip c-flash">browser subagent (Flash)</span>
     <span class="chip c-none">Deterministic (Python · FFmpeg · Chrome CDP · APIs)</span>
     <span class="chip c-dorm">Permanently Removed / Guardrail Off</span>
@@ -149,7 +149,7 @@
       <div class="lbl">④ Local Engine<small>Deterministic + Media AI</small></div>
       <div class="boxes">
         <div class="box b-flow"><b>flow-hybrid · render-motion</b><div class="d">0-cr Flow Character Lock + Nano Banana 3/2.1 2K + Omni 1.2 Flash (lip-sync) / Veo 3.1 Lite + Chrome Canvas / Three.js / Natural Earth</div><span class="chip c-flow">Flow MCP :8787</span> <span class="chip c-none">Chrome</span></div>
-        <div class="box b-audio"><b>assemble · localize · dub</b><div class="d">Paced <code>gemini-3.8-flash-tts</code> ONLY (zero Edge-TTS) + <b>5-Channel Permanent Cached Lyria BGM Pool ($0)</b> + FFmpeg mastering</div><span class="chip c-audio">gemini-3.8-flash-tts</span> <span class="chip c-audio">$0 BGM Pool</span></div>
+        <div class="box b-audio"><b>assemble · localize · dub</b><div class="d"><b>5-Tier Per-Language TTS Chain</b> (<code>gemini-3.8-flash-tts</code> chunk-batched → <code>Chirp 3: HD</code> → <code>Kokoro-82M</code> [EN] → <code>Kyutai Pocket TTS</code> [6 langs] → <code>Supertonic 3</code> [31 langs incl. HI], zero Edge-TTS) + <b>5-Channel Permanent Cached Lyria BGM Pool ($0)</b></div><span class="chip c-audio">5-Tier TTS Chain</span> <span class="chip c-audio">$0 BGM Pool</span></div>
         <div class="box b-ok"><b>studio-upload · studio-link-shorts</b><div class="d">Hardened pre-validation (script/role/unique-thumb) + exact language match + modal header assertion + isolated Subtitle/Thumb/Audio saves + CDP :9334 teardown</div><span class="chip c-ok">Hardened Playwright CDP</span></div>
         <div class="box b-none"><b>Parity &amp; Ops Commands</b><div class="d"><code>verify</code> · <code>publish-all</code> · <code>meta-publish</code> · <code>save-branding</code> · <code>series-list/save</code> · <code>mine-reels</code> · <code>queue-list</code> · <code>gdrive-sync</code></div><span class="chip c-none">YouTube / Meta / GDrive / FFmpeg</span></div>
       </div>
@@ -272,14 +272,14 @@
     <div class="step s-audio" data-n="5">
       <h4>Audio &amp; Video Mastering — <code>omni_cli assemble</code></h4>
       <div class="row">
-        <div class="k">Narration</div><div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span> (paced RPM queue, 5 retries, fail-loud <code>VoiceModelUnavailableError</code> — <span class="chip c-dorm">Edge-TTS / Kokoro / say / buzzer REMOVED</span>)</div>
+        <div class="k">Narration</div><div><span class="chip c-audio">5-Tier Per-Language Chain (render_engine/tts_fallback_chain.py)</span> — <b>1)</b> <code>gemini-3.8-flash-tts</code> Chunk-Batched (all 14 langs) → <b>2)</b> Google Cloud <code>Chirp 3: HD</code> (all 14 langs · 1M free chars/mo) → <b>3)</b> <code>Kokoro-82M</code> Local CPU (EN only) → <b>4)</b> <code>Kyutai Pocket TTS</code> Local ONNX (EN/FR/ES/PT/IT/DE) → <b>5)</b> <code>Supertonic 3</code> Local ONNX (31 langs incl. EN/EU/HI) — <span class="chip c-dorm">Edge-TTS / say / buzzer REMOVED</span></div>
         <div class="k">Channel BGM</div><div><span class="chip c-audio">Permanent Cached Lyria Pool ($0 · all 5 channels)</span> — auto-reused even with <code>use_lyria_api=False</code> or <code>"Auto-Match"</code></div>
         <div class="k">Mastering</div><div><span class="chip c-none">FFmpeg</span> — broadcast loudness, voice ducking, ASS subtitles, zero <code>00:08</code> commercial bumper on US channels (DharmaGatha intro kept)</div>
       </div>
     </div>
     <div class="step" data-n="5B"><h4>Native 9:16 "80%-Payoff" Bridge Short</h4><div class="row"><div class="k">Model</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-flow">Flow 9:16 2K</span> + <span class="chip c-none">Node / FFmpeg</span> (38–52s vertical Short with <code>TAP FULL VIDEO ABOVE TITLE ↑</code>)</div></div></div>
     <div class="step s-ok" data-n="6"><h4>Automated QA + Visual Proof Inspection</h4><div class="row"><div class="k">Model</div><div><span class="chip c-none">omni_cli verify</span> (loudness/duration/black-frame check) + <span class="chip c-neon">Gemini Neon (XHigh)</span> inspects proof sheet &amp; thumbnails</div></div></div>
-    <div class="step" data-n="6B"><h4>Global Regional Pack (automatic)</h4><div class="row"><div class="k">Translation</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> — preserves native <code>thumbnail_headline</code> &amp; <code>badge</code> from <code>frontier_translations.json</code> (overwrite bug fixed)</div><div class="k">Dub Voices</div><div><span class="chip c-audio">gemini-3.8-flash-tts ONLY</span> across all 13 US regions / 6 India languages (<span class="chip c-dorm">Edge-TTS REMOVED</span>)</div></div></div>
+    <div class="step" data-n="6B"><h4>Global Regional Pack (automatic)</h4><div class="row"><div class="k">Translation</div><div><span class="chip c-neon">Gemini Neon (XHigh)</span> — preserves native <code>thumbnail_headline</code> &amp; <code>badge</code> from <code>frontier_translations.json</code> (overwrite bug fixed)</div><div class="k">Dub Voices</div><div><span class="chip c-audio">5-Tier Per-Language Chain</span> across all 13 US regions / 6 India languages — only unsupported/failing languages fall back (<span class="chip c-dorm">Edge-TTS REMOVED</span>)</div></div></div>
   </div>
 </section>
 
@@ -287,7 +287,7 @@
   <h2>5 · Publish pipeline — <code>/publish all</code> &amp; Hardened Studio Uploader</h2>
   <div class="pipe">
     <div class="step s-none" data-n="1"><h4>Dry Run &amp; Discovery</h4><div class="row"><div class="k">Commands</div><div><code>omni_cli publish-all --dry-run</code> · <code>meta-pending</code> (scans local renders + Google Drive / GCS backups)</div></div></div>
-    <div class="step" data-n="2"><h4>Fill Missing Regional Packs</h4><div class="row"><div class="k">Model</div><div><code>produce_dubs.py</code> → <span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-audio">gemini-3.8-flash-tts ONLY</span></div></div></div>
+    <div class="step" data-n="2"><h4>Fill Missing Regional Packs</h4><div class="row"><div class="k">Model</div><div><code>produce_dubs.py</code> → <span class="chip c-neon">Gemini Neon (XHigh)</span> + <span class="chip c-audio">5-Tier Per-Language TTS Chain (zero Edge-TTS)</span></div></div></div>
     <div class="step s-none" data-n="3"><h4>YouTube + Meta (FB &amp; IG) Uploads</h4><div class="row"><div class="k">APIs</div><div><span class="chip c-none">YouTube Data API v3</span> (region-optimal schedule + playlists) + <span class="chip c-none">Meta Graph API</span> (FB Long, FB Reels, IG Reels via cloud pull)</div></div></div>
     <div class="step s-ok" data-n="4">
       <h4>Hardened Studio Dub / SRT / Thumbnail Uploader (REWRITTEN)</h4>
@@ -357,13 +357,17 @@
       <tr data-t="llm"><td><span class="chip c-neon">gemini-4-neon (xhigh)</span></td><td>Gemini API / Vertex (App default)</td><td>Default choice in Streamlit sidebar dropdown for all local App LLM &amp; Vision agents</td><td><span class="chip c-ok">Default · Zero silent fallback</span></td></tr>
       <tr data-t="llm"><td><span class="chip c-none">gemini-4-neon (high) · 4-carbon · 4-hydrogen (xhigh/high) · 4-argon · 3.8-flash</span></td><td>Gemini API / Vertex (App dropdown)</td><td>Explicitly user-selectable in Streamlit sidebar dropdown; never used as silent fallback</td><td><span class="chip c-bridge">Dropdown Selectable</span></td></tr>
       <tr data-t="llm"><td><span class="chip c-flash">Flash</span></td><td>Antigravity built-in <code>browser</code> subagent</td><td>Optional manual YouTube Studio End Screen / i-card clicks</td><td><span class="chip c-ok">Active</span></td></tr>
-      <tr data-t="media"><td><span class="chip c-audio">gemini-3.8-flash-tts</span></td><td>Gemini API (<code>~/.flow-mcp/gemini-key</code> / Vertex)</td><td>ALL primary narration AND ALL 13+ regional dub tracks (paced RPM queue + 5 retries)</td><td><span class="chip c-ok">Locked · Zero Edge-TTS</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">1. gemini-3.8-flash-tts (Chunk-Batched)</span></td><td>Gemini API (<code>~/.flow-mcp/gemini-key</code> / Vertex)</td><td>Tier 1 Primary — ALL 14 studio languages (~3–5 chunk calls/video via silence-valley split)</td><td><span class="chip c-ok">Tier 1 Primary</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">2. Google Cloud TTS Chirp 3: HD</span></td><td>Cloud TTS REST API (ADC / API key · 950k/mo free cap)</td><td>Tier 2 Fallback — ALL 14 languages (same <code>Algenib</code>/<code>Charon</code>/<code>Orus</code>/<code>Alnilam</code> voices)</td><td><span class="chip c-ok">Tier 2 Fallback</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">3. Kokoro-82M (Local CPU)</span></td><td>Local Node ONNX (<code>~/.flow-mcp/kokoro-engine-1.2.1</code>)</td><td>Tier 3 Fallback — <b>English ONLY</b> ($0 offline, <code>am_michael</code> / <code>am_fenrir</code> / <code>am_adam</code> / <code>am_onyx</code>)</td><td><span class="chip c-ok">Tier 3 (EN only)</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">4. Kyutai Pocket TTS (Local CPU ONNX)</span></td><td>Local Node ONNX (<code>KevinAHM/pocket-tts-onnx</code> · INT8)</td><td>Tier 4 Fallback — <b>6 langs</b> (EN, FR, ES, PT, IT, DE · zero-shot voice cloning · $0 offline)</td><td><span class="chip c-ok">Tier 4 (6 langs)</span></td></tr>
+      <tr data-t="media"><td><span class="chip c-audio">5. Supertonic 3 (Local CPU ONNX)</span></td><td>Local Node ONNX (<code>Supertone/supertonic-3</code>)</td><td>Tier 5 Fallback — <b>31 langs</b> (EN, EU, <b>Hindi</b> · $0 offline · skips TA/TE/BN/MR/KN)</td><td><span class="chip c-ok">Tier 5 (31 langs)</span></td></tr>
       <tr data-t="media"><td><span class="chip c-audio">Permanent Channel Lyria BGM Pool</span></td><td>Local cache (<code>storage/channel_bgm/</code>)</td><td>Seamless 32s studio Lyria WAV themes for CoreArc, MacroCurve, VectorLab, Meridian Brief &amp; DharmaGatha</td><td><span class="chip c-ok">Active · $0 per video</span></td></tr>
       <tr data-t="media"><td><span class="chip c-flow">Nano Banana 3 / 2.1</span> · <span class="chip c-flow">Character Lock</span></td><td>Google Flow MCP (<code>:8787</code>, 0 credit, 2K)</td><td>Backdrops, comic panels, character portraits, thumbnails, channel avatars &amp; banners</td><td><span class="chip c-ok">Active</span></td></tr>
       <tr data-t="media"><td><span class="chip c-flow">Omni 1.2 Flash</span> · <span class="chip c-flow">Veo 3.1 – Lite</span></td><td>Google Flow MCP (capped 30 credits/clip)</td><td>Hero clips (DharmaGatha: Omni 1.2 Flash lip-sync; US channels: Veo 3.1 Lite)</td><td><span class="chip c-ok">Active</span></td></tr>
-      <tr data-t="off"><td><span class="chip c-dorm">Edge-TTS · Kokoro · macOS say · PCM buzz · Flash-Lite TTS</span></td><td>Removed from codebase</td><td>Former robotic voice fallbacks in <code>audio_mixer.py</code> &amp; <code>multilang_dubbing.py</code></td><td><span class="chip c-dorm">Permanently removed</span></td></tr>
+      <tr data-t="off"><td><span class="chip c-dorm">Edge-TTS · macOS say · PCM buzz · Flash-Lite TTS</span></td><td>Removed from codebase</td><td>Former robotic voice fallbacks in <code>audio_mixer.py</code> &amp; <code>multilang_dubbing.py</code></td><td><span class="chip c-dorm">Permanently removed</span></td></tr>
       <tr data-t="off"><td><span class="chip c-dorm">Silent LLM Fallback Chains</span></td><td>Removed from <code>backend/config.py</code></td><td>Former automatic downgrade to lower models on 429/timeout (replaced by explicit dropdown + Antigravity fallback bridge)</td><td><span class="chip c-dorm">Permanently removed</span></td></tr>
-      <tr data-t="off"><td><span class="chip c-dorm">Vertex lyria-002 · Vertex Veo · Imagen 3 · Chirp 3 HD</span></td><td>Vertex AI paid media endpoints</td><td>Gated by <code>ZERO_GCP_MODE=true</code> (billing freeze guardrail until 2027-01-03)</td><td><span class="chip c-dorm">Off by guardrail</span></td></tr>
+      <tr data-t="off"><td><span class="chip c-dorm">Vertex lyria-002 · Vertex Veo · Imagen 3</span></td><td>Vertex AI paid media endpoints</td><td>Gated by <code>ZERO_GCP_MODE=true</code> (billing freeze guardrail until 2027-01-03; Chirp 3 HD runs under its 950k/mo free cap)</td><td><span class="chip c-dorm">Off by guardrail</span></td></tr>
     </tbody>
   </table>
 </section>
@@ -380,7 +384,7 @@
 </section>
 
 </main>
-<footer>Regenerated 29 Dec 2026 — verified against <code>backend/config.py</code>, <code>backend/antigravity_bridge.py</code>, <code>backend/omni_cli.py</code>, <code>render_engine/audio_mixer.py</code>, <code>backend/multilang_dubbing.py</code>, <code>backend/studio_dub_uploader.py</code>, <code>threejs_studio/studio_dub_uploader.mjs</code>, <code>app.py</code>, <code>launch_studio_mac.sh</code>, <code>AGENTS.md</code>, and plugin workflows/agents/skills.</footer>
+<footer>Regenerated 30 Dec 2026 — verified against <code>render_engine/tts_fallback_chain.py</code>, <code>threejs_studio/{kokoro_tts,pocket_tts,supertonic3}_worker.mjs</code>, <code>backend/config.py</code>, <code>backend/antigravity_bridge.py</code>, <code>backend/omni_cli.py</code>, <code>render_engine/audio_mixer.py</code>, <code>backend/multilang_dubbing.py</code>, <code>backend/studio_dub_uploader.py</code>, <code>threejs_studio/studio_dub_uploader.mjs</code>, <code>app.py</code>, <code>launch_studio_mac.sh</code>, <code>AGENTS.md</code>, and plugin workflows/agents/skills.</footer>
 
 <script>
   document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{

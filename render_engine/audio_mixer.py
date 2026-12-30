@@ -1,15 +1,18 @@
 """
 OMNI STUDIO — Expressive Voiceover, -24dB Ducked BGM & SFX Mixer (`render_engine/audio_mixer.py`)
 ==================================================================================================
-1. Synthesizes expressive narration strictly via the defined voice model:
-   - Priority 1 (optional): Google Cloud TTS Chirp 3 HD (only when `USE_CLOUD_TTS_CHIRP3=true`)
-   - Mandatory Default: Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) via `client.interactions.create(...)`
-     (or Vertex AI `models.generate_content` when `ZERO_GCP_MODE=false`)
-   - Edge-TTS, Kokoro, macOS `say`, and synthetic PCM fallbacks are PERMANENTLY REMOVED.
-     If the defined voice model is unavailable, raises `VoiceModelUnavailableError` with a clear message.
+1. Synthesizes expressive narration through the 5-tier per-language fallback chain
+   (`render_engine/tts_fallback_chain.py`):
+   - Tier 1: `gemini-3.8-flash-tts` (Chunk-Batched — all 14 languages)
+   - Tier 2: Google Cloud TTS `Chirp 3: HD` (all 14 languages; 1M free chars/mo)
+   - Tier 3: `Kokoro-82M` Local CPU (English ONLY — `~/.flow-mcp/kokoro-engine-1.2.1`)
+   - Tier 4: `Kyutai Pocket TTS` Local CPU ONNX (6 langs: EN, FR, ES, PT, IT, DE)
+   - Tier 5: `Supertonic 3` Local CPU ONNX (31 langs incl. EN, EU, Hindi)
+   - Edge-TTS, macOS `say`, and synthetic PCM fallbacks are PERMANENTLY REMOVED.
+     If all eligible tiers for a language fail, raises `VoiceModelUnavailableError`.
 2. Validates exact WAV clip duration to anchor B-roll pacing with zero audio/video drift.
-3. Generates high-spirited niche-matched BGM via `lyria-3.5` / cached channel pool and ducks BGM
-   cleanly during narration + adds crisp whoosh/riser SFX on cuts!
+3. Generates high-spirited niche-matched BGM via cached channel Lyria pool / `lyria-3.5` and ducks
+   BGM cleanly during narration + adds crisp whoosh/riser SFX on cuts!
 """
 
 from __future__ import annotations
@@ -471,7 +474,8 @@ def synthesize_gemini_tts_wav(
                     "402", "billing", "prepayment credits",
                     "403", "permission_denied", "404", "not found",
                     "invalid model", "unsupported", "api_key_invalid", "invalid api key",
-                    "limit: 0", "perday", "per_day", "requests_per_day", "daily",
+                    "limit: 0", "perday", "per_day", "requests_per_day", "requests per day",
+                    "per day on free tier", "daily",
                 )
             )
             if is_hard_unavail:
@@ -678,7 +682,7 @@ def synthesize_scene_voiceover(
     effective_eq_af = (eq_filter_override or "").strip() or default_warm_eq
     spd_tag = f"|spd={eff_narrator_speed:.3f}" if abs(eff_narrator_speed - 1.0) > 0.005 else ""
     ovr_tag = f"|v={vprof['gemini_voice']}|dm={eff_delivery}|eq={effective_eq_af}{spd_tag}"
-    cache_ver = "v8_strict_gemini38_orus" if _is_hindi_like else "v8_strict_gemini38_us"
+    cache_ver = "v9_tts5tier_hi" if _is_hindi_like else "v9_tts5tier_std"
     voice_sig = hashlib.sha1(
         f"{cache_ver}|{expressive_text}|{language_tone}{pref_tag}{ovr_tag}".encode("utf-8", errors="ignore")
     ).hexdigest()[:12]
@@ -694,7 +698,6 @@ def synthesize_scene_voiceover(
             try:
                 ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
                 eq_tmp = output_wav_path.with_suffix(".chareq.wav")
-                # Native studio human TTS (Gemini 3.8 Flash TTS / Chirp 3 HD): preserve natural timbre cleanly!
                 pitch_prefix = f"atempo={eff_narrator_speed:.4f}," if abs(eff_narrator_speed - 1.0) > 0.005 else ""
                 active_eq = "highpass=f=60"
                 comp_af = (
@@ -721,47 +724,181 @@ def synthesize_scene_voiceover(
         sig_file.write_text(voice_sig, encoding="utf-8")
         return output_wav_path, dur_val, eng_label
 
-    # 1. Google Cloud TTS Chirp 3 HD (only when explicitly enabled via USE_CLOUD_TTS_CHIRP3=true)
-    if cfg.use_cloud_tts_chirp3:
-        try:
-            from google.cloud import texttospeech  # type: ignore
+    # Unified 5-Tier Per-Language Fallback Chain:
+    # 1. gemini-3.8-flash-tts -> 2. Chirp 3: HD -> 3. Kokoro-82M (EN) -> 4. Kyutai Pocket TTS (6 langs) -> 5. Supertonic 3 (31 langs)
+    from render_engine.tts_fallback_chain import synthesize_single_with_fallback
 
-            tts_client = texttospeech.TextToSpeechClient()
-            ssml_body = ssml_voice_cues if "<break" in (ssml_voice_cues or "") else plain_text
-            synthesis_input = texttospeech.SynthesisInput(ssml=f"<speak>{ssml_body}</speak>")
-            voice = texttospeech.VoiceSelectionParams(
-                language_code=vprof["language_code"],
-                name=vprof["chirp3_voice"],
-            )
-            audio_config = texttospeech.AudioConfig(
-                audio_encoding=texttospeech.AudioEncoding.LINEAR16,
-                sample_rate_hertz=24000,
-                speaking_rate=1.06,
-            )
-            response = tts_client.synthesize_speech(input=synthesis_input, voice=voice, audio_config=audio_config)
-            tmp_raw = output_wav_path.with_suffix(".chirp.wav")
-            tmp_raw.write_bytes(response.audio_content)
-            _convert_any_audio_to_wav24k(tmp_raw, output_wav_path)
-            tmp_raw.unlink(missing_ok=True)
-            dur = _trim_wav_edge_silence(output_wav_path)
-            if 0.5 < dur <= max_sane_dur:
-                return _finalize_cached(dur, "cloud_tts_chirp3_hd")
-        except Exception as exc:
-            raise VoiceModelUnavailableError(
-                f"Configured voice model Cloud TTS Chirp 3 HD ('{vprof.get('chirp3_voice')}') failed: {exc}"
-            ) from exc
-
-    # 2. Mandatory Gemini 3.8 Flash TTS (`gemini-3.8-flash-tts`) — ZERO Edge-TTS / Kokoro / offline fallback!
-    dur, eng_lbl = synthesize_gemini_tts_wav(
-        expressive_text,
+    dur, eng_lbl = synthesize_single_with_fallback(
+        plain_text,
         output_wav_path,
+        language_hint=vprof.get("language_code") or language_tone,
         voice_name=vprof["gemini_voice"],
         style_prompt=str(vprof.get("style_prompt") or "warm natural studio narrator"),
+        expressive_text=expressive_text,
         max_sane_dur=max_sane_dur,
-        language_label=language_tone,
+        speaking_rate=1.04,
+        gemini_synth_fn=synthesize_gemini_tts_wav,
         config=cfg,
     )
     return _finalize_cached(dur, eng_lbl)
+
+
+def synthesize_scenes_batch_voiceover(
+    scene_specs: Sequence[Dict[str, Any]],
+    *,
+    language_tone: str,
+    config: Optional[OmniStudioConfig] = None,
+    delivery_mode: str = "standard",
+    narrator_speed: Optional[float] = None,
+    voice_override: Optional[str] = None,
+) -> Dict[int, Tuple[Path, float, str]]:
+    """
+    Chunk-batched multi-scene narration synthesizer using the exact 5-tier per-language fallback chain:
+      1. `gemini-3.8-flash-tts` (Chunk-Batched — combines up to 6 scenes/call & splits via silence valleys)
+      2. Google Cloud TTS `Chirp 3: HD`
+      3. `Kokoro-82M` Local CPU (English only — single Node startup for entire batch)
+      4. `Kyutai Pocket TTS` Local CPU ONNX (EN, FR, ES, PT, IT, DE — single Node startup)
+      5. `Supertonic 3` Local CPU ONNX (31 langs incl. EN, EU, HI — single Node startup)
+
+    Each entry in `scene_specs` needs: `{"scene_index": int, "voiceover_text": str, "ssml_voice_cues": str, "output_wav_path": Path}`.
+    Applies identical `.sig` caching & broadcast EQ/atempo as `synthesize_scene_voiceover` so downstream
+    per-scene callers hit the cache cleanly.
+    """
+    if not scene_specs:
+        return {}
+    from render_engine.tts_fallback_chain import synthesize_batch_with_fallback
+
+    cfg = config or OmniStudioConfig()
+    _lang_low = (language_tone or "").lower()
+    _is_dev_lang = any(k in _lang_low for k in ("hindi", "devotion", "sanskrit", "myth"))
+    _is_hindi_like = any(k in _lang_low for k in ("hindi", "hinglish"))
+
+    if narrator_speed is not None and float(narrator_speed) > 0.5:
+        eff_narrator_speed = max(0.85, min(1.45, float(narrator_speed)))
+    elif _is_hindi_like:
+        eff_narrator_speed = max(0.85, min(1.45, float(getattr(cfg, "hindi_narrator_speed", 1.10) or 1.10)))
+    else:
+        eff_narrator_speed = max(0.85, min(1.35, float(getattr(cfg, "english_narrator_speed", 1.07) or 1.07)))
+
+    eff_delivery = (
+        "hook_climax_hype"
+        if str(delivery_mode or "").strip().lower() in ("hook_climax_hype", "hook", "climax", "hype", "marketing")
+        else "standard"
+    )
+    vprof = dict(get_language_voice_profile(language_tone))
+    if voice_override and str(voice_override).strip():
+        vprof["gemini_voice"] = str(voice_override).strip()
+    if eff_delivery == "hook_climax_hype":
+        vprof["style_prompt"] = (
+            "HIGH-ENERGY PERSUASIVE MARKETING TRAILER HOOK: Speak with elevated brighter pitch, magnetic urgency, "
+            "dynamic punchy inflection, and exciting persuasive conviction that grabs viewers immediately and "
+            "compels them to stay until the climax reveal! " + str(vprof.get("style_prompt") or "")
+        )
+
+    is_female_voice = any(fv in str(vprof.get("gemini_voice", "")).lower() for fv in ("aoede", "kore", "leda", "puck"))
+    effective_eq_af = (
+        "highpass=f=85,equalizer=f=240:width_type=q:w=1.1:g=1.6,equalizer=f=3000:width_type=q:w=1.1:g=-1.2"
+        if is_female_voice
+        else (
+            "highpass=f=60,equalizer=f=135:width_type=q:w=1.0:g=2.4,equalizer=f=2850:width_type=q:w=1.1:g=-2.6,"
+            "equalizer=f=4600:width_type=q:w=1.1:g=2.6,equalizer=f=8200:width_type=q:w=1.2:g=1.8"
+            if eff_delivery == "hook_climax_hype"
+            else (
+                "highpass=f=52,equalizer=f=118:width_type=q:w=1.0:g=4.2,equalizer=f=215:width_type=q:w=1.1:g=2.0,equalizer=f=2850:width_type=q:w=1.1:g=-2.8,equalizer=f=6800:width_type=q:w=1.3:g=-1.6"
+                if _is_hindi_like
+                else "highpass=f=65,equalizer=f=135:width_type=q:w=1.1:g=1.8,equalizer=f=3400:width_type=q:w=1.2:g=1.4,equalizer=f=7600:width_type=q:w=1.3:g=0.8"
+            )
+        )
+    )
+    spd_tag = f"|spd={eff_narrator_speed:.3f}" if abs(eff_narrator_speed - 1.0) > 0.005 else ""
+    ovr_tag = f"|v={vprof['gemini_voice']}|dm={eff_delivery}|eq={effective_eq_af}{spd_tag}"
+    cache_ver = "v9_tts5tier_hi" if _is_hindi_like else "v9_tts5tier_std"
+
+    results: Dict[int, Tuple[Path, float, str]] = {}
+    batch_items: List[Dict[str, Any]] = []
+    meta_by_id: Dict[int, Tuple[Path, Path, str]] = {}
+
+    for spec in scene_specs:
+        s_idx = int(spec["scene_index"])
+        out_p = Path(spec["output_wav_path"])
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        vo_txt = enforce_deity_honorifics(str(spec.get("voiceover_text") or ""), include_english_ram=_is_dev_lang)
+        ssml_txt = enforce_deity_honorifics(str(spec.get("ssml_voice_cues") or ""), include_english_ram=_is_dev_lang)
+        _raw_src, plain_text = _select_best_vocal_source(vo_txt, ssml_txt)
+        expressive_text = _prepare_gemini_expressive_transcript(
+            vo_txt,
+            ssml_txt,
+            inject_auto_pauses=bool(_is_hindi_like and eff_narrator_speed <= 1.03),
+        )
+        pause_segments = _parse_pause_segments(vo_txt, ssml_txt, continuous_english=(not _is_hindi_like))
+        planned_pause_sec = sum(p for _, p in pause_segments)
+        word_count = max(1, len(plain_text.split()))
+        max_sane_dur = max(7.5, word_count * 0.62 + planned_pause_sec + 2.8)
+        sig_file = out_p.with_suffix(".sig")
+        voice_sig = hashlib.sha1(
+            f"{cache_ver}|{expressive_text}|{language_tone}|gemini_tts{ovr_tag}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:12]
+
+        if out_p.exists() and out_p.stat().st_size > 2048 and sig_file.exists():
+            cached_d = get_wav_duration_sec(out_p)
+            if sig_file.read_text(encoding="utf-8", errors="ignore").strip() == voice_sig and 0.6 <= cached_d <= max_sane_dur:
+                results[s_idx] = (out_p, max(1.0, cached_d), "cached")
+                continue
+
+        out_p.unlink(missing_ok=True)
+        batch_items.append(
+            {
+                "id": s_idx,
+                "text": plain_text,
+                "expressive_text": expressive_text,
+                "out": out_p,
+                "max_sane_dur": max_sane_dur,
+            }
+        )
+        meta_by_id[s_idx] = (out_p, sig_file, voice_sig)
+
+    if batch_items:
+        durs_map, engs_map = synthesize_batch_with_fallback(
+            batch_items,
+            language_hint=vprof.get("language_code") or language_tone,
+            voice_name=vprof["gemini_voice"],
+            style_prompt=str(vprof.get("style_prompt") or "warm natural studio narrator"),
+            gemini_synth_fn=synthesize_gemini_tts_wav,
+            config=cfg,
+            speaking_rate=1.04,
+        )
+        ffmpeg_eq = imageio_ffmpeg.get_ffmpeg_exe()
+        pitch_prefix = f"atempo={eff_narrator_speed:.4f}," if abs(eff_narrator_speed - 1.0) > 0.005 else ""
+        comp_af = (
+            "acompressor=threshold=-16dB:ratio=2.3:attack=8:release=90"
+            if eff_delivery == "hook_climax_hype"
+            else "acompressor=threshold=-18dB:ratio=2.0:attack=12:release=110"
+        )
+        for s_idx, dur_val in durs_map.items():
+            out_p, sig_file, voice_sig = meta_by_id[s_idx]
+            if out_p.exists() and out_p.stat().st_size > 1024:
+                try:
+                    eq_tmp = out_p.with_suffix(".chareq.wav")
+                    subprocess.run(
+                        [
+                            ffmpeg_eq, "-y", "-i", str(out_p),
+                            "-af", f"{pitch_prefix}highpass=f=60,{comp_af}",
+                            "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
+                            str(eq_tmp),
+                        ],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    if eq_tmp.exists() and eq_tmp.stat().st_size > 1024:
+                        eq_tmp.replace(out_p)
+                        dur_val = _trim_wav_edge_silence(out_p, lead_keep_sec=0.05, tail_keep_sec=0.14)
+                except Exception:
+                    pass
+            sig_file.write_text(voice_sig, encoding="utf-8")
+            results[s_idx] = (out_p, max(1.0, dur_val), engs_map.get(s_idx, "tts_fallback_chain"))
+
+    return results
 
 
 # ==============================================================================

@@ -15,6 +15,7 @@ storage/*.db-journal
 storage/*.db-wal
 storage/*.db-shm
 storage/*.log
+storage/*.pid
 storage/projects/
 storage/sfx_cache/
 storage/channel_branding/
@@ -23,6 +24,7 @@ storage/channel_intros/
 storage/channel_bgm/
 storage/samples/
 storage/antigravity_dispatch_queue.json
+storage/chirp3_monthly_usage.json
 renders_demo/
 threejs_studio/node_modules/
 threejs_studio/.cache/

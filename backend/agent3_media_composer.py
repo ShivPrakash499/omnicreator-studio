@@ -85,6 +85,7 @@ from render_engine.audio_mixer import (
     mix_scene_master_audio,
     synthesize_multi_speaker_scene_voiceover,
     synthesize_scene_voiceover,
+    synthesize_scenes_batch_voiceover,
 )
 from render_engine.foley_sfx import (
     extract_native_lipsync_dialogue_wav,
@@ -3070,6 +3071,48 @@ def run_agent3_media_pipeline(
         exact_dur = n_frames / float(cfg.fps)
         return sc.scene_index, p, exact_dur, n_frames, eng, spk_segs
 
+    # Pre-batch standard narrator-only scenes through the 5-tier chunk-batched voiceover chain
+    # (cuts ~30-42 Gemini 3.8 TTS calls down to ~4-5 calls, or loads local Kokoro/Pocket/Supertonic ONCE!).
+    prebatched_engines: Dict[int, str] = {}
+    batch_buckets: Dict[str, List[Dict[str, Any]]] = {"standard": [], "hook_climax_hype": []}
+    for sc in scenes:
+        bp_low = str(getattr(sc, "beat_phase", "") or "").lower()
+        ch_low = str(getattr(sc, "chapter_label", "") or "").lower()
+        is_hype = int(sc.scene_index) == 1 or "hook" in bp_low or "climax" in bp_low or "climax" in ch_low
+        raw_dls = getattr(sc, "dialogue_lines", None) or []
+        if allow_character_cast:
+            # Only pre-batch strictly narrator-only scenes (character dialogue / Flow Omni lip-sync stay in _synth_one)
+            if raw_dls:
+                has_char = any(
+                    not is_narrator_speaker(str((d.get("speaker") if isinstance(d, dict) else getattr(d, "speaker", "")) or "Narrator"))
+                    for d in raw_dls
+                )
+                if has_char:
+                    continue
+            if ":" in (sc.voiceover_text or "") and len((sc.voiceover_text or "").splitlines()) >= 2:
+                continue
+        bucket = "hook_climax_hype" if is_hype else "standard"
+        batch_buckets[bucket].append(
+            {
+                "scene_index": int(sc.scene_index),
+                "voiceover_text": sc.voiceover_text,
+                "ssml_voice_cues": sc.ssml_voice_cues,
+                "output_wav_path": audio_dir / f"scene_{sc.scene_index:03d}_voice.wav",
+            }
+        )
+    for b_mode, b_specs in batch_buckets.items():
+        if len(b_specs) >= 2:
+            batch_res = synthesize_scenes_batch_voiceover(
+                b_specs,
+                language_tone=agent1.language_tone,
+                config=cfg,
+                delivery_mode=b_mode,
+                narrator_speed=narrator_speed,
+            )
+            for s_idx, (_bp, _bdur, beng) in batch_res.items():
+                if beng and beng != "cached":
+                    prebatched_engines[int(s_idx)] = beng
+
     eff_parallel = max(1, min(6, int(parallel_workers or 4)))
     voice_workers = max(2, min(6, eff_parallel + 1)) if eff_parallel >= 2 else 1
     with ThreadPoolExecutor(max_workers=voice_workers) as pool:
@@ -3077,7 +3120,8 @@ def run_agent3_media_pipeline(
         done_cnt = 0
         for fut in as_completed(futs):
             s_idx, wav_p, exact_dur, n_frames, eng, spk_segs = fut.result()
-            voice_results[s_idx] = (wav_p, exact_dur, eng)
+            eff_eng = prebatched_engines.get(s_idx, eng) if eng == "cached" else eng
+            voice_results[s_idx] = (wav_p, exact_dur, eff_eng)
             scene_frame_counts[s_idx] = n_frames
             if spk_segs:
                 scene_speaker_segments[s_idx] = spk_segs
